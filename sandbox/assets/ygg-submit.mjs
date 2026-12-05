@@ -32,6 +32,7 @@ const CONTRACTS = {
   'ygg.implement/v1': 'implement.schema.json',
   'ygg.check/v1': 'check.schema.json',
   'ygg.retro/v1': 'retro.schema.json',
+  'ygg.ui/v1': 'ui.schema.json',
   'ygg.decisions/v1': 'decisions.schema.json',
   'ygg.judgement/v1': 'judgement.schema.json',
   'ygg.run-record/v1': 'run-record.schema.json',
@@ -120,7 +121,81 @@ function dupIds(list, where, what, tail = '') {
   return errors;
 }
 
+// The UI design's rules (gungnir UI.Check): the token families of the contract, the properties that take each with
+// the most tokens they take, and the functions a layout value may call.
+const BASE_COMPONENTS = ['button', 'link', 'field', 'card', 'message', 'navigation', 'image', 'icon'];
+const FAMILIES = {
+  colour: /^--color-(bg|surface|border|text|muted|accent|accent-text|on-accent|ok|warn|crit)$/,
+  font: /^--font-(wordmark|display|heading|body|ui)$/,
+  weight: /^--weight-(wordmark|display|heading|body|ui)(-strong)?$/,
+  text: /^--text-(small|body|h3|h2|h1|display)$/,
+  leading: /^--leading-(body|heading|display)$/,
+  space: /^--space-[1-9][0-9]?$/,
+  radius: /^--radius-(sm|md|lg|button)$/,
+  shadow: /^--shadow-(card|overlay)$/,
+  duration: /^--motion-duration$/,
+  easing: /^--motion-easing$/,
+  target: /^--target$/,
+  focusWidth: /^--focus-width$/,
+  focusOffset: /^--focus-offset$/,
+  focusColour: /^--focus-color$/,
+};
+const STYLES = {
+  color: ['colour'], 'background-color': ['colour'], 'border-color': ['colour'], 'outline-color': ['colour focusColour'],
+  fill: ['colour'], stroke: ['colour'], 'font-family': ['font'], 'font-weight': ['weight'], 'font-size': ['text'], 'line-height': ['leading'],
+  padding: ['space', 4], 'padding-block': ['space', 2], 'padding-inline': ['space', 2], margin: ['space', 4], 'margin-block': ['space', 2],
+  gap: ['space', 2], 'row-gap': ['space'], 'column-gap': ['space'], 'border-radius': ['radius', 4], 'box-shadow': ['shadow'],
+  'transition-duration': ['duration'], 'transition-timing-function': ['easing'], 'min-height': ['target'], 'min-width': ['target'],
+  'outline-width': ['focusWidth'], 'outline-offset': ['focusOffset'],
+};
+const LAYOUT_FUNCTIONS = ['repeat', 'minmax', 'calc', 'min', 'max', 'clamp', 'fit-content', ''];
+
+function uiRules(d) {
+  if (d.blocked) return [];
+  const errors = [];
+  const components = new Set();
+  (d.components ?? []).forEach((c, i) => {
+    if (BASE_COMPONENTS.includes(c.name)) errors.push(`/components/${i}/name: ${c.name} is a base component; a product component takes another name`);
+    if (components.has(c.name)) errors.push(`/components/${i}/name: the component ${c.name} is described twice`);
+    components.add(c.name);
+    const seen = new Set();
+    c.parts.forEach((p, j) => {
+      const at = `/components/${i}/parts/${j}`;
+      if (seen.has(`${p.part} ${p.state}`)) errors.push(`${at}: ${p.part} ${p.state} is described twice`);
+      seen.add(`${p.part} ${p.state}`);
+      if (p.tokens.length + p.layout.length === 0) errors.push(`${at}: ${p.part} ${p.state} names no token and no layout`);
+      p.tokens.forEach((s, k) => {
+        const [families, most = 1] = STYLES[s.property];
+        if (s.tokens.length > most) errors.push(`${at}/tokens/${k}/tokens: ${s.property} takes at most ${most} token(s)`);
+        for (const t of s.tokens) {
+          if (families.split(' ').some((f) => FAMILIES[f].test(t))) continue;
+          if (Object.values(FAMILIES).some((re) => re.test(t))) errors.push(`${at}/tokens/${k}/tokens: ${s.property} takes another family of token, not ${t}`);
+          else errors.push(`${at}/tokens/${k}/tokens: ${t} is not a token of the contract`);
+        }
+      });
+      p.layout.forEach((l, k) => {
+        for (const m of l.value.matchAll(/([a-z-]*)\(/g)) {
+          if (!LAYOUT_FUNCTIONS.includes(m[1])) errors.push(`${at}/layout/${k}/value: ${m[1]}() is not a layout function`);
+        }
+      });
+    });
+  });
+  const screens = new Set();
+  (d.screens ?? []).forEach((s, i) => {
+    if (screens.has(s.id)) errors.push(`/screens/${i}/id: the screen id ${s.id} is used twice`);
+    screens.add(s.id);
+    for (const name of s.product_components) {
+      if (!components.has(name)) errors.push(`/screens/${i}/product_components: screen ${s.id} uses ${name}, which no recipe describes`);
+    }
+  });
+  (d.flows ?? []).forEach((f, i) => {
+    for (const id of [f.from, f.to]) if (!screens.has(id)) errors.push(`/flows/${i}: the flow names ${id}, which is no screen`);
+  });
+  return errors;
+}
+
 const RULES = {
+  'ygg.ui/v1': uiRules,
   'ygg.check/v1': (d) => {
     const passed = new Set(d.passed_tests ?? []);
     const errors = [];
