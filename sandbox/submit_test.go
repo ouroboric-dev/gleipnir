@@ -501,6 +501,8 @@ func goVerdict(kind, name string, data []byte) (err error, via string) {
 		_, err = schema.Decode[schema.Judgement](schema.ContractJudgement, data)
 	case "retro":
 		_, err = schema.Decode[schema.Retro](schema.ContractRetro, data)
+	case "ui":
+		_, err = schema.Decode[schema.UI](schema.ContractUI, data)
 	case "run-record":
 		// No Go type yet.
 		return schema.Validate(schema.ContractRecord, data), "Validate"
@@ -514,7 +516,7 @@ var kindContracts = map[string]schema.Contract{
 	"design": schema.ContractDesign, "spec": schema.ContractSpec, "plan": schema.ContractPlan, "reuse": schema.ContractReuseReview,
 	"review": schema.ContractReview, "implement": schema.ContractImplement, "conformance": schema.ContractConformance,
 	"check": schema.ContractCheck, "decisions": schema.ContractDecisions, "judgement": schema.ContractJudgement,
-	"retro": schema.ContractRetro, "run-record": schema.ContractRecord,
+	"retro": schema.ContractRetro, "run-record": schema.ContractRecord, "ui": schema.ContractUI,
 }
 
 func kindOf(base string) string {
