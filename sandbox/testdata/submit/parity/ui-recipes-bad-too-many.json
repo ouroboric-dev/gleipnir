@@ -1,0 +1,1 @@
+{"components": [{"name": "photo-grid", "purpose": "The photos of a gallery.", "parts": [{"part": "root", "state": "base", "tokens": [{"property": "color", "tokens": ["--color-text", "--color-bg"]}], "layout": [{"property": "display", "value": "grid"}]}]}]}

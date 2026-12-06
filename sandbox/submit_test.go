@@ -503,6 +503,12 @@ func goVerdict(kind, name string, data []byte) (err error, via string) {
 		_, err = schema.Decode[schema.Retro](schema.ContractRetro, data)
 	case "ui":
 		_, err = schema.Decode[schema.UI](schema.ContractUI, data)
+	case "ui-outline":
+		_, err = schema.Decode[schema.UIOutline](schema.ContractUIOutline, data)
+	case "ui-recipes":
+		_, err = schema.Decode[schema.UIRecipes](schema.ContractUIRecipes, data)
+	case "ui-screen":
+		_, err = schema.Decode[schema.UIScreen](schema.ContractUIScreen, data)
 	case "run-record":
 		// No Go type yet.
 		return schema.Validate(schema.ContractRecord, data), "Validate"
@@ -517,11 +523,17 @@ var kindContracts = map[string]schema.Contract{
 	"review": schema.ContractReview, "implement": schema.ContractImplement, "conformance": schema.ContractConformance,
 	"check": schema.ContractCheck, "decisions": schema.ContractDecisions, "judgement": schema.ContractJudgement,
 	"retro": schema.ContractRetro, "run-record": schema.ContractRecord, "ui": schema.ContractUI,
+	"ui-outline": schema.ContractUIOutline, "ui-recipes": schema.ContractUIRecipes, "ui-screen": schema.ContractUIScreen,
 }
 
 func kindOf(base string) string {
 	if strings.HasPrefix(base, "run-record-") {
 		return "run-record"
+	}
+	for _, k := range []string{"ui-outline", "ui-recipes", "ui-screen"} {
+		if strings.HasPrefix(base, k+"-") {
+			return k
+		}
 	}
 	kind, _, _ := strings.Cut(base, "-")
 	return kind
@@ -616,6 +628,35 @@ func TestSubmitKnowsExactlyGungnirsContracts(t *testing.T) {
 	for _, c := range schema.Contracts() {
 		if r := verdict(t, dir, string(c), []byte(`{}`)); strings.Contains(r.text(), "is not a contract") {
 			t.Errorf("contract %s answered %+v; want it known", c, r)
+		}
+	}
+}
+
+// Every schema file of the gungnir module that is titled as a contract (ygg.<name>/v<n>) is in ygg-submit's table,
+// whatever schema.Contracts() lists. The test above compares the table with that list, so a contract that gungnir
+// ships as a schema and leaves out of the list would pass it; this one reads the files.
+func TestSubmitHasEverySchemaTitledAsAContract(t *testing.T) {
+	block := regexp.MustCompile(`(?s)const CONTRACTS = \{(.*?)\};`).FindStringSubmatch(submitScript)
+	if block == nil {
+		t.Fatal("ygg-submit.mjs has no CONTRACTS table")
+	}
+	dir := filepath.Join(filepath.Dir(gungnirTestdata(t)), "..")
+	files, err := filepath.Glob(filepath.Join(dir, "*.schema.json"))
+	if err != nil || len(files) == 0 {
+		t.Fatalf("no schemas in %s: %v", dir, err)
+	}
+	title := regexp.MustCompile(`"title":\s*"(ygg\.[a-z-]+/v[0-9]+)"`)
+	for _, f := range files {
+		data, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m := title.FindSubmatch(data)
+		if m == nil {
+			continue
+		}
+		if !strings.Contains(block[1], "'"+string(m[1])+"': '"+filepath.Base(f)+"'") {
+			t.Errorf("%s is titled %s, and ygg-submit's CONTRACTS table has no entry for it", filepath.Base(f), m[1])
 		}
 	}
 }
