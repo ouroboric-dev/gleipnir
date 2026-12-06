@@ -70,6 +70,11 @@ type Config struct {
 	// whether OpenRouter rejects low or medium for a model that does not support them is unverified.
 	// Any other value is an error (see CheckReasoning).
 	Reasoning string
+
+	// Images says the role's model reads images (roles.<role>.images in factory.yaml; false by default). Only then
+	// does the adapter attach a task's images, and it declares the image input of the model in the session's
+	// configuration. A model's own list does not say, and a model that cannot read a picture would drop it.
+	Images bool
 }
 
 // ReasoningValues are the values of Config.Reasoning, besides unset.
@@ -188,6 +193,20 @@ func (a *Agent) Submits() bool { return true }
 
 var _ gungnir.Submitter = (*Agent)(nil)
 
+// ReadsImages says whether the role's model reads images: the role's images setting (gungnir.ImageReader).
+func (a *Agent) ReadsImages() bool { return a.cfg.Images }
+
+var _ gungnir.ImageReader = (*Agent)(nil)
+
+// declareImages adds the image input of a model to its configuration when the role reads images: opencode attaches
+// a file to a model that declares attachments, and sends an image to one that lists image among its inputs.
+func (a *Agent) declareImages(model map[string]any) {
+	if a.cfg.Images {
+		model["attachment"] = true
+		model["modalities"] = map[string]any{"input": []string{"text", "image"}, "output": []string{"text"}}
+	}
+}
+
 func (a *Agent) getenv(k string) string {
 	if a.cfg.Getenv != nil {
 		return a.cfg.Getenv(k)
@@ -216,6 +235,7 @@ func (a *Agent) ConfigJSON(t gungnir.Task) (string, error) {
 		options["provider"] = strictProvider
 	}
 	model := map[string]any{"options": options}
+	a.declareImages(model)
 	c := map[string]any{
 		"$schema": "https://opencode.ai/config.json", "autoupdate": false, "share": "disabled",
 		"provider": map[string]any{"openrouter": map[string]any{
@@ -230,15 +250,17 @@ func (a *Agent) ConfigJSON(t gungnir.Task) (string, error) {
 // localConfigJSON is the configuration of a session on a local model (spec §3.8): one provider, local, that speaks
 // the OpenAI-compatible protocol to the model server. It names no key and no reasoning effort.
 func (a *Agent) localConfigJSON(t gungnir.Task) (string, error) {
+	model := map[string]any{
+		"tool_call": true, "reasoning": true,
+		"limit": map[string]any{"context": a.cfg.Local.Context, "output": a.cfg.Local.Output},
+	}
+	a.declareImages(model)
 	c := map[string]any{
 		"$schema": "https://opencode.ai/config.json", "autoupdate": false, "share": "disabled",
 		"provider": map[string]any{LocalProvider: map[string]any{
 			"npm":     "@ai-sdk/openai-compatible",
 			"options": map[string]any{"baseURL": a.cfg.Local.BaseURL},
-			"models": map[string]any{a.model: map[string]any{
-				"tool_call": true, "reasoning": true,
-				"limit": map[string]any{"context": a.cfg.Local.Context, "output": a.cfg.Local.Output},
-			}},
+			"models":  map[string]any{a.model: model},
 		}},
 		"small_model": LocalProvider + "/" + a.model,
 	}
@@ -286,6 +308,10 @@ func args(t gungnir.Task, ref string) []string {
 	if !t.ReadOnly {
 		args = append(args, "--auto")
 	}
+	// One --file for each image, in order: they reach the model in the session's first message.
+	for _, p := range t.Images {
+		args = append(args, "--file", p)
+	}
 	return args
 }
 
@@ -297,6 +323,14 @@ func (a *Agent) Run(ctx context.Context, t gungnir.Task) (gungnir.Result, error)
 	ref := a.provider() + "/" + a.model
 	if t.Model != "" && t.Model != ref {
 		return gungnir.Result{}, fmt.Errorf("opencode: the task's model %q isn't the adapter's %q", t.Model, ref)
+	}
+	if len(t.Images) > 0 {
+		if err := t.CheckImages(); err != nil {
+			return gungnir.Result{}, fmt.Errorf("opencode: %w", err)
+		}
+		if !a.cfg.Images {
+			return gungnir.Result{}, fmt.Errorf("opencode: the task has images and the role's model %s does not read images: set images: true on the role, or choose a model that does", ref)
+		}
 	}
 	env := map[string]string{}
 	if !a.local {

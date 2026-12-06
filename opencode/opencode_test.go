@@ -571,3 +571,105 @@ func TestAnOpenRouterModelNamedLocalHasNoThinkingFlag(t *testing.T) {
 		}
 	}
 }
+
+func imageAgent(t *testing.T, model string, images bool) *Agent {
+	t.Helper()
+	cfg := Config{Images: images, Getenv: func(k string) string { return map[string]string{KeyVar: "or-key-secret"}[k] }}
+	if strings.HasPrefix(model, "local/") {
+		cfg.Price = &Price{Input: 0.1, Output: 0.4}
+		cfg.Local = &Local{BaseURL: "http://ygg-models:8089/v1", Context: 102400, Output: 32768}
+	}
+	a, err := New(model, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return a
+}
+
+// A task with images gets one --file for each, in order, and the session's configuration declares image input
+// for the model; with images and the role's images false the session does not start (change reviewer-screenshots,
+// delta §5).
+func TestImagesAreAttachedOrTheSessionIsRefused(t *testing.T) {
+	for _, model := range []string{"openrouter/qwen/qwen3.8-27b", "local/qwen3.8-27b"} {
+		t.Run(model, func(t *testing.T) {
+			f := &fake{stdout: map[string]string{"run": fixture(t, "success.jsonl")}}
+			tk := task(f, t)
+			tk.Model = model
+			tk.Images = []string{"in/b.png", "in/a.png", "in/c.png"}
+
+			a := imageAgent(t, model, true)
+			if !a.ReadsImages() {
+				t.Error("ReadsImages is false for a role with images: true")
+			}
+			if _, err := a.Run(context.Background(), tk); err != nil {
+				t.Fatal(err)
+			}
+			run := f.calls[len(f.calls)-1]
+			var files []string
+			for i, s := range run.Argv {
+				if s == "--file" {
+					files = append(files, run.Argv[i+1])
+				}
+			}
+			if strings.Join(files, ",") != "in/b.png,in/a.png,in/c.png" {
+				t.Errorf("--file arguments = %v, argv = %v", files, run.Argv)
+			}
+			var c struct {
+				Provider map[string]struct {
+					Models map[string]struct {
+						Attachment bool `json:"attachment"`
+						Modalities struct {
+							Input  []string `json:"input"`
+							Output []string `json:"output"`
+						} `json:"modalities"`
+					} `json:"models"`
+				} `json:"provider"`
+			}
+			if err := json.Unmarshal([]byte(run.Env["OPENCODE_CONFIG_CONTENT"]), &c); err != nil {
+				t.Fatal(err)
+			}
+			n := 0
+			for _, p := range c.Provider {
+				for _, m := range p.Models {
+					n++
+					if !m.Attachment || strings.Join(m.Modalities.Input, ",") != "text,image" || strings.Join(m.Modalities.Output, ",") != "text" {
+						t.Errorf("the model declares %+v, want attachment and text+image in", m)
+					}
+				}
+			}
+			if n != 1 {
+				t.Errorf("%d models in the configuration, want 1", n)
+			}
+
+			// A task with no images runs as before.
+			tk.Images = nil
+			if _, err := a.Run(context.Background(), tk); err != nil {
+				t.Fatal(err)
+			}
+			if run = f.calls[len(f.calls)-1]; strings.Contains(strings.Join(run.Argv, " "), "--file") {
+				t.Errorf("a task with no images has --file: %v", run.Argv)
+			}
+
+			// A role without images: true is refused before the session starts, and its model is not asked.
+			tk.Images = []string{"in/a.png"}
+			b := imageAgent(t, model, false)
+			if b.ReadsImages() {
+				t.Error("ReadsImages is true for a role with images false")
+			}
+			before := len(f.calls)
+			_, err := b.Run(context.Background(), tk)
+			if err == nil || !strings.Contains(err.Error(), "images") || !strings.Contains(err.Error(), model) {
+				t.Errorf("err = %v, want one that names images and the model", err)
+			}
+			if len(f.calls) != before {
+				t.Errorf("a command ran for a refused session: %v", f.calls[before:])
+			}
+
+			// An image outside the folder is refused too.
+			tk.Images = []string{"../a.png"}
+			if _, err := a.Run(context.Background(), tk); err == nil {
+				t.Error("an image outside the working folder was accepted")
+			}
+		})
+	}
+}
