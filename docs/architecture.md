@@ -61,6 +61,12 @@ The harness: agent adapters, the devcontainer sandbox driver, policies and the c
   reported as any session at its cap: `turn-limit`, `ok` after a valid `submit`, or `ok` without `Output`. The cap
   counts the steps opencode prints. It does not count the request opencode makes for a session's title, a request
   it retries before a step starts, or a session that a shell command of the leaf starts.
+- Ends an `opencode` session that goes silent (UI-D11). The adapter measures the time since the last write on the
+  session's output stream; any output, even a part of a line, restarts it. Past `Config.Inactivity` (default 5
+  minutes; a pointer to 0 turns the guard off; a negative time is refused by `New`) it ends the session as it does at
+  the turn cap, and reports a `SessionError` of kind `agent` that says `no output for <time>`, so the caller counts a
+  failed attempt. A silent session had burned 45 minutes, to the node's timeout, in the dry run of the design stage.
+  The guard does not read stderr, and does not apply to a session the timeout or the operator ended first.
 - Denies an `opencode` session the `task` tool, which starts a subagent, when it is read-only or has a cap on its
   turns or tokens (B-228): `opencode run` prints neither the steps nor the tokens of a subagent's session, so no
   limit of the adapter would see it, and `steps` does not bound it.
