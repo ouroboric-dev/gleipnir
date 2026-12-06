@@ -1,0 +1,25 @@
+{
+  "session": "word",
+  "model": "sonnet",
+  "cli_version": "2.1.284",
+  "status": "ok",
+  "answer": "KUZAFE\nZAPAPE",
+  "finish_reasons": [
+    "end_turn"
+  ],
+  "request_guard_tripped": false,
+  "usage": {
+    "in_tok": 5704,
+    "out_tok": 16,
+    "cache_tok": 0,
+    "turns": 1,
+    "cost_usd": 0.022972,
+    "cost_estimated": false
+  },
+  "pictures": 2,
+  "words": [
+    "KUZAFE",
+    "ZAPAPE"
+  ],
+  "said_the_words": true
+}

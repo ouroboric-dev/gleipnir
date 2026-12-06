@@ -1,0 +1,27 @@
+{
+  "session": "word-qwen4-35b-a3b",
+  "model": "openrouter/qwen/qwen4-35b-a3b",
+  "cli_version": "1.18.32",
+  "status": "ok",
+  "answer": "ZULIBE\nBUSUBA",
+  "finish_reasons": [
+    "stop"
+  ],
+  "request_guard_tripped": false,
+  "usage": {
+    "in_tok": 51135,
+    "out_tok": 184,
+    "cache_tok": 0,
+    "turns": 1,
+    "cost_usd": 0.0031343399999999998,
+    "cost_estimated": true
+  },
+  "worst_case_usd": 0.0261,
+  "counted_tokens_at_max_price_usd": 0.003917925,
+  "pictures": 36,
+  "words": [
+    "ZULUBE",
+    "BUSUBA"
+  ],
+  "said_the_words": false
+}
