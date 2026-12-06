@@ -477,3 +477,94 @@ func TestTheResultReadRefusesAFIFOAndReadsAFile(t *testing.T) {
 		t.Errorf("a plain file: %+v, %v", r, err)
 	}
 }
+
+func TestReadsOnlyTheNamedFilesWithinTheBound(t *testing.T) {
+	// run makes the files with a check's script in a fresh folder, then runs the check that reads them back.
+	run := func(setup string, names []string, perFile, total int) (Result, error) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		dir := t.TempDir()
+		s := spec()
+		s.Argv = []string{"sh", "-c", `cd "$1" && ` + setup, "sh", dir}
+		s.ReadDir, s.ReadFiles, s.MaxFile, s.MaxTotal = dir, names, perFile, total
+		return Run(ctx, local{dir: t.TempDir()}, s, filepath.Join(t.TempDir(), "t.log"))
+	}
+	t.Run("the bytes of each named file, and only those", func(t *testing.T) {
+		r, err := run(`printf one > a.png; printf two-two > b.png; printf stray > c.png`, []string{"b.png", "a.png"}, 10, 20)
+		if err != nil || !r.Passed {
+			t.Fatalf("%+v, %v", r, err)
+		}
+		if len(r.Files) != 2 || string(r.Files["a.png"]) != "one" || string(r.Files["b.png"]) != "two-two" {
+			t.Errorf("Files = %q, want a.png and b.png only", r.Files)
+		}
+	})
+	t.Run("a file exactly at the bound is read", func(t *testing.T) {
+		r, err := run(`printf 12345 > a.png`, []string{"a.png"}, 5, 5)
+		if err != nil || string(r.Files["a.png"]) != "12345" {
+			t.Errorf("%+v, %v", r, err)
+		}
+	})
+	t.Run("names with an x, a zero or a dash are bare names", func(t *testing.T) {
+		r, err := run(`printf 1 > x0.png; printf 2 > -y.png`, []string{"x0.png", "-y.png"}, 5, 5)
+		if err != nil || string(r.Files["x0.png"]) != "1" || string(r.Files["-y.png"]) != "2" {
+			t.Errorf("%+v, %v", r, err)
+		}
+	})
+	t.Run("an empty file is read as empty", func(t *testing.T) {
+		r, err := run(`: > a.png`, []string{"a.png"}, 5, 5)
+		if _, ok := r.Files["a.png"]; err != nil || !ok {
+			t.Errorf("%+v, %v", r, err)
+		}
+	})
+	refused := map[string]struct {
+		setup string
+		names []string
+		file  int
+		total int
+		want  string
+	}{
+		"a missing file":                      {`printf x > a.png`, []string{"a.png", "b.png"}, 10, 20, "b.png"},
+		"a link to a file of the folder":      {`printf x > a.png; ln -s a.png b.png`, []string{"b.png"}, 10, 20, "b.png"},
+		"a link to a file outside the folder": {`ln -s /etc/hostname b.png`, []string{"b.png"}, 10, 20, "b.png"},
+		"a link that dangles":                 {`ln -s nowhere b.png`, []string{"b.png"}, 10, 20, "b.png"},
+		"a pipe":                              {`mkfifo b.png`, []string{"b.png"}, 10, 20, "b.png"},
+		"a folder":                            {`mkdir b.png`, []string{"b.png"}, 10, 20, "b.png"},
+		"a file over the bound":               {`printf 123456 > b.png`, []string{"b.png"}, 5, 20, "b.png"},
+		"files over the total":                {`printf 1234 > a.png; printf 1234 > b.png`, []string{"a.png", "b.png"}, 5, 7, "total"},
+		"a name with a slash":                 {`mkdir d; printf x > d/a.png`, []string{"d/a.png"}, 5, 7, "d/a.png"},
+		"a name that climbs":                  {`printf x > a.png`, []string{"../a.png"}, 5, 7, "../a.png"},
+		"a name twice":                        {`printf x > a.png`, []string{"a.png", "a.png"}, 5, 7, "twice"},
+		"an empty name":                       {`printf x > a.png`, []string{""}, 5, 7, "name"},
+		"a name that is a dot":                {`printf x > a.png`, []string{"."}, 5, 7, "name"},
+		"no bound for a file":                 {`printf x > a.png`, []string{"a.png"}, 0, 7, "bound"},
+		"no bound for all":                    {`printf x > a.png`, []string{"a.png"}, 5, 0, "bound"},
+	}
+	for name, c := range refused {
+		t.Run(name+" is an error", func(t *testing.T) {
+			began := time.Now()
+			r, err := run(c.setup, c.names, c.file, c.total)
+			if err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Errorf("error = %v, want one that mentions %q", err, c.want)
+			}
+			if r.Files != nil {
+				t.Errorf("Files = %q, want none with an error", r.Files)
+			}
+			if time.Since(began) > 10*time.Second {
+				t.Error("a pipe was opened and waited on")
+			}
+		})
+	}
+	t.Run("a check that fails reads nothing", func(t *testing.T) {
+		r, err := run(`printf x > a.png; exit 1`, []string{"a.png", "missing.png"}, 5, 7)
+		if err != nil || r.Passed || r.Files != nil {
+			t.Errorf("%+v, %v", r, err)
+		}
+	})
+	t.Run("a check with no files to read asks for none", func(t *testing.T) {
+		r, err := run(`true`, nil, 0, 0)
+		if err != nil || !r.Passed || r.Files != nil {
+			t.Errorf("%+v, %v", r, err)
+		}
+	})
+}

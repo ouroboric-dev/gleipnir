@@ -150,6 +150,16 @@ const STYLES = {
 };
 const LAYOUT_FUNCTIONS = ['repeat', 'minmax', 'calc', 'min', 'max', 'clamp', 'fit-content', ''];
 
+// What names a path the factory keeps, as gungnir's addressRefusal does; the schema holds the character set and length.
+function addressRefusal(a) {
+  const route = a.split('?')[0];
+  if (a.startsWith('//')) return `${a} must not start with //`;
+  if (route === '/api' || route.startsWith('/api/')) return `${a} must not start with /api`;
+  if (route === '/styleguide' || route === '/styleguide/') return `${a} must not be /styleguide`;
+  if (route.split('/').some((x) => x === '..' || x === '.')) return `${a} holds a dot segment`;
+  return '';
+}
+
 function uiRules(d) {
   if (d.blocked) return [];
   const errors = [];
@@ -181,7 +191,17 @@ function uiRules(d) {
     });
   });
   const screens = new Set();
+  const addresses = new Set();
   (d.screens ?? []).forEach((s, i) => {
+    const why = addressRefusal(s.address);
+    if (why) errors.push(`/screens/${i}/address: ${why}`);
+    else if (addresses.has(s.address)) errors.push(`/screens/${i}/address: the address ${s.address} is used twice`);
+    addresses.add(s.address);
+    const states = new Set();
+    (s.states ?? []).forEach((st, j) => {
+      if (states.has(st.id)) errors.push(`/screens/${i}/states/${j}/id: the state ${st.id} of the screen ${s.id} is used twice`);
+      states.add(st.id);
+    });
     if (screens.has(s.id)) errors.push(`/screens/${i}/id: the screen id ${s.id} is used twice`);
     screens.add(s.id);
     for (const name of s.product_components) {

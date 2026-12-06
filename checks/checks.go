@@ -5,6 +5,7 @@
 package checks
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -48,6 +49,14 @@ type Spec struct {
 	// Typed asks the check for its typed result (ygg.check/v1): only then does Run name ResultPath to it and read
 	// the result back. The loop's ladder sets it; any other command runs as it is, with no environment of its own.
 	Typed bool
+	// ReadFiles names files that a check which passed leaves in ReadDir, an absolute folder of the sandbox, and that Run
+	// reads back into Result.Files. A name is a bare file name: the caller builds it, and the sandbox is never asked
+	// what it holds. Each file is read as a regular file (a link, a pipe, a folder or a missing file is an error) of at
+	// most MaxFile bytes, and the files together hold at most MaxTotal; both bounds must be set when files are named.
+	ReadDir   string
+	ReadFiles []string
+	MaxFile   int
+	MaxTotal  int
 }
 
 // Result is how a check ended.
@@ -65,6 +74,9 @@ type Result struct {
 	Typed    *schema.CheckResult
 	TypedErr error
 	TypedRun bool // the check was asked for a typed result (Spec.Typed)
+	// Files holds the bytes of each of Spec.ReadFiles by name, read after a check that passed. It is nil for a check
+	// that did not pass or named no file.
+	Files map[string][]byte
 }
 
 // Run runs s through runner and writes its output to logPath. For a typed check the result file is removed first, the
@@ -118,13 +130,88 @@ func Run(ctx context.Context, runner gungnir.Runner, s Spec, logPath string) (Re
 	if err := log.Err(); err != nil {
 		return r, err
 	}
-	if !s.Typed {
-		return r, nil
+	if s.Typed {
+		if err := r.readResult(ctx, runner); err != nil {
+			return Result{}, err
+		}
 	}
-	if err := r.readResult(ctx, runner); err != nil {
-		return Result{}, err
+	if r.Passed && len(s.ReadFiles) > 0 {
+		files, err := readFiles(ctx, runner, s)
+		if err != nil {
+			return Result{}, fmt.Errorf("check %s: %w", s.Name, err)
+		}
+		r.Files = files
 	}
 	return r, nil
+}
+
+// Exit codes of the guarded read of a named file.
+const (
+	exitNoFolder, exitMissing, exitLink, exitNotRegular = 2, 3, 4, 5
+)
+
+// fileRead is the script of a named file's read: it runs in the folder ($1), refuses a link before it looks at what it
+// points to, and then a file that is not a regular one, so a pipe or a device is never opened; the read is bounded at
+// one byte more than the limit ($3), to tell a file at the limit from one over it.
+var fileRead = `cd -- "$1" || exit ` + strconv.Itoa(exitNoFolder) + `; f="./$2"; ` +
+	`if test -L "$f"; then exit ` + strconv.Itoa(exitLink) + `; fi; ` +
+	`if ! test -e "$f"; then exit ` + strconv.Itoa(exitMissing) + `; fi; ` +
+	`if ! test -f "$f"; then exit ` + strconv.Itoa(exitNotRegular) + `; fi; ` +
+	`exec head -c "$3" -- "$f"`
+
+// readFiles reads the named files of s, in order, within ReadTimeout each and on a context of its own, like the
+// result's read. Any problem with a name, a bound or a file is an error, and none of the files is returned.
+func readFiles(ctx context.Context, runner gungnir.Runner, s Spec) (map[string][]byte, error) {
+	switch {
+	case !strings.HasPrefix(s.ReadDir, "/"):
+		return nil, fmt.Errorf("the folder to read from, %q, is not an absolute path", s.ReadDir)
+	case s.MaxFile <= 0 || s.MaxTotal <= 0:
+		return nil, errors.New("reading files needs a bound for each file and a bound for all")
+	}
+	seen := map[string]bool{}
+	for _, name := range s.ReadFiles {
+		switch {
+		case name == "" || name == "." || name == ".." || strings.ContainsAny(name, "/\x00"):
+			return nil, fmt.Errorf("%q is not a bare file name", name)
+		case seen[name]:
+			return nil, fmt.Errorf("the file %s is named twice", name)
+		}
+		seen[name] = true
+	}
+	files := make(map[string][]byte, len(s.ReadFiles))
+	total := 0
+	for _, name := range s.ReadFiles {
+		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), ReadTimeout)
+		buf := bounded.NewBuffer(s.MaxFile + 1)
+		res, err := runner.Run(rctx, gungnir.Cmd{
+			Argv:   []string{"sh", "-c", fileRead, "sh", s.ReadDir, name, strconv.Itoa(s.MaxFile + 1)},
+			Stdout: buf,
+		})
+		timedOut := rctx.Err() != nil
+		cancel()
+		switch {
+		case err != nil && timedOut:
+			return nil, fmt.Errorf("the file %s could not be read within %v", name, ReadTimeout)
+		case err != nil:
+			return nil, fmt.Errorf("reading the file %s: %w", name, err)
+		case res.ExitCode == exitMissing:
+			return nil, fmt.Errorf("the file %s is missing", name)
+		case res.ExitCode == exitLink:
+			return nil, fmt.Errorf("the file %s is a link", name)
+		case res.ExitCode == exitNotRegular:
+			return nil, fmt.Errorf("the file %s is not a regular file", name)
+		case res.ExitCode != 0:
+			return nil, fmt.Errorf("reading the file %s exited %d", name, res.ExitCode)
+		case len(buf.Bytes()) > s.MaxFile:
+			return nil, fmt.Errorf("the file %s is over the limit of %d bytes", name, s.MaxFile)
+		}
+		total += len(buf.Bytes())
+		if total > s.MaxTotal {
+			return nil, fmt.Errorf("the files together are over the total limit of %d bytes", s.MaxTotal)
+		}
+		files[name] = bytes.Clone(buf.Bytes())
+	}
+	return files, nil
 }
 
 // guardedRead is the script of the result's read: the path (its $1) must be a regular file, so a FIFO or a device
