@@ -29,6 +29,15 @@ var submitScript string
 //go:embed assets/ygg-check-result.mjs
 var checkResultScript string
 
+// prototypeVocabulary is what ygg-submit reads of gungnir's prototype rules: the elements and attributes a prototype may
+// use, the pictures it may show and the named entities the reader knows. It is generated from gungnir's schema package
+// (go generate ./sandbox), and a test fails when it differs from the export, so a stale pin of gungnir fails CI. The work
+// image carries it at /opt/ygg/schemas/prototype-vocabulary.json, next to the schemas.
+//
+//go:generate go run ./internal/vocab/gen -o assets/prototype-vocabulary.json
+//go:embed assets/prototype-vocabulary.json
+var prototypeVocabulary string
+
 // submitPackage and submitLock pin ygg-submit's validator and everything under it. The work image installs
 // them with npm ci, and the tests install the same tree.
 //
@@ -53,9 +62,12 @@ var modelsEntrypoint string
 //go:embed assets/modelgate/main.go
 var modelGateSource string
 
-// writeSchemas writes every embedded schema of gungnir into dir: the contracts the work image carries at
-// /opt/ygg/schemas, which ygg-submit validates against.
+// writeSchemas writes every embedded schema of gungnir into dir, and the prototype vocabulary: the files the work image
+// carries at /opt/ygg/schemas, which ygg-submit validates against.
 func writeSchemas(dir string) error {
+	if err := os.WriteFile(filepath.Join(dir, prototypeVocabularyFile), []byte(prototypeVocabulary), 0o644); err != nil {
+		return err
+	}
 	return fs.WalkDir(schema.SchemaFS(), ".", func(p string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return err

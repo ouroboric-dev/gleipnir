@@ -8,7 +8,8 @@
 // tool only helps the model repair in-session and is never trusted. The file form reads a regular file under the
 // session's working directory's out/ and nothing else.
 //
-// Layout in the image: /opt/ygg/bin/ygg-submit (this file), /opt/ygg/lib/ygg-submit/node_modules/ajv, /opt/ygg/schemas.
+// Layout in the image: /opt/ygg/bin/ygg-submit (this file), /opt/ygg/lib/ygg-submit/node_modules/ajv, /opt/ygg/schemas
+// (the contracts' schemas, and prototype-vocabulary.json: gungnir's prototype lists, generated from its schema package).
 import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
@@ -71,6 +72,12 @@ const TOOLS = [
 class Refusal extends Error {}
 
 let validators; // contract id -> validate function, built on first use
+let vocabulary; // gungnir's prototype lists, read on first use: {elements: {name: [attributes]}, attributes, images, entities}
+
+function vocab() {
+  vocabulary ??= JSON.parse(fs.readFileSync(path.join(here, '..', 'schemas', 'prototype-vocabulary.json'), 'utf8'));
+  return vocabulary;
+}
 
 async function load() {
   const mod = await import(pathToFileURL(path.join(here, '..', 'lib', 'ygg-submit', 'node_modules', 'ajv', 'dist', '2020.js')).href);
@@ -258,6 +265,7 @@ function screenRules(d) {
     if (seen.has(st.id)) errors.push(`/states/${i}/id: the state ${st.id} is used twice`);
     seen.add(st.id);
   });
+  prototypeErrors(d, '', errors);
   return errors;
 }
 
@@ -282,11 +290,281 @@ function uiRules(d) {
     for (const name of s.product_components) {
       if (!components.has(name)) errors.push(`/screens/${i}/product_components: screen ${s.id} uses ${name}, which no recipe describes`);
     }
+    prototypeErrors(s, `/screens/${i}`, errors);
   });
   (d.flows ?? []).forEach((f, i) => {
     for (const id of [f.from, f.to]) if (!screens.has(id)) errors.push(`/flows/${i}: the flow names ${id}, which is no screen`);
   });
   return errors;
+}
+
+
+// The prototype rules (gungnir CheckPrototype, spec §4.2), the part that needs no input from the design: the elements,
+// attributes, pictures and entities come from prototype-vocabulary.json, which is generated from gungnir; what the markup
+// must be, as XHTML, is read below the way gungnir's reader (Go's encoding/xml, strict, with the HTML entities) reads it.
+// What needs the design is left to Odin's join, which runs the whole check: the classes of the reference's components.css,
+// the parts of a recipe, a data-component that is no base component (a recipe of the design), and the screens a link may
+// go to. A page this check accepts may still be refused there.
+const VOID_ELEMENTS = ['br', 'hr', 'img', 'input'];
+const SVG_NS = 'http://www.w3.org/2000/svg';
+const XML_NS = 'http://www.w3.org/XML/1998/namespace';
+const PREFIXED = /^(data|aria)-[a-z0-9-]+$/;
+const FRAGMENT = /^[A-Za-z0-9_-]*$/;
+const SCREEN_ID = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
+const PROTOTYPE_NOTE = 'this check reads the markup of a prototype only: it does not know the reference\'s CSS classes, the parts of a recipe, ' +
+  'the data-component of a recipe or the screens a link goes to, so the join may still refuse a prototype that passed it';
+
+class XMLSyntaxError extends Error {}
+
+const NAME_START = /[A-Za-z_:\u0080-\u{10FFFF}]/u;
+const NAME_CHAR = /[A-Za-z0-9_:.\-\u0080-\u{10FFFF}]/u;
+const XML_CHAR = /^[\t\n\r -퟿-�\u{10000}-\u{10FFFF}]*$/u;
+const ENTITY = /^&(?:#x([0-9a-fA-F]+)|#([0-9]+)|([A-Za-z_:][A-Za-z0-9_:.\-]*));/;
+const XML_SPACE = /[ \t\r\n]/;
+
+// decodeText reads the entities of a run of text or of an attribute value, as Go's strict reader does, and refuses a
+// character XML does not have, a lone &, an entity it does not know, and ]]>.
+function decodeText(raw, entities) {
+  if (!XML_CHAR.test(raw)) throw new XMLSyntaxError('invalid character in the markup');
+  if (raw.includes(']]>')) throw new XMLSyntaxError('unescaped ]]> not in CDATA section');
+  let out = '';
+  for (let i = 0; i < raw.length; i++) {
+    if (raw[i] !== '&') { out += raw[i]; continue; }
+    const m = ENTITY.exec(raw.slice(i));
+    if (!m) throw new XMLSyntaxError('invalid character entity (a bare & is written &amp;)');
+    const [all, hex, dec, name] = m;
+    if (name !== undefined) {
+      if (!['lt', 'gt', 'amp', 'apos', 'quot'].includes(name) && !entities.has(name)) throw new XMLSyntaxError(`invalid character entity &${name};`);
+      out += '?';
+    } else {
+      const n = hex !== undefined ? parseInt(hex, 16) : parseInt(dec, 10);
+      const ok = n === 9 || n === 10 || n === 13 || (n >= 0x20 && n <= 0xD7FF) || (n >= 0xE000 && n <= 0xFFFD) || (n >= 0x10000 && n <= 0x10FFFF);
+      if (!ok) throw new XMLSyntaxError(`invalid character entity ${all}`);
+      out += String.fromCodePoint(n);
+    }
+    i += all.length - 1;
+  }
+  return out;
+}
+
+// splitName is Go's nsname: a prefix and a local name, unless the colon is first, last or not alone.
+function splitName(s) {
+  const i = s.indexOf(':');
+  if ((s.match(/:/g) ?? []).length > 1 || i < 1 || i > s.length - 2) return { space: '', local: s };
+  return { space: s.slice(0, i), local: s.slice(i + 1) };
+}
+
+// xmlTokens reads src as Go's strict XML reader does and yields {kind: 'start'|'end'|'text'|'comment'|'pi'|'directive', ...}, with the
+// namespaces of the elements and attributes resolved (an element with no prefix takes the default one). It throws an
+// XMLSyntaxError at the first token that is not well formed.
+function* xmlTokens(src, entities) {
+  let i = 0;
+  const stack = []; // each open element: its name as written, and the namespaces in scope
+  let scope = { '': '' };
+  const readName = () => {
+    const from = i;
+    if (!(i < src.length && NAME_START.test(String.fromCodePoint(src.codePointAt(i))))) return '';
+    while (i < src.length && NAME_CHAR.test(String.fromCodePoint(src.codePointAt(i)))) i += String.fromCodePoint(src.codePointAt(i)).length;
+    return src.slice(from, i);
+  };
+  const skipSpace = () => { while (i < src.length && XML_SPACE.test(src[i])) i++; };
+  const until = (end, what) => {
+    const j = src.indexOf(end, i);
+    if (j < 0) throw new XMLSyntaxError(`unexpected EOF in ${what}`);
+    const body = src.slice(i, j);
+    i = j + end.length;
+    return body;
+  };
+  while (i < src.length) {
+    if (src[i] !== '<') {
+      const j = src.indexOf('<', i);
+      const raw = src.slice(i, j < 0 ? src.length : j);
+      i += raw.length;
+      yield { kind: 'text', text: decodeText(raw, entities) };
+      continue;
+    }
+    i++;
+    if (src.startsWith('!--', i)) { i += 3; until('-->', 'a comment'); yield { kind: 'comment' }; continue; }
+    if (src.startsWith('![CDATA[', i)) { i += 8; yield { kind: 'text', text: until(']]>', 'a CDATA section') }; continue; }
+    if (src[i] === '!') { i++; until('>', 'a declaration'); yield { kind: 'directive' }; continue; }
+    if (src[i] === '?') {
+      i++;
+      const target = readName();
+      if (!target) throw new XMLSyntaxError('expected target name after <?');
+      until('?>', 'a processing instruction');
+      yield { kind: 'pi', target };
+      continue;
+    }
+    if (src[i] === '/') {
+      i++;
+      const name = readName();
+      if (!name) throw new XMLSyntaxError('expected element name after </');
+      skipSpace();
+      if (src[i] !== '>') throw new XMLSyntaxError('invalid characters between </' + name + ' and >');
+      i++;
+      const top = stack.pop();
+      if (!top) throw new XMLSyntaxError(`unexpected end element </${name}>`);
+      if (top.name !== name) throw new XMLSyntaxError(`element <${top.name}> closed by </${name}>`);
+      scope = top.outer;
+      yield { kind: 'end' };
+      continue;
+    }
+    const written = readName();
+    if (!written) throw new XMLSyntaxError('expected element name after <');
+    const attrs = [];
+    let selfClosing = false;
+    for (;;) {
+      skipSpace();
+      if (i >= src.length) throw new XMLSyntaxError('unexpected EOF in an element');
+      if (src[i] === '/') {
+        if (src[i + 1] !== '>') throw new XMLSyntaxError('expected /> in element');
+        i += 2; selfClosing = true; break;
+      }
+      if (src[i] === '>') { i++; break; }
+      const an = readName();
+      if (!an) throw new XMLSyntaxError('expected attribute name in element');
+      skipSpace();
+      if (src[i] !== '=') throw new XMLSyntaxError(`attribute ${an} has no value (a value is written ${an}="...")`);
+      i++;
+      skipSpace();
+      const q = src[i];
+      if (q !== '"' && q !== "'") throw new XMLSyntaxError(`attribute ${an} is not quoted`);
+      i++;
+      const j = src.indexOf(q, i);
+      if (j < 0) throw new XMLSyntaxError('unexpected EOF in an attribute value');
+      const raw = src.slice(i, j);
+      if (raw.includes('<')) throw new XMLSyntaxError('unescaped < inside quoted string');
+      i = j + 1;
+      attrs.push({ ...splitName(an), value: decodeText(raw, entities) });
+    }
+    const outer = scope;
+    scope = { ...scope };
+    for (const a of attrs) {
+      if (a.space === 'xmlns') scope[a.local] = a.value;
+      if (a.space === '' && a.local === 'xmlns') scope[''] = a.value;
+    }
+    const space = (n, isElement) => {
+      if (n.space === 'xmlns') return n.space;
+      if (n.space === '' && !isElement) return '';
+      if (n.space === 'xml') return XML_NS;
+      if (n.space === '' && n.local === 'xmlns') return '';
+      return Object.hasOwn(scope, n.space) ? scope[n.space] : n.space;
+    };
+    const el = splitName(written);
+    const start = { kind: 'start', space: space(el, true), local: el.local, attrs: attrs.map((a) => ({ space: space(a, false), local: a.local, value: a.value })) };
+    stack.push({ name: written, outer });
+    yield start;
+    if (selfClosing) { stack.pop(); scope = outer; yield { kind: 'end' }; }
+  }
+  if (stack.length > 0) throw new XMLSyntaxError(`unexpected EOF: element <${stack[stack.length - 1].name}> is not closed`);
+}
+
+// linkRefusal is the part of gungnir's link rule that needs no screen id: a link goes to a place on the page (#id) or to
+// the page of a screen (<id>.html, with the shape of a screen id). Whether the screen exists is the join's.
+function linkRefusal(href) {
+  const hash = href.indexOf('#');
+  const file = hash < 0 ? href : href.slice(0, hash);
+  if (hash >= 0 && !FRAGMENT.test(href.slice(hash + 1))) return true;
+  if (file === '') return hash < 0;
+  return !(file.endsWith('.html') && SCREEN_ID.test(file.slice(0, -5)));
+}
+
+// checkPrototype reads the body of a page and returns the problems it finds and the names its data-component attributes
+// give. After a markup error it stops, as gungnir does, and says so: `shown` is then incomplete.
+function checkPrototype(body) {
+  const v = vocab();
+  const problems = [];
+  const add = (s) => problems.push(s);
+  const shown = new Set();
+  const open = [];   // the local names of the open elements, the wrapping body first
+  const within = []; // for each, the data-component it is, or ''
+  let closed = false;
+  let complete = true;
+  try {
+    for (const t of xmlTokens(`<body>${body}</body>`, new Set(v.entities))) {
+      switch (t.kind) {
+        case 'start': {
+          if (closed) throw new XMLSyntaxError('it closes the body the page puts it in');
+          if (open.length === 0) { open.push('body'); within.push(''); break; }
+          const name = t.local;
+          const svg = name === 'svg' || name === 'path';
+          if (!Object.hasOwn(v.elements, name) || (t.space !== '' && !(svg && t.space === SVG_NS))) {
+            add(`<${t.space !== '' ? `${t.space}:${name}` : name}> is not an element a prototype may use`);
+          }
+          const parent = open[open.length - 1];
+          if (VOID_ELEMENTS.includes(parent)) add(`<${parent}> holds nothing`);
+          const allowed = Object.hasOwn(v.elements, name) ? v.elements[name] : [];
+          within.push(attributesOf(name, allowed, t.attrs, within, add, shown, v));
+          open.push(name);
+          break;
+        }
+        case 'end':
+          open.pop(); within.pop();
+          if (open.length === 0) closed = true;
+          break;
+        case 'text':
+          if (closed && t.text.trim() !== '') throw new XMLSyntaxError('it closes the body the page puts it in');
+          if (open.length > 0 && VOID_ELEMENTS.includes(open[open.length - 1]) && t.text.length > 0) add(`<${open[open.length - 1]}> holds nothing`);
+          break;
+        case 'pi': add(`a prototype holds no processing instruction (<?${t.target})`); break;
+        case 'directive': add('a prototype holds no declaration (<!...>)'); break;
+        default: break; // a comment shows nothing
+      }
+    }
+  } catch (e) {
+    if (!(e instanceof XMLSyntaxError)) throw e;
+    complete = false;
+    add(`the markup is not well-formed XHTML (${e.message}): close every element, as <br/> and <img ... />, and quote every attribute`);
+  }
+  return { problems, shown, complete };
+}
+
+// attributesOf checks the attributes of one element and returns the data-component it is, or ''. within holds the
+// components of the elements around it.
+function attributesOf(name, allowed, attrs, within, add, shown, v) {
+  let component = '';
+  let part = '';
+  const seen = new Set();
+  for (const a of attrs) {
+    if (a.local === 'xmlns' && a.space === '' && name === 'svg' && a.value === SVG_NS) continue; // HTML knows an inline svg without it
+    const key = a.space !== '' ? `${a.space}:${a.local}` : a.local;
+    if (seen.has(key)) { add(`<${name}> gives the attribute ${key} twice`); continue; }
+    seen.add(key);
+    if (!allowed.includes(key) && !v.attributes.includes(key) && !PREFIXED.test(key)) { add(`<${name}> may not have the attribute ${key}`); continue; }
+    switch (key) {
+      case 'href':
+        if (linkRefusal(a.value)) add(`href ${JSON.stringify(a.value)}: a link goes to a place on the page (#id) or to the page of a screen (<id>.html)`);
+        break;
+      case 'src':
+        if (!v.images.includes(a.value)) add(`src ${JSON.stringify(a.value)}: a picture is one of ${v.images.join(', ')}`);
+        break;
+      case 'data-component': component = a.value; break;
+      case 'data-part': part = a.value; break;
+      default: break;
+    }
+  }
+  if (part === 'root') add('data-part root: the element that carries data-component is the component\'s root; never write data-part="root"');
+  else if (part !== '' && !within.some((n) => n !== '' && !BASE_COMPONENTS.includes(n))) {
+    add(`data-part ${part} is outside a product component: write data-part only inside an element that carries the data-component of a product component`);
+  }
+  if (component !== '' && !BASE_COMPONENTS.includes(component)) shown.add(component);
+  return component;
+}
+
+// prototypeErrors checks the prototype of a screen and of each of its states, and that each listed product component
+// is shown in the screen's own prototype (a state's prototype need not show any). at is the screen's pointer.
+function prototypeErrors(screen, at, errors) {
+  const main = checkPrototype(screen.prototype ?? '');
+  errors.push(...main.problems.map((p) => `${at}/prototype: ${p}`));
+  if (main.complete) {
+    for (const name of screen.product_components ?? []) {
+      if (!main.shown.has(name)) errors.push(`${at}/product_components: the screen lists ${name}, but its prototype does not show it: write an element with data-component="${name}"`);
+    }
+  }
+  (screen.states ?? []).forEach((st, i) => {
+    errors.push(...checkPrototype(st.prototype ?? '').problems.map((p) => `${at}/states/${i}/prototype: ${p}`));
+  });
+  errors.checkedPrototype = true;
 }
 
 const RULES = {
@@ -321,10 +599,14 @@ async function verdict(doc) {
   validators ??= await load();
   const validate = validators(contract);
   let errors;
-  if (validate(doc)) errors = (RULES[contract]?.(doc)) ?? [];
-  else errors = (validate.errors ?? []).filter((e) => e.keyword !== 'if').map(sentence);
-  if (errors.length === 0) return { text: `accepted: the document is a valid ${contract}` };
+  let note = false; // a prototype was read: say what that check leaves to the join
+  if (validate(doc)) {
+    errors = (RULES[contract]?.(doc)) ?? [];
+    note = errors.checkedPrototype === true;
+  } else errors = (validate.errors ?? []).filter((e) => e.keyword !== 'if').map(sentence);
+  if (errors.length === 0) return { text: `accepted: the document is a valid ${contract}${note ? ` (${PROTOTYPE_NOTE})` : ''}` };
   errors = sortedDistinct(errors);
+  if (note) errors.push(`(document): ${PROTOTYPE_NOTE}`);
   return { error: true, text: `${contract}: the document breaks its contract.\n${errors.join('\n')}` };
 }
 
