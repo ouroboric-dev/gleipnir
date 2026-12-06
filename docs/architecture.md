@@ -35,7 +35,9 @@ The harness: agent adapters, the devcontainer sandbox driver, policies and the c
   was `accepted: the document is a valid <contract>`; a call that named a draft file is read through the sandbox
   afterwards (`head -c`, at most 4 MiB, under `out/`), and a draft that cannot be read fails the session as an
   agent failure, with the reason. No accepted call leaves `Submitted` nil. Each adapter implements
-  `gungnir.Submitter`; the scripted one by `submits: true` and a step's `submitted`. The `contract` package holds
+  `gungnir.Submitter`; the scripted one by `submits: true` and a step's `submitted`. The scripted one reads
+  images when its script says `images: true` (default false) and records each image and its size in the transcript.
+  The `contract` package holds
   the suite every adapter passes. If a CLI cannot run the server, its adapter drops the config and Odin reads the
   strict whole answer.
 - Reports a session that reached its turn cap without a valid `submit` call as failed, of kind `turn-limit`
