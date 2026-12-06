@@ -224,9 +224,9 @@ func TestAnOutputGivenAsAJSONStringIsTheObjectItHolds(t *testing.T) {
 }
 
 // The streams in testdata/stream-submit-capped*.jsonl have the shape of proof run 1's reviewer sessions at their cap
-// of 20 steps: 19 steps with tools, then the step opencode runs with the tools turned off, whose text starts with
-// "Maximum steps for this agent have been reached." In capped.jsonl the one submit call is refused; in
-// capped-valid.jsonl it is accepted.
+// of 20 steps: 19 steps with tools, then the closing step, where opencode tells the model that its steps are used up
+// (it leaves the tools on, see turnCap) and the answer's text starts with "Maximum steps for this agent have been
+// reached." In capped.jsonl the one submit call is refused; in capped-valid.jsonl it is accepted.
 const cappedNotes = "Maximum steps for this agent have been reached.\n\n**Review (read-only).** I read the handler and its tests; no finding yet."
 
 func TestASessionAtItsTurnCapWithoutAValidSubmitIsATurnLimit(t *testing.T) {
