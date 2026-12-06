@@ -186,10 +186,6 @@ func TestEveryAdapterSendsAllTheImagesOrRefusesTheSession(t *testing.T) {
 		if a.name == "scripted" {
 			continue // the scripted adapter runs no model
 		}
-		if a.name == "opencode" {
-			// RS-T05 gives opencode its images; until it merges, the adapter would drop them. Remove this skip there.
-			continue
-		}
 		t.Run(a.name, func(t *testing.T) {
 			ag := a.agent(t)
 			reads := false
