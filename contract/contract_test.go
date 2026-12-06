@@ -5,6 +5,8 @@ package contract_test
 
 import (
 	"context"
+	"encoding/base64"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -158,5 +160,69 @@ func TestEveryAdapterPassesTheContractSuite(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// recorder is a sandbox that keeps the command it was asked to run and answers with a recorded stream.
+type recorder struct {
+	stream
+	ran   bool
+	stdin string
+}
+
+func (r *recorder) Run(ctx context.Context, c gungnir.Cmd) (gungnir.ExecResult, error) {
+	r.ran = true
+	if c.Stdin != nil {
+		b, _ := io.ReadAll(c.Stdin)
+		r.stdin = string(b)
+	}
+	return r.stream.Run(ctx, c)
+}
+
+// A task with images either reaches the model with every one of them or fails before a command runs: an adapter
+// never drops an image. An adapter that says its model reads images puts all of them in the session's first message.
+func TestEveryAdapterSendsAllTheImagesOrRefusesTheSession(t *testing.T) {
+	for _, a := range adapters() {
+		if a.name == "scripted" {
+			continue // the scripted adapter runs no model
+		}
+		if a.name == "opencode" {
+			// RS-T05 gives opencode its images; until it merges, the adapter would drop them. Remove this skip there.
+			continue
+		}
+		t.Run(a.name, func(t *testing.T) {
+			ag := a.agent(t)
+			reads := false
+			if ir, ok := ag.(gungnir.ImageReader); ok {
+				reads = ir.ReadsImages()
+			}
+			dir := t.TempDir()
+			for _, n := range []string{"one.png", "two.png"} {
+				if err := os.WriteFile(filepath.Join(dir, n), []byte("\x89PNG\r\n\x1a\n"+n), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			rec := &recorder{stream: fixture(t, map[string]string{"claude-code": "claudecode", "opencode": "opencode"}[a.name], "stream-submit-review.jsonl")}
+			tk := gungnir.Task{Node: "review", Attempt: 1, Prompt: "Review it.", Model: "openrouter/openai/gpt-4o-mini",
+				Output: "ygg.review/v1", Workdir: dir, TranscriptDir: t.TempDir(), Sandbox: rec, Images: []string{"one.png", "two.png"}}
+			if a.name == "claude-code" {
+				tk.Model = "sonnet"
+			}
+			_, err := ag.Run(context.Background(), tk)
+			if !reads {
+				if err == nil || rec.ran {
+					t.Errorf("an adapter that reads no images: err = %v, command ran = %v; want an error and no command", err, rec.ran)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, n := range []string{"one.png", "two.png"} {
+				if !strings.Contains(rec.stdin, base64.StdEncoding.EncodeToString([]byte("\x89PNG\r\n\x1a\n"+n))) {
+					t.Errorf("%s: the first message lacks %s", a.name, n)
+				}
+			}
+		})
 	}
 }

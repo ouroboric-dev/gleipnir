@@ -8,6 +8,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -63,6 +64,56 @@ func (a *Agent) Submits() bool { return true }
 
 var _ gungnir.Submitter = (*Agent)(nil)
 
+// ReadsImages says that the model behind claude-code reads images (gungnir.ImageReader).
+func (a *Agent) ReadsImages() bool { return true }
+
+var _ gungnir.ImageReader = (*Agent)(nil)
+
+// maxImage is the most bytes of one picture the adapter sends. Odin keeps no picture over 2 MiB; the adapter holds the
+// same line so that a file of any other origin cannot fill its memory.
+const maxImage = 2 << 20
+
+// firstMessage is the session's input when the task has images: one stream-json line, a user message with an image
+// block for each file in the order of t.Images and then the prompt as text, as the fixture of the image proof holds it.
+// It fails, before anything starts, for an image that is not a regular PNG file of the working folder.
+func firstMessage(t gungnir.Task) ([]byte, error) {
+	if err := t.CheckImages(); err != nil {
+		return nil, fmt.Errorf("claude-code: %w", err)
+	}
+	if t.Workdir == "" {
+		return nil, errors.New("claude-code: a task with images needs a working folder")
+	}
+	type block struct {
+		Type   string `json:"type"`
+		Source any    `json:"source,omitempty"`
+		Text   string `json:"text,omitempty"`
+	}
+	content := make([]block, 0, len(t.Images)+1)
+	for _, rel := range t.Images {
+		p := filepath.Join(t.Workdir, filepath.FromSlash(rel))
+		fi, err := os.Lstat(p)
+		switch {
+		case err != nil:
+			return nil, fmt.Errorf("claude-code: image %q: %w", rel, err)
+		case !fi.Mode().IsRegular():
+			return nil, fmt.Errorf("claude-code: image %q is not a regular file", rel)
+		case fi.Size() > maxImage:
+			return nil, fmt.Errorf("claude-code: image %q is over %d MiB", rel, maxImage>>20)
+		}
+		b, err := os.ReadFile(p)
+		if err != nil {
+			return nil, fmt.Errorf("claude-code: image %q: %w", rel, err)
+		}
+		if !bytes.HasPrefix(b, []byte("\x89PNG\r\n\x1a\n")) {
+			return nil, fmt.Errorf("claude-code: image %q is not a PNG file", rel)
+		}
+		content = append(content, block{Type: "image", Source: map[string]string{
+			"type": "base64", "media_type": "image/png", "data": base64.StdEncoding.EncodeToString(b)}})
+	}
+	content = append(content, block{Type: "text", Text: t.Prompt})
+	return json.Marshal(map[string]any{"type": "user", "message": map[string]any{"role": "user", "content": content}})
+}
+
 // submitTools are the two tools of ygg-submit, as Claude Code names the tools of an MCP server.
 const submitTools = "mcp__" + submit.Server + "__submit,mcp__" + submit.Server + "__check"
 
@@ -96,16 +147,30 @@ func Args(t gungnir.Task) []string {
 	if t.MaxTurns > 0 {
 		args = append(args, "--max-turns", strconv.Itoa(t.MaxTurns))
 	}
+	mode := "acceptEdits"
 	if t.ReadOnly {
-		return append(args, "--tools", tools, "--allowedTools", tools, "--permission-mode", "dontAsk")
+		mode = "dontAsk"
 	}
-	return append(args, "--tools", tools, "--allowedTools", tools, "--permission-mode", "acceptEdits")
+	args = append(args, "--tools", tools, "--allowedTools", tools, "--permission-mode", mode)
+	if len(t.Images) > 0 {
+		// The first message holds the pictures, so the prompt goes in as a stream-json message.
+		args = append(args, "--input-format", "stream-json")
+	}
+	return args
 }
 
 // Run runs one session in the task's sandbox and reports how it ended and what it used.
 func (a *Agent) Run(ctx context.Context, t gungnir.Task) (gungnir.Result, error) {
 	if t.Sandbox == nil {
 		return gungnir.Result{}, gungnir.ErrNoSandbox
+	}
+	var stdin io.Reader = strings.NewReader(t.Prompt)
+	if len(t.Images) > 0 {
+		msg, err := firstMessage(t)
+		if err != nil {
+			return gungnir.Result{}, err
+		}
+		stdin = bytes.NewReader(append(msg, '\n'))
 	}
 	env := map[string]string{}
 	for _, k := range t.EnvAllowlist {
@@ -145,7 +210,7 @@ func (a *Agent) Run(ctx context.Context, t gungnir.Task) (gungnir.Result, error)
 			stop()
 		}
 	}, maxStream)
-	res, err := t.Sandbox.Run(ctx, gungnir.Cmd{Argv: Args(t), Env: env, Stdin: strings.NewReader(t.Prompt),
+	res, err := t.Sandbox.Run(ctx, gungnir.Cmd{Argv: Args(t), Env: env, Stdin: stdin,
 		Stdout: io.MultiWriter(out, tw, watch), Stderr: errOut})
 	used := partialUsage(out.Bytes())
 	if over.Load() {
