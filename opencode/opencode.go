@@ -245,7 +245,8 @@ func (a *Agent) localConfigJSON(t gungnir.Task) (string, error) {
 	return a.finishConfig(c, t)
 }
 
-// finishConfig adds what every session's configuration shares: the turn limit, the submit server and the read-only
+// finishConfig adds what every session's configuration shares: the turn limit (opencode's own setting, which the
+// adapter enforces itself, see turnCap), the submit server and the read-only
 // permissions.
 func (a *Agent) finishConfig(c map[string]any, t gungnir.Task) (string, error) {
 	if t.MaxTurns > 0 {
@@ -260,6 +261,11 @@ func (a *Agent) finishConfig(c map[string]any, t gungnir.Task) (string, error) {
 	}
 	if t.ReadOnly {
 		c["permission"] = map[string]any{"edit": "deny", "bash": "deny", "webfetch": "deny", "external_directory": "deny", "task": "deny", "question": "deny"}
+	} else if t.MaxTurns > 0 || t.MaxTokens > 0 {
+		// A subagent is a session of its own, of which opencode run prints neither the steps nor the tokens: no limit
+		// of this adapter would see it, and steps does not bound it either (137 requests in 12 seconds at steps: 2
+		// against a stand-in model, backlog B-228).
+		c["permission"] = map[string]any{"task": "deny"}
 	}
 	b, err := json.Marshal(c)
 	return string(b), err
@@ -324,7 +330,8 @@ func (a *Agent) Run(ctx context.Context, t gungnir.Task) (gungnir.Result, error)
 		ctx, cancel = context.WithTimeout(ctx, t.Timeout)
 		defer cancel()
 	}
-	ctx, stop := context.WithCancel(ctx)
+	// The session's own context, which the adapter ends at a limit; ctx stays live for what is read afterwards.
+	live, stop := context.WithCancel(ctx)
 	defer stop()
 	transcript, closeT, err := openTranscript(t)
 	if err != nil {
@@ -334,23 +341,33 @@ func (a *Agent) Run(ctx context.Context, t gungnir.Task) (gungnir.Result, error)
 	version := a.version(ctx, t, env)
 	out, errOut := bounded.NewBuffer(maxStream), bounded.NewBuffer(maxStream)
 	tw := bounded.NewWriter(transcript, int64(maxStream))
-	// The session's tokens are added up as its steps finish; the first step that takes them over the limit
-	// ends the session, as a timeout does: its context is cancelled and the sandbox kills the command.
-	var live int64
-	var over atomic.Bool
+	// The session's tokens are added up and its steps watched as it prints them. The first step that takes the
+	// tokens over their limit, or the session past its turn cap, ends the session, as a timeout does: its context
+	// is cancelled and the sandbox kills the command.
+	var tokens int64
+	var over, capped atomic.Bool
+	turns := turnCap{max: t.MaxTurns}
 	watch := bounded.NewLineWriter(func(line []byte) {
-		live += stepTokens(line)
-		if t.MaxTokens > 0 && live > int64(t.MaxTokens) && !over.Swap(true) {
+		tokens += stepTokens(line)
+		if t.MaxTokens > 0 && tokens > int64(t.MaxTokens) && !over.Swap(true) {
+			stop()
+		}
+		if turns.passed(line) && !capped.Swap(true) {
 			stop()
 		}
 	}, maxStream)
-	res, err := t.Sandbox.Run(ctx, gungnir.Cmd{Argv: args(t, ref), Env: env, Stdin: strings.NewReader(t.Prompt),
+	res, err := t.Sandbox.Run(live, gungnir.Cmd{Argv: args(t, ref), Env: env, Stdin: strings.NewReader(t.Prompt),
 		Stdout: io.MultiWriter(out, tw, watch), Stderr: errOut})
 	// The steps that finished before the session ended were spent, whatever way it ended (backlog B-020).
 	_, spent, _, _ := a.parse(bytes.NewReader(out.Bytes()), 0)
 	if over.Load() {
 		return gungnir.Result{}, &gungnir.SessionError{Kind: gungnir.FailureTokenLimit, Usage: spent,
 			Err: fmt.Errorf("opencode: the session used %d tokens (input plus output, not cache reads), over its limit of %d", spent.InTok+spent.OutTok, t.MaxTokens)}
+	}
+	// A command the adapter ended at the turn cap is read as one that ended by itself there. Any other failure,
+	// and a session the timeout or the operator ended too, stays what it is.
+	if capped.Load() && ctx.Err() == nil && errors.Is(err, context.Canceled) {
+		res, err = gungnir.ExecResult{}, nil
 	}
 	if err != nil {
 		// A session the timeout or the operator ended is the agent's; any other failure to run the
@@ -383,10 +400,10 @@ func (a *Agent) Run(ctx context.Context, t gungnir.Task) (gungnir.Result, error)
 		if r.Submitted, err = lastSubmit(ctx, t, out.Bytes()); err != nil {
 			return gungnir.Result{}, &gungnir.SessionError{Kind: gungnir.FailureAgent, Usage: used, Err: fmt.Errorf("opencode: %w", err)}
 		}
-		// At its step limit opencode runs one last step with the tools turned off, so a session that reaches the cap
-		// cannot submit any more. A compaction of the context prints a step of its own and counts against the steps; one
-		// at the cap is followed by one more step, so the count can pass the cap (proof run 1 had 21 and 22 steps at
-		// 20). A count at or over the cap therefore means the step without tools ran.
+		// A session at its cap has had its closing step, or was ended there (see turnCap), so it cannot submit any
+		// more. A compaction of the context prints a step of its own and counts against the steps; one at the cap is
+		// followed by one more step, so the count can pass the cap (proof run 1 had 21 and 22 steps at 20). A count at
+		// or over the cap therefore means the session reached it.
 		if r.Status == gungnir.StatusOK && r.Submitted == nil && t.MaxTurns > 0 && r.Usage.Turns >= int64(t.MaxTurns) {
 			r = failure.TurnLimit(r, t.MaxTurns)
 		}
@@ -517,6 +534,40 @@ func stepTokens(line []byte) int64 {
 		n += *tk.Reasoning
 	}
 	return n
+}
+
+// turnCap watches a session's events for the end of its turn cap, max steps; 0 is no cap. The cap is also given to
+// opencode as the agent's steps setting, but that bounds nothing by itself: from the step that reaches it opencode
+// 1.18.32 only adds a "maximum steps reached" notice to the request. The tools are still offered and still run, and
+// opencode asks again for as long as the model calls them (751 requests in a minute at steps: 2, backlog B-228). So
+// the adapter ends the session: at a step at or over the cap that opencode will follow with another one because the
+// model called a tool (or gave a finish reason opencode does not know). opencode may already have sent that next
+// request: it is the one step past the cap. A closing answer, and a compaction of the context with the step after it,
+// call no tool and are left to run; should steps without a tool go on, the one that starts after max+2 have finished
+// ends the session too.
+type turnCap struct {
+	max      int
+	finished int  // steps
+	called   bool // the current step called a tool
+}
+
+// passed reads one line of the stream and says whether the session must be ended now.
+func (c *turnCap) passed(line []byte) bool {
+	var e event
+	if c.max <= 0 || json.Unmarshal(bytes.TrimSpace(line), &e) != nil {
+		return false
+	}
+	switch e.Type {
+	case "step_start":
+		c.called = false
+		return c.finished-2 >= c.max
+	case "tool_use":
+		c.called = true
+	case "step_finish":
+		c.finished++
+		return c.finished >= c.max && (c.called || e.Part.Reason == "tool-calls" || e.Part.Reason == "unknown")
+	}
+	return false
 }
 
 // parse reads a session's events. Each step_finish carries one step's tokens, and the session's
