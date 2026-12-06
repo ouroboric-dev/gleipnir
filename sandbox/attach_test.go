@@ -68,9 +68,6 @@ func TestAProofWordIsRandomAndReadable(t *testing.T) {
 			if !strings.ContainsRune(set, c) {
 				t.Fatalf("word %q: letter %d is not of %q", w, i, set)
 			}
-			if _, ok := glyphs[c]; !ok {
-				t.Fatalf("no glyph for %q", c)
-			}
 		}
 		seen[w] = true
 	}
@@ -100,35 +97,66 @@ func inked(img image.Image) (n int) {
 	return n
 }
 
-func TestAWordPictureDrawsItsLettersLarge(t *testing.T) {
-	b, err := wordPicture(390, 1632, "BAKEMU", 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	img := decode(t, b)
-	if s := img.Bounds().Size(); s.X != 390 || s.Y != 1632 {
-		t.Fatalf("size %v", s)
-	}
-	lit := 0
-	for _, c := range "BAKEMU" {
-		for _, row := range glyphs[c] {
-			lit += strings.Count(row, "#")
+// greyed counts the pixels between black and white: the smoothed edges of a font, which a screenshot has.
+func greyed(img image.Image) (n int) {
+	b := img.Bounds()
+	for y := b.Min.Y; y < b.Max.Y; y++ {
+		for x := b.Min.X; x < b.Max.X; x++ {
+			if r, g, bl, _ := img.At(x, y).RGBA(); r == g && g == bl && r > 0 && r < 0xffff {
+				n++
+			}
 		}
 	}
-	scale := 390 / 50
-	if got := inked(img); got != lit*scale*scale {
-		t.Errorf("%d black pixels, want the %d of the letters at scale %d", got, lit*scale*scale, scale)
+	return n
+}
+
+// inkBox is the smallest rectangle that holds every pixel that is not white.
+func inkBox(img image.Image) (box image.Rectangle) {
+	b := img.Bounds()
+	for y := b.Min.Y; y < b.Max.Y; y++ {
+		for x := b.Min.X; x < b.Max.X; x++ {
+			if r, g, bl, _ := img.At(x, y).RGBA(); r != 0xffff || g != 0xffff || bl != 0xffff {
+				box = box.Union(image.Rect(x, y, x+1, y+1))
+			}
+		}
 	}
-	other, err := wordPicture(390, 1632, "BAKEMA", 0)
-	if err != nil || bytes.Equal(b, other) {
-		t.Errorf("two words gave the same picture (%v)", err)
+	return box
+}
+
+func TestAWordPictureDrawsItsLettersLargeInASmoothFont(t *testing.T) {
+	for _, w := range []int{390, 820, 1280} {
+		b, err := wordPicture(w, 1632, "BAKEMU", 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		img := decode(t, b)
+		if s := img.Bounds().Size(); s.X != w || s.Y != 1632 {
+			t.Fatalf("size %v", s)
+		}
+		if inked(img) == 0 || greyed(img) == 0 {
+			t.Errorf("width %d: %d black and %d grey pixels, want a smooth font", w, inked(img), greyed(img))
+		}
+		box, cap := inkBox(img), 7*(w/50)
+		if box.Dx() < w/2 || box.Dx() >= w || box.Dy() < cap-2 || box.Dy() > cap+cap/8 {
+			t.Errorf("width %d: the word covers %v, want over half the width and capitals of %d pixels", w, box, cap)
+		}
+		if c := (box.Min.X + box.Max.X) / 2; c < w/2-w/20 || c > w/2+w/20 {
+			t.Errorf("width %d: the word %v is not in the middle", w, box)
+		}
+		other, err := wordPicture(w, 1632, "BAKEMA", 0)
+		if err != nil || bytes.Equal(b, other) {
+			t.Errorf("two words gave the same picture (%v)", err)
+		}
 	}
 	plain, err := wordPicture(390, 1632, "", 0)
 	if err != nil || inked(decode(t, plain)) != 0 {
 		t.Errorf("a plain picture holds black pixels (%v)", err)
 	}
-	if _, err := wordPicture(390, 400, "BAQ", 0); err == nil {
-		t.Error("a letter with no glyph was drawn as nothing")
+	if _, err := wordPicture(390, 400, "BA?", 0); err == nil {
+		t.Error("a sign that is no capital letter was drawn")
+	}
+	if _, err := wordPicture(390, 400, "BAKEMUBAKEMU", 0); err == nil {
+		t.Error("a word wider than its picture was cut off without a word")
 	}
 }
 
@@ -224,12 +252,13 @@ func TestTheWorstCaseOfThePaidPlanIsWithinTenCents(t *testing.T) {
 		}
 		sum += s.worstUSD()
 	}
-	want := []string{"word qwen/qwen3.8-27b", "difference-qwen4-35b-a3b qwen/qwen4-35b-a3b", "difference-qwen3.8-27b qwen/qwen3.8-27b"}
+	want := []string{"word qwen/qwen3.8-27b", "word-qwen4-35b-a3b qwen/qwen4-35b-a3b", "difference-qwen4-35b-a3b qwen/qwen4-35b-a3b",
+		"difference-qwen3.8-27b qwen/qwen3.8-27b"}
 	if !slices.Equal(names, want) {
 		t.Fatalf("the OpenRouter sessions = %v, want %v", names, want)
 	}
-	if sum > budgetUSD || budgetUSD != 0.10 {
-		t.Errorf("worst case $%.4f, budget $%.2f; Q5 allows under $0.10", sum, budgetUSD)
+	if sum+spentUSD > budgetUSD || budgetUSD != 0.10 || spentUSD < 0.0044 {
+		t.Errorf("worst case $%.4f and $%.4f spent before, budget $%.2f; Q5 allows under $0.10", sum, spentUSD, budgetUSD)
 	}
 	one := paidSession{InputCeiling: 100_000, OutputCap: 1000, MaxRequests: 3, MaxPrompt: 1, MaxCompletion: 10}
 	if got := one.worstUSD(); got < 0.3299 || got > 0.3301 {
@@ -237,8 +266,9 @@ func TestTheWorstCaseOfThePaidPlanIsWithinTenCents(t *testing.T) {
 	}
 }
 
-// The input ceiling is arithmetic on what is sent, at one token for each 256 pixels: about three times what a
-// 28 by 28 patch count gives. The test reports a session that goes over it.
+// The input ceiling is arithmetic on what is sent, at one token for each 512 pixels: about one and a half times what a
+// 28 by 28 patch count gives, and twice the 50,787 input tokens that qwen3.8-27b counted for the whole request on
+// 2026-12-06. The test reports a session that goes over it.
 func TestTheWordSessionsPicturesFitItsInputCeiling(t *testing.T) {
 	pictures, _, err := pictureSet(rand.Reader)
 	if err != nil {
@@ -249,20 +279,20 @@ func TestTheWordSessionsPicturesFitItsInputCeiling(t *testing.T) {
 		t.Fatal(err)
 	}
 	const rest = 6000 // the system prompt, the prompt and a line of text for each file
-	for i, sent := range [][][]byte{pictures, {pair.Before, pair.After}, {pair.Before, pair.After}} {
+	for i, sent := range [][][]byte{pictures, pictures, {pair.Before, pair.After}, {pair.Before, pair.After}} {
 		px := 0
 		for _, p := range sent {
 			s := decode(t, p).Bounds().Size()
 			px += s.X * s.Y
 		}
-		if s := paidPlan()[i]; px/256+rest > s.InputCeiling {
-			t.Errorf("%s: %d pixels may be %d tokens, over the ceiling %d", s.Name, px, px/256+rest, s.InputCeiling)
+		if s := paidPlan()[i]; px/512+rest > s.InputCeiling {
+			t.Errorf("%s: %d pixels may be %d tokens, over the ceiling %d", s.Name, px, px/512+rest, s.InputCeiling)
 		}
 	}
 }
 
 func TestTheOpenCodeCommandAttachesEveryFileAndHoldsTheCaps(t *testing.T) {
-	s := paidPlan()[1]
+	s := paidPlan()[2]
 	agent, err := opencode.New("openrouter/"+s.Model, opencode.Config{Reasoning: "low", Price: &s.List})
 	if err != nil {
 		t.Fatal(err)

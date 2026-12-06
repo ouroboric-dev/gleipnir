@@ -25,6 +25,12 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
+
+	"golang.org/x/image/font"
+	"golang.org/x/image/font/gofont/gobold"
+	"golang.org/x/image/font/opentype"
+	"golang.org/x/image/math/fixed"
 
 	"github.com/ouroboric-dev/gleipnir/claudecode"
 	"github.com/ouroboric-dev/gleipnir/opencode"
@@ -59,27 +65,6 @@ const (
 	consonants = "BDFGKLMNPRSTVZ"
 	vowels     = "AEU"
 )
-
-// glyphs are the capital letters a proof word may hold, 5 by 7.
-var glyphs = map[rune][7]string{
-	'A': {".###.", "#...#", "#...#", "#####", "#...#", "#...#", "#...#"},
-	'B': {"####.", "#...#", "#...#", "####.", "#...#", "#...#", "####."},
-	'D': {"####.", "#...#", "#...#", "#...#", "#...#", "#...#", "####."},
-	'E': {"#####", "#....", "#....", "####.", "#....", "#....", "#####"},
-	'F': {"#####", "#....", "#....", "####.", "#....", "#....", "#...."},
-	'G': {".###.", "#...#", "#....", "#.###", "#...#", "#...#", ".###."},
-	'K': {"#...#", "#..#.", "#.#..", "##...", "#.#..", "#..#.", "#...#"},
-	'L': {"#....", "#....", "#....", "#....", "#....", "#....", "#####"},
-	'M': {"#...#", "##.##", "#.#.#", "#.#.#", "#...#", "#...#", "#...#"},
-	'N': {"#...#", "##..#", "##..#", "#.#.#", "#..##", "#..##", "#...#"},
-	'P': {"####.", "#...#", "#...#", "####.", "#....", "#....", "#...."},
-	'R': {"####.", "#...#", "#...#", "####.", "#.#..", "#..#.", "#...#"},
-	'S': {".####", "#....", "#....", ".###.", "....#", "....#", "####."},
-	'T': {"#####", "..#..", "..#..", "..#..", "..#..", "..#..", "..#.."},
-	'U': {"#...#", "#...#", "#...#", "#...#", "#...#", "#...#", ".###."},
-	'V': {"#...#", "#...#", "#...#", "#...#", "#...#", ".#.#.", "..#.."},
-	'Z': {"#####", "....#", "...#.", "..#..", ".#...", "#....", "#####"},
-}
 
 func pick(r io.Reader, n int) (int, error) {
 	v, err := rand.Int(r, big.NewInt(int64(n)))
@@ -116,22 +101,47 @@ func fill(img *image.RGBA, r image.Rectangle, c color.Color) {
 	draw.Draw(img, r, image.NewUniform(c), image.Point{}, draw.Src)
 }
 
-// write draws word in black at (x, y), each dot of a glyph a square of scale pixels.
-func write(img *image.RGBA, x, y, scale int, word string) error {
-	for _, c := range word {
-		g, ok := glyphs[c]
-		if !ok {
-			return fmt.Errorf("no glyph for %q", c)
-		}
-		for row, line := range g {
-			for col, dot := range line {
-				if dot == '#' {
-					fill(img, image.Rect(x+col*scale, y+row*scale, x+(col+1)*scale, y+(row+1)*scale), color.Black)
-				}
-			}
-		}
-		x += 6 * scale
+// proofFont is Go's own bold face: letters with smoothed edges, as in a screenshot. A first run drew them in blocks,
+// and the model misread some.
+var proofFont = sync.OnceValues(func() (*opentype.Font, error) { return opentype.Parse(gobold.TTF) })
+
+var capitals = regexp.MustCompile(`^[A-Z]+$`)
+
+// lettering is word in capitals of the given height in pixels, ready to draw, with its width.
+func lettering(height int, word string) (font.Face, int, error) {
+	if !capitals.MatchString(word) {
+		return nil, 0, fmt.Errorf("%q is not a word in capital letters", word)
 	}
+	f, err := proofFont()
+	if err != nil {
+		return nil, 0, err
+	}
+	// The size of a face is its em square; measure a capital to get the size that gives the height asked for.
+	const probe = 1000
+	face, err := opentype.NewFace(f, &opentype.FaceOptions{Size: probe, DPI: 72, Hinting: font.HintingNone})
+	if err != nil {
+		return nil, 0, err
+	}
+	bounds, _, _ := face.GlyphBounds('H')
+	size := float64(probe) * float64(height) / (float64(bounds.Max.Y-bounds.Min.Y) / 64)
+	face, err = opentype.NewFace(f, &opentype.FaceOptions{Size: size, DPI: 72, Hinting: font.HintingFull})
+	if err != nil {
+		return nil, 0, err
+	}
+	return face, font.MeasureString(face, word).Ceil(), nil
+}
+
+// write draws word in black capitals of the given height, its top left corner at (x, y).
+func write(img *image.RGBA, x, y, height int, word string) error {
+	face, width, err := lettering(height, word)
+	if err != nil {
+		return err
+	}
+	if x < 0 || x+width > img.Bounds().Dx() {
+		return fmt.Errorf("%q is %d pixels wide and does not fit the picture", word, width)
+	}
+	d := font.Drawer{Dst: img, Src: image.Black, Face: face, Dot: fixed.P(x, y+height)}
+	d.DrawString(word)
 	return nil
 }
 
@@ -152,8 +162,12 @@ func wordPicture(w, h int, word string, seed int) ([]byte, error) {
 		}
 		return encode(img)
 	}
-	scale := w / 50
-	if err := write(img, (w-(6*len(word)-1)*scale)/2, (h-7*scale)/2, scale, word); err != nil {
+	height := 7 * (w / 50)
+	_, width, err := lettering(height, word)
+	if err != nil {
+		return nil, err
+	}
+	if err := write(img, (w-width)/2, (h-height)/2, height, word); err != nil {
 		return nil, err
 	}
 	return encode(img)
@@ -228,7 +242,7 @@ func plantedPair(r io.Reader) (planted, error) {
 		fill(img, image.Rect(0, 0, 390, 80), color.RGBA{40, 60, 90, 255})
 		for i, w := range words {
 			fill(img, image.Rect(16, 120+i*150, 374, 230+i*150), color.RGBA{232, 234, 240, 255})
-			if err := write(img, 36, 161+i*150, 4, w); err != nil {
+			if err := write(img, 36, 161+i*150, 28, w); err != nil {
 				return planted{}, err
 			}
 			c := blue
@@ -279,6 +293,9 @@ func saysWords(answer string, words []string) bool {
 // budgetUSD is what the founder allowed on OpenRouter (Q5: under $0.10).
 const budgetUSD = 0.10
 
+// spentUSD is what the first run of 2026-12-06 may have cost: its one session counted at the dearest price it allowed.
+const spentUSD = 0.0045
+
 // sessionSteps is the opencode step cap of a session. A right answer takes one step. The cap does not bound the
 // requests of a model that keeps calling tools: opencode 1.18.32 then goes on asking, with a message that the
 // steps are used up (seen against a stand-in provider). The request guard of attachRunner bounds them.
@@ -312,13 +329,15 @@ const (
 	qwen3 = "qwen/qwen3.8-27b"
 )
 
-// paidPlan is every OpenRouter session of the test, in order: the word in 36 pictures, then the planted difference
-// asked of each model. Each max_price is 1.25 times the list price.
+// paidPlan is every OpenRouter session of the test, in order: the word in 36 pictures asked of each model, then the
+// planted difference asked of each. Each max_price is 1.25 times the list price. The bounds of the word sessions
+// were tightened after the first run (50,787 input and 247 output tokens), so that both fit what is left of Q5's sum.
 func paidPlan() []paidSession {
 	list3 := opencode.Price{Input: 0.06, Output: 1.96, CacheRead: 0.059, CacheWrite: 0.06}
 	list4 := opencode.Price{Input: 0.06, Output: 0.36, CacheRead: 0.003, CacheWrite: 0.06}
 	return []paidSession{
-		{Name: "word", Model: qwen3, InputCeiling: 200_000, OutputCap: 2500, MaxRequests: 3, MaxPrompt: 0.075, MaxCompletion: 2.45, List: list3},
+		{Name: "word", Model: qwen3, InputCeiling: 104_000, OutputCap: 2000, MaxRequests: 3, MaxPrompt: 0.075, MaxCompletion: 2.45, List: list3},
+		{Name: "word-qwen4-35b-a3b", Model: qwen4, InputCeiling: 104_000, OutputCap: 2000, MaxRequests: 3, MaxPrompt: 0.075, MaxCompletion: 0.45, List: list4},
 		{Name: "difference-qwen4-35b-a3b", Model: qwen4, InputCeiling: 20_000, OutputCap: 2500, MaxRequests: 3, MaxPrompt: 0.075, MaxCompletion: 0.45, List: list4},
 		{Name: "difference-qwen3.8-27b", Model: qwen3, InputCeiling: 20_000, OutputCap: 2500, MaxRequests: 3, MaxPrompt: 0.075, MaxCompletion: 2.45, List: list3},
 	}

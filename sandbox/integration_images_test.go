@@ -3,8 +3,8 @@
 package sandbox
 
 // Task RS-T01 of the change reviewer-screenshots: does an attached picture reach a headless session in the
-// sandbox? IT STARTS PAID SESSIONS: one turn of the Claude subscription and three sessions on OpenRouter, whose
-// worst case paidPlan keeps under $0.10. It is skipped unless the operator asks with YGG_PAID_SESSIONS=yes.
+// sandbox? IT STARTS PAID SESSIONS: one turn of the Claude subscription and four sessions on OpenRouter, whose
+// worst case paidPlan keeps, with what the first run spent, under $0.10. It is skipped unless the operator asks with YGG_PAID_SESSIONS=yes.
 //
 // It needs the engine variables of TestSandboxDriverOnARealEngine (see integration_test.go) and, in its own
 // environment, OPENROUTER_API_KEY and CLAUDE_CODE_OAUTH_TOKEN, which the adapters hand to the one command of a
@@ -12,10 +12,12 @@ package sandbox
 //
 //	YGG_PAID_SESSIONS=yes go test -tags sandbox -run '^TestAnAttachedImageReachesTheModel$' -count=1 -v -timeout 40m ./sandbox
 //
-// The sessions, in order; a word session that fails stops the ones after it, because the proposal then changes:
+// The sessions, in order; when neither word session on opencode passes, the ones after them do not start, because
+// the proposal then changes:
 //
-//	word        opencode, qwen3.8-27b, 36 pictures with --file and the prompt on stdin: the first and the last
-//	            hold a word each, and the answer must say both
+//	word                 opencode, qwen3.8-27b, 36 pictures with --file and the prompt on stdin: the first and the
+//	                     last hold a word each, and the answer must say both
+//	word-qwen4-35b-a3b   the same, asked of qwen4-35b-a3b
 //	claude      claude with --input-format stream-json, two pictures in one message: the answer must say both words
 //	difference  opencode, qwen4-35b-a3b and then qwen3.8-27b, two pictures with one planted difference: the answer
 //	            is recorded, whatever it is
@@ -235,16 +237,26 @@ func TestAnAttachedImageReachesTheModel(t *testing.T) {
 		}
 	}
 
-	if !t.Run("word", func(t *testing.T) {
-		s := plan[0]
-		o, runner := openCode(t, s, wordPrompt, pictures)
-		said := saysWords(o.Answer, words)
-		o.Words, o.SaidTheWords = words, &said
-		keep(t, "opencode", s.Name, runner, o, pictures, map[string]int{"picture-01.png": 0, "picture-36.png": 35})
-		within(t, s, o)
-		judge(t, o, OpenCode)
-	}) {
-		t.Fatal("work stops: opencode did not answer from attached pictures")
+	// Both models are asked for the words, with the same pictures. Work stops when neither answers.
+	read := 0
+	for _, s := range plan[:2] {
+		carryOn := false
+		if t.Run(s.Name, func(t *testing.T) {
+			o, runner := openCode(t, s, wordPrompt, pictures)
+			said := saysWords(o.Answer, words)
+			o.Words, o.SaidTheWords = words, &said
+			keep(t, "opencode", s.Name, runner, o, pictures, map[string]int{"picture-01.png": 0, "picture-36.png": 35})
+			carryOn = within(t, s, o)
+			judge(t, o, OpenCode)
+		}) {
+			read++
+		}
+		if !carryOn {
+			t.Fatalf("no further session starts after %s", s.Name)
+		}
+	}
+	if read == 0 {
+		t.Fatal("work stops: opencode did not answer from attached pictures with either model")
 	}
 
 	if !t.Run("claude", func(t *testing.T) {
@@ -261,7 +273,7 @@ func TestAnAttachedImageReachesTheModel(t *testing.T) {
 		t.Fatal("work stops: claude did not answer from attached pictures")
 	}
 
-	for _, s := range plan[1:] {
+	for _, s := range plan[2:] {
 		var carryOn bool
 		t.Run(s.Name, func(t *testing.T) {
 			sent := [][]byte{pair.Before, pair.After}
