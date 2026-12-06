@@ -1,0 +1,28 @@
+{
+  "session": "difference-qwen4-35b-a3b",
+  "model": "openrouter/qwen/qwen4-35b-a3b",
+  "cli_version": "1.18.32",
+  "status": "ok",
+  "answer": "The difference is in the **MULUBE** row: its rectangle is red in the built version, whereas it is blue in the design. All other rows (LEPADA, SABEGU, RUSEPA) are unchanged.",
+  "finish_reasons": [
+    "stop"
+  ],
+  "request_guard_tripped": false,
+  "usage": {
+    "in_tok": 2697,
+    "out_tok": 159,
+    "cache_tok": 0,
+    "turns": 1,
+    "cost_usd": 0.00021906,
+    "cost_estimated": true
+  },
+  "worst_case_usd": 0.007875,
+  "counted_tokens_at_max_price_usd": 0.000273825,
+  "pictures": 2,
+  "planted_difference": {
+    "row": 1,
+    "row_word": "MULUBE",
+    "what": "the button of this row is blue in the first picture and red in the second",
+    "named_row_and_colour": true
+  }
+}

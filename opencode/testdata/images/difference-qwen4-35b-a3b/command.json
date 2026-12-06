@@ -1,0 +1,26 @@
+{
+  "argv": [
+    "opencode",
+    "run",
+    "--format",
+    "json",
+    "-m",
+    "openrouter/qwen/qwen4-35b-a3b",
+    "--title",
+    "rs-t01",
+    "--file",
+    "in-difference-qwen4-35b-a3b/pic-01.png",
+    "--file",
+    "in-difference-qwen4-35b-a3b/pic-02.png"
+  ],
+  "env": {
+    "OPENCODE_CONFIG_CONTENT": "{\"$schema\":\"https://opencode.ai/config.json\",\"agent\":{\"build\":{\"steps\":2}},\"autoupdate\":false,\"permission\":{\"*\":\"deny\"},\"provider\":{\"openrouter\":{\"models\":{\"qwen/qwen4-35b-a3b\":{\"attachment\":true,\"limit\":{\"context\":1000000,\"output\":2500},\"modalities\":{\"input\":[\"text\",\"image\"],\"output\":[\"text\"]},\"options\":{\"provider\":{\"max_price\":{\"completion\":0.45,\"prompt\":0.075}},\"reasoning\":{\"effort\":\"low\"}},\"tool_call\":true}},\"options\":{\"apiKey\":\"{env:OPENROUTER_API_KEY}\"}}},\"share\":\"disabled\",\"small_model\":\"openrouter/qwen/qwen4-35b-a3b\"}",
+    "OPENCODE_DISABLE_AUTOUPDATE": "true",
+    "OPENCODE_DISABLE_CLAUDE_CODE": "1",
+    "OPENCODE_DISABLE_EXTERNAL_SKILLS": "1",
+    "OPENCODE_DISABLE_MODELS_FETCH": "true",
+    "OPENCODE_DISABLE_PROJECT_CONFIG": "1",
+    "OPENCODE_DISABLE_SHARE": "true",
+    "OPENROUTER_API_KEY": "[redacted]"
+  }
+}

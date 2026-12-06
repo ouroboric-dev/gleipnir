@@ -1,0 +1,28 @@
+{
+  "argv": [
+    "claude",
+    "-p",
+    "--output-format",
+    "stream-json",
+    "--verbose",
+    "--no-session-persistence",
+    "--setting-sources",
+    "user",
+    "--strict-mcp-config",
+    "--model",
+    "sonnet",
+    "--max-turns",
+    "1",
+    "--tools",
+    "Read,Grep,Glob",
+    "--allowedTools",
+    "Read,Grep,Glob",
+    "--permission-mode",
+    "dontAsk",
+    "--input-format",
+    "stream-json"
+  ],
+  "env": {
+    "CLAUDE_CODE_OAUTH_TOKEN": "[redacted]"
+  }
+}
