@@ -1,7 +1,10 @@
 package claudecode
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -389,5 +392,113 @@ func TestASessionUnderItsTokenLimitOrWithNoneEndsOK(t *testing.T) {
 		if err != nil || r.Status != gungnir.StatusOK || s.printed != len(lines) {
 			t.Errorf("%s: Run() = %+v, %v after %d lines; want ok and the whole stream", name, r, err, s.printed)
 		}
+	}
+}
+
+// pngBytes is the start of a PNG file: the adapter sends the bytes of a file as they are and does not decode them.
+var pngBytes = []byte("\x89PNG\r\n\x1a\nexample")
+
+func imageTask(t *testing.T, f *fake, images ...string) gungnir.Task {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "shots"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for i, p := range images {
+		if err := os.WriteFile(filepath.Join(dir, p), append(append([]byte{}, pngBytes...), byte(i)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tk := task(f)
+	tk.TranscriptDir, tk.Workdir, tk.Images = t.TempDir(), dir, images
+	return tk
+}
+
+// The first message of the session is one user message, as the fixture of RS-T01 holds it: an image block for each
+// file in order, then the prompt as text. The command line asks for stream-json input.
+func TestImagesGoInTheFirstMessage(t *testing.T) {
+	f := &fake{stdout: strings.Join([]string{initLine, assistantLine, okResult}, "\n") + "\n"}
+	tk := imageTask(t, f, "shots/b.png", "shots/a.png")
+	if !agent().ReadsImages() {
+		t.Fatal("claude-code must say that its model reads images")
+	}
+	if _, err := agent().Run(context.Background(), tk); err != nil {
+		t.Fatal(err)
+	}
+	args := strings.Join(f.got.Argv, " ")
+	if !strings.HasSuffix(args, "--input-format stream-json") {
+		t.Errorf("argv = %q; want it to end with --input-format stream-json, as the fixture does", args)
+	}
+	lines := strings.Split(strings.TrimSuffix(f.stdin, "\n"), "\n")
+	if len(lines) != 1 {
+		t.Fatalf("stdin holds %d lines, want one message:\n%s", len(lines), f.stdin)
+	}
+	var msg struct {
+		Type    string `json:"type"`
+		Message struct {
+			Role    string `json:"role"`
+			Content []struct {
+				Type   string `json:"type"`
+				Text   string `json:"text"`
+				Source struct {
+					Type      string `json:"type"`
+					MediaType string `json:"media_type"`
+					Data      string `json:"data"`
+				} `json:"source"`
+			} `json:"content"`
+		} `json:"message"`
+	}
+	if err := json.Unmarshal([]byte(lines[0]), &msg); err != nil {
+		t.Fatal(err)
+	}
+	c := msg.Message.Content
+	if msg.Type != "user" || msg.Message.Role != "user" || len(c) != 3 {
+		t.Fatalf("message = %+v, want a user message of 3 blocks", msg)
+	}
+	for i, want := range []byte{0, 1} {
+		raw, err := base64.StdEncoding.DecodeString(c[i].Source.Data)
+		if c[i].Type != "image" || c[i].Source.Type != "base64" || c[i].Source.MediaType != "image/png" ||
+			err != nil || !bytes.Equal(raw, append(append([]byte{}, pngBytes...), want)) {
+			t.Errorf("block %d = %+v (%v); want image %d of the task, in order", i, c[i], err, i)
+		}
+	}
+	if c[2].Type != "text" || c[2].Text != "Build it." {
+		t.Errorf("last block = %+v, want the prompt", c[2])
+	}
+}
+
+// A task with no images runs as it did: the prompt alone on stdin and no input format.
+func TestATaskWithNoImagesRunsAsBefore(t *testing.T) {
+	f := &fake{stdout: strings.Join([]string{initLine, assistantLine, okResult}, "\n") + "\n"}
+	if _, err := agent().Run(context.Background(), task(f)); err != nil {
+		t.Fatal(err)
+	}
+	if f.stdin != "Build it." || strings.Contains(strings.Join(f.got.Argv, " "), "--input-format") {
+		t.Errorf("stdin = %q, argv = %v; want the prompt alone and no --input-format", f.stdin, f.got.Argv)
+	}
+}
+
+// An image that cannot be sent fails the session before it starts, and none is dropped.
+func TestAnImageThatCannotBeSentFailsBeforeTheSessionStarts(t *testing.T) {
+	cases := map[string]func(*gungnir.Task){
+		"outside the folder": func(tk *gungnir.Task) { tk.Images = []string{"../x.png"} },
+		"missing":            func(tk *gungnir.Task) { tk.Images = []string{"shots/none.png"} },
+		"not a PNG file":     func(tk *gungnir.Task) { tk.Images = []string{"shots/a.txt"} },
+		"a directory":        func(tk *gungnir.Task) { tk.Images = []string{"shots/dir.png"} },
+		"no folder":          func(tk *gungnir.Task) { tk.Workdir = "" },
+	}
+	for name, mutate := range cases {
+		t.Run(name, func(t *testing.T) {
+			f := &fake{stdout: okResult + "\n"}
+			tk := imageTask(t, f, "shots/a.png")
+			if err := os.Mkdir(filepath.Join(tk.Workdir, "shots", "dir.png"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			mutate(&tk)
+			_, err := agent().Run(context.Background(), tk)
+			if err == nil || f.got.Argv != nil {
+				t.Errorf("err = %v, command ran = %v; want an error and no command", err, f.got.Argv != nil)
+			}
+		})
 	}
 }
