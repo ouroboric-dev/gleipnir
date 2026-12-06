@@ -19,6 +19,7 @@ import (
 	"slices"
 	"strings"
 	"sync/atomic"
+	"time"
 	"unicode/utf8"
 
 	"github.com/ouroboric-dev/gleipnir/bounded"
@@ -75,6 +76,21 @@ type Config struct {
 	// does the adapter attach a task's images, and it declares the image input of the model in the session's
 	// configuration. A model's own list does not say, and a model that cannot read a picture would drop it.
 	Images bool
+
+	// Inactivity is how long a session may print no event before the adapter ends it (UI-D11). Nil means
+	// DefaultInactivity; a pointer to 0 turns the guard off; a negative time is an error.
+	Inactivity *time.Duration
+}
+
+// DefaultInactivity is the time without an event after which a session is ended, when Config.Inactivity is unset.
+const DefaultInactivity = 5 * time.Minute
+
+// inactivity is the time without output that ends a session; 0 means no guard.
+func (a *Agent) inactivity() time.Duration {
+	if a.cfg.Inactivity == nil {
+		return DefaultInactivity
+	}
+	return *a.cfg.Inactivity
 }
 
 // ReasoningValues are the values of Config.Reasoning, besides unset.
@@ -113,6 +129,9 @@ var strictProvider = map[string]any{"data_collection": "deny", "zdr": true, "all
 // privacy: strict for a model it can't tighten: the setting is made on OpenRouter's requests, so
 // it can't cover a model served any other way.
 func New(model string, cfg Config) (*Agent, error) {
+	if cfg.Inactivity != nil && *cfg.Inactivity < 0 {
+		return nil, fmt.Errorf("opencode: inactivity %v is negative; use 0 to turn the guard off", *cfg.Inactivity)
+	}
 	if name, ok := schema.LocalModel(model); ok {
 		return newLocal(name, cfg)
 	}
@@ -379,7 +398,7 @@ func (a *Agent) Run(ctx context.Context, t gungnir.Task) (gungnir.Result, error)
 	// tokens over their limit, or the session past its turn cap, ends the session, as a timeout does: its context
 	// is cancelled and the sandbox kills the command.
 	var tokens int64
-	var over, capped atomic.Bool
+	var over, capped, idle atomic.Bool
 	turns := turnCap{max: t.MaxTurns}
 	watch := bounded.NewLineWriter(func(line []byte) {
 		tokens += stepTokens(line)
@@ -390,13 +409,28 @@ func (a *Agent) Run(ctx context.Context, t gungnir.Task) (gungnir.Result, error)
 			stop()
 		}
 	}, maxStream)
+	// The inactivity guard (UI-D11): a session that prints nothing for the configured time is ended as at a limit.
+	// Any output restarts the time, so a long step that keeps printing is not cut off.
+	var pulse func()
+	if limit := a.inactivity(); limit > 0 {
+		timer := time.AfterFunc(limit, func() {
+			idle.Store(true)
+			stop()
+		})
+		defer timer.Stop()
+		pulse = func() { timer.Reset(limit) }
+	}
 	res, err := t.Sandbox.Run(live, gungnir.Cmd{Argv: args(t, ref), Env: env, Stdin: strings.NewReader(t.Prompt),
-		Stdout: io.MultiWriter(out, tw, watch), Stderr: errOut})
+		Stdout: io.MultiWriter(out, tw, watch, pulseWriter(pulse)), Stderr: errOut})
 	// The steps that finished before the session ended were spent, whatever way it ended (backlog B-020).
 	_, spent, _, _ := a.parse(bytes.NewReader(out.Bytes()), 0)
 	if over.Load() {
 		return gungnir.Result{}, &gungnir.SessionError{Kind: gungnir.FailureTokenLimit, Usage: spent,
 			Err: fmt.Errorf("opencode: the session used %d tokens (input plus output, not cache reads), over its limit of %d", spent.InTok+spent.OutTok, t.MaxTokens)}
+	}
+	if idle.Load() && ctx.Err() == nil {
+		return gungnir.Result{}, &gungnir.SessionError{Kind: gungnir.FailureAgent, Usage: spent,
+			Err: fmt.Errorf("opencode: no output for %v: the session was ended as stalled", a.inactivity())}
 	}
 	// A command the adapter ended at the turn cap is read as one that ended by itself there. Any other failure,
 	// and a session the timeout or the operator ended too, stays what it is.
@@ -697,4 +731,14 @@ func clip(s string) string {
 		return s
 	}
 	return string([]rune(s)[:1000]) + "…"
+}
+
+// pulseWriter calls f on every write and discards the bytes; a nil f makes it a no-op.
+type pulseWriter func()
+
+func (f pulseWriter) Write(p []byte) (int, error) {
+	if f != nil {
+		f()
+	}
+	return len(p), nil
 }
