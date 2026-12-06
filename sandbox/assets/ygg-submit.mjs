@@ -33,6 +33,9 @@ const CONTRACTS = {
   'ygg.check/v1': 'check.schema.json',
   'ygg.retro/v1': 'retro.schema.json',
   'ygg.ui/v1': 'ui.schema.json',
+  'ygg.ui-outline/v1': 'ui-outline.schema.json',
+  'ygg.ui-recipes/v1': 'ui-recipes.schema.json',
+  'ygg.ui-screen/v1': 'ui-screen.schema.json',
   'ygg.decisions/v1': 'decisions.schema.json',
   'ygg.judgement/v1': 'judgement.schema.json',
   'ygg.run-record/v1': 'run-record.schema.json',
@@ -160,11 +163,13 @@ function addressRefusal(a) {
   return '';
 }
 
-function uiRules(d) {
-  if (d.blocked) return [];
-  const errors = [];
+// recipeRules checks the recipes of a design as ygg.ui/v1 and ygg.ui-recipes/v1 both hold them (gungnir's
+// checkRecipes): a base component made again, a component, part and state used twice, a style that is not made of
+// tokens of the contract in the right family, and a layout value that is not safe to write into a style sheet. It
+// adds each error to errors and returns the names of the recipes.
+function recipeRules(recipes, errors) {
   const components = new Set();
-  (d.components ?? []).forEach((c, i) => {
+  recipes.forEach((c, i) => {
     if (BASE_COMPONENTS.includes(c.name)) errors.push(`/components/${i}/name: ${c.name} is a base component; a product component takes another name`);
     if (components.has(c.name)) errors.push(`/components/${i}/name: the component ${c.name} is described twice`);
     components.add(c.name);
@@ -184,12 +189,82 @@ function uiRules(d) {
         }
       });
       p.layout.forEach((l, k) => {
+        if (l.value.includes('/*') || l.value.includes('*/')) errors.push(`${at}/layout/${k}/value: ${JSON.stringify(l.value)} holds a comment`);
+        if (!paired(l.value)) errors.push(`${at}/layout/${k}/value: the brackets do not pair in ${JSON.stringify(l.value)}`);
         for (const m of l.value.matchAll(/([a-z-]*)\(/g)) {
           if (!LAYOUT_FUNCTIONS.includes(m[1])) errors.push(`${at}/layout/${k}/value: ${m[1]}() is not a layout function`);
         }
       });
     });
   });
+  return components;
+}
+
+// paired reports whether every bracket of s closes one opened before it, and every one opened is closed.
+function paired(s) {
+  let open = 0;
+  for (const c of s) {
+    if (c === '(') open++;
+    else if (c === ')' && --open < 0) return false;
+  }
+  return open === 0;
+}
+
+// outlineRules is gungnir's UIOutline.Check: a screen id or address used twice, an address of a path the factory keeps,
+// a flow to a screen the outline lacks (#existing-<id> names one the project has), a state id used twice, a component
+// listed twice or made again from a base one, and a component a screen uses that the outline does not list.
+function outlineRules(d) {
+  if (d.blocked) return [];
+  const errors = [];
+  const components = new Set();
+  (d.components ?? []).forEach((c, i) => {
+    if (BASE_COMPONENTS.includes(c.name)) errors.push(`/components/${i}/name: ${c.name} is a base component; a product component takes another name`);
+    if (components.has(c.name)) errors.push(`/components/${i}/name: the component ${c.name} is listed twice`);
+    components.add(c.name);
+  });
+  const screens = new Set();
+  const addresses = new Set();
+  (d.screens ?? []).forEach((s, i) => {
+    const at = `/screens/${i}`;
+    if (screens.has(s.id)) errors.push(`${at}/id: the screen id ${s.id} is used twice`);
+    screens.add(s.id);
+    const why = addressRefusal(s.address);
+    if (why) errors.push(`${at}/address: ${why}`);
+    else if (addresses.has(s.address)) errors.push(`${at}/address: the address ${s.address} is used twice`);
+    addresses.add(s.address);
+    for (const name of s.components) {
+      if (!components.has(name)) errors.push(`${at}/components: screen ${s.id} uses ${name}, which the outline's components do not list`);
+    }
+    const states = new Set();
+    (s.states ?? []).forEach((st, j) => {
+      if (states.has(st.id)) errors.push(`${at}/states/${j}/id: the state ${st.id} of the screen ${s.id} is used twice`);
+      states.add(st.id);
+    });
+  });
+  (d.flows ?? []).forEach((f, i) => {
+    for (const id of [f.from, f.to]) {
+      if (!screens.has(id) && !id.startsWith('#existing-')) errors.push(`/flows/${i}: the flow names ${id}, which is no screen of the outline`);
+    }
+  });
+  return errors;
+}
+
+// screenRules is gungnir's UIScreen.Check: a state id used twice. Whether the ids are the outline's is Odin's.
+function screenRules(d) {
+  if (d.blocked) return [];
+  const errors = [];
+  const seen = new Set();
+  (d.states ?? []).forEach((st, i) => {
+    if (seen.has(st.id)) errors.push(`/states/${i}/id: the state ${st.id} is used twice`);
+    seen.add(st.id);
+  });
+  return errors;
+}
+
+function uiRules(d) {
+  if (d.blocked) return [];
+  const errors = [];
+  const components = recipeRules(d.components ?? [], errors);
   const screens = new Set();
   const addresses = new Set();
   (d.screens ?? []).forEach((s, i) => {
@@ -216,6 +291,13 @@ function uiRules(d) {
 
 const RULES = {
   'ygg.ui/v1': uiRules,
+  'ygg.ui-outline/v1': outlineRules,
+  'ygg.ui-recipes/v1': (d) => {
+    const errors = [];
+    if (!d.blocked) recipeRules(d.components ?? [], errors);
+    return errors;
+  },
+  'ygg.ui-screen/v1': screenRules,
   'ygg.check/v1': (d) => {
     const passed = new Set(d.passed_tests ?? []);
     const errors = [];

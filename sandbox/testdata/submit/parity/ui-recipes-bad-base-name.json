@@ -1,0 +1,1 @@
+{"components": [{"name": "card", "purpose": "The photos of a gallery.", "parts": [{"part": "root", "state": "base", "tokens": [{"property": "gap", "tokens": ["--space-2"]}], "layout": [{"property": "display", "value": "grid"}]}, {"part": "tile", "state": "hover", "tokens": [{"property": "box-shadow", "tokens": ["--shadow-card"]}], "layout": []}]}]}

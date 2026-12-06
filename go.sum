@@ -4,6 +4,8 @@ github.com/ouroboric-dev/gungnir v0.0.0-20261205161507-36dd567b9de5 h1:xOpvInp+K
 github.com/ouroboric-dev/gungnir v0.0.0-20261205161507-36dd567b9de5/go.mod h1:z3F30cYdzuB/d9bBWqOrVqoJxgFpFySAOdZToIBNxRI=
 github.com/ouroboric-dev/gungnir v0.0.0-20261206093044-bf714c0786c1 h1:yYTnII2ixMkmDjuspTZzHNMOraH+Nc85bvKW3snkFg4=
 github.com/ouroboric-dev/gungnir v0.0.0-20261206093044-bf714c0786c1/go.mod h1:z3F30cYdzuB/d9bBWqOrVqoJxgFpFySAOdZToIBNxRI=
+github.com/ouroboric-dev/gungnir v0.0.0-20261206184728-9863dc020d75 h1:LpBONJZsjyIR5Itn+loyTR8DV5lkdmrgnFuTnQGnax8=
+github.com/ouroboric-dev/gungnir v0.0.0-20261206184728-9863dc020d75/go.mod h1:z3F30cYdzuB/d9bBWqOrVqoJxgFpFySAOdZToIBNxRI=
 github.com/ouroboric-dev/havamal v0.0.0-20261016183637-e7b4e47b4785 h1:pE5v9ES/EPArdNoSH0NPDlDHf4vgG80S+KJV4O0w3HM=
 github.com/ouroboric-dev/havamal v0.0.0-20261016183637-e7b4e47b4785/go.mod h1:wGR2yR184wSq86n1p4tPv/nqgq3O8+JLw7b5Rw6+BPo=
 github.com/santhosh-tekuri/jsonschema/v6 v6.0.3 h1:1EYB5IzjZawrrnELUi78f9fPu57HuXjmddZPjrls/28=
