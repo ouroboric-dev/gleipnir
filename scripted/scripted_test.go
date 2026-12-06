@@ -372,3 +372,33 @@ steps:
 		t.Errorf("Run() = %+v, %v; want a failed result of kind turn-limit with its notes", r, err)
 	}
 }
+
+func TestAScriptSaysWhetherItReadsImages(t *testing.T) {
+	var _ gungnir.ImageReader = load(t, "steps: {}\n")
+	if !load(t, "images: true\nsteps:\n  review:\n    - result: { status: ok }\n").ReadsImages() {
+		t.Error("ReadsImages() = false for a script that says images: true")
+	}
+	if load(t, "steps:\n  review:\n    - result: { status: ok }\n").ReadsImages() {
+		t.Error("a script that says nothing reads images")
+	}
+}
+
+func TestTheTranscriptRecordsTheImagesAndTheirSizes(t *testing.T) {
+	a := load(t, "images: true\nsteps:\n  review:\n    - result: { status: ok }\n")
+	work := t.TempDir()
+	if err := os.WriteFile(filepath.Join(work, "a.png"), []byte("12345"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r, err := a.Run(context.Background(), gungnir.Task{Node: "review", Attempt: 1, Workdir: work, TranscriptDir: t.TempDir(), Images: []string{"a.png", "missing.png"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(r.TranscriptPath)
+	var got struct {
+		Images     []string `json:"images"`
+		ImageBytes []int64  `json:"image_bytes"`
+	}
+	if err := json.Unmarshal(b, &got); err != nil || len(got.Images) != 2 || got.Images[0] != "a.png" || len(got.ImageBytes) != 2 || got.ImageBytes[0] != 5 || got.ImageBytes[1] != 0 {
+		t.Errorf("the transcript = %s, %v", b, err)
+	}
+}

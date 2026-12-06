@@ -20,8 +20,11 @@ import (
 type Script struct {
 	// Submits says the adapter hands typed output back, as the real ones do (gungnir.Submitter); a step's
 	// submitted document needs it.
-	Submits bool              `yaml:"submits"`
-	Steps   map[string][]Step `yaml:"steps"`
+	Submits bool `yaml:"submits"`
+	// Images says the adapter reads images (gungnir.ImageReader), so a task with images may go to it. Absent
+	// means false.
+	Images bool              `yaml:"images"`
+	Steps  map[string][]Step `yaml:"steps"`
 }
 
 // Step is one attempt. Exactly one of Result, Hang and Error is set.
@@ -97,6 +100,12 @@ var _ gungnir.Submitter = (*Agent)(nil)
 
 // Submits is the script's own word: true when it says submits: true.
 func (a *Agent) Submits() bool { return a.script.Submits }
+
+var _ gungnir.ImageReader = (*Agent)(nil)
+
+// ReadsImages is the script's own word: true when it says images: true. The adapter reads no picture; its
+// transcript lists the task's images and the size of each file it finds in the workdir.
+func (a *Agent) ReadsImages() bool { return a.script.Images }
 
 // Load reads and checks a script. A script that could be read two ways is refused.
 func Load(path string) (*Agent, error) {
@@ -314,9 +323,19 @@ func writeTranscript(t gungnir.Task) (string, error) {
 	if err := os.MkdirAll(t.TranscriptDir, 0o755); err != nil {
 		return "", err
 	}
-	data, err := json.MarshalIndent(map[string]any{
+	doc := map[string]any{
 		"role": t.Role, "node": t.Node, "attempt": t.Attempt, "model": t.Model, "prompt": t.Prompt, "max_turns": t.MaxTurns, "read_only": t.ReadOnly,
-	}, "", "  ")
+	}
+	if len(t.Images) > 0 {
+		sizes := make([]int64, len(t.Images))
+		for i, img := range t.Images {
+			if fi, err := os.Stat(filepath.Join(t.Workdir, filepath.FromSlash(img))); err == nil && fi.Mode().IsRegular() {
+				sizes[i] = fi.Size()
+			}
+		}
+		doc["images"], doc["image_bytes"] = t.Images, sizes
+	}
+	data, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {
 		return "", err
 	}
