@@ -261,6 +261,11 @@ func (a *Agent) finishConfig(c map[string]any, t gungnir.Task) (string, error) {
 	}
 	if t.ReadOnly {
 		c["permission"] = map[string]any{"edit": "deny", "bash": "deny", "webfetch": "deny", "external_directory": "deny", "task": "deny", "question": "deny"}
+	} else if t.MaxTurns > 0 || t.MaxTokens > 0 {
+		// A subagent is a session of its own, of which opencode run prints neither the steps nor the tokens: no limit
+		// of this adapter would see it, and steps does not bound it either (137 requests in 12 seconds at steps: 2
+		// against a stand-in model, backlog B-228).
+		c["permission"] = map[string]any{"task": "deny"}
 	}
 	b, err := json.Marshal(c)
 	return string(b), err

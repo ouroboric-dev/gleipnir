@@ -59,6 +59,9 @@ The harness: agent adapters, the devcontainer sandbox driver, policies and the c
   reported as any session at its cap: `turn-limit`, `ok` after a valid `submit`, or `ok` without `Output`. The cap
   counts the steps opencode prints. It does not count the request opencode makes for a session's title, a request
   it retries before a step starts, or a session that a shell command of the leaf starts.
+- Denies an `opencode` session the `task` tool, which starts a subagent, when it is read-only or has a cap on its
+  turns or tokens (B-228): `opencode run` prints neither the steps nor the tokens of a subagent's session, so no
+  limit of the adapter would see it, and `steps` does not bound it.
 - Loads skills explicitly per task, from Havamal at a pinned version (spec §5.1).
 - Runs commands in sandboxes and applies policies: devcontainer hardening, managed settings and
   the egress firewall (spec §6).

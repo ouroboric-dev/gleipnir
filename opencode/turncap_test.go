@@ -2,6 +2,7 @@ package opencode
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -244,5 +245,42 @@ func TestTheTokenLimitWinsOverTheTurnCap(t *testing.T) {
 	_, err := runLive(t, context.Background(), l, func(tk *gungnir.Task) { tk.MaxTokens = 200 })
 	if gungnir.FailureOf(err) != gungnir.FailureTokenLimit || l.asked != 2 {
 		t.Errorf("Run() = %v after %d requests, want a token limit at the 2nd step", err, l.asked)
+	}
+}
+
+// opencode prints nothing of a subagent's session: neither its steps nor its tokens reach the adapter, and against a
+// stand-in model that calls tools without end it made 137 requests at steps: 2 (backlog B-228). So a session with a
+// cap on its turns or its tokens may not start one. A read-only session never may.
+func TestACappedSessionMayNotStartASubagent(t *testing.T) {
+	for _, c := range []struct {
+		name          string
+		readOnly      bool
+		turns, tokens int
+		denied        bool
+	}{
+		{"turn cap", false, 2, 0, true},
+		{"token cap", false, 0, 1000, true},
+		{"read-only", true, 0, 0, true},
+		{"read-only with caps", true, 2, 1000, true},
+		{"no cap", false, 0, 0, false},
+	} {
+		conf, err := newAgent(t, "standard", nil).ConfigJSON(gungnir.Task{ReadOnly: c.readOnly, MaxTurns: c.turns, MaxTokens: c.tokens})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got struct{ Permission map[string]string }
+		if err := json.Unmarshal([]byte(conf), &got); err != nil {
+			t.Fatal(err)
+		}
+		if (got.Permission["task"] == "deny") != c.denied {
+			t.Errorf("%s: permission = %v, want task denied: %v", c.name, got.Permission, c.denied)
+		}
+		// Nothing else changes for a session that may write.
+		if !c.readOnly && c.denied && len(got.Permission) != 1 {
+			t.Errorf("%s: permission = %v, want task alone", c.name, got.Permission)
+		}
+		if c.readOnly && len(got.Permission) != 6 {
+			t.Errorf("%s: permission = %v, want the six denials of a read-only session", c.name, got.Permission)
+		}
 	}
 }
