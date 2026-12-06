@@ -1,0 +1,13 @@
+{
+  "id": "home",
+  "layout": "A single column on a phone, two columns wider.",
+  "sections": [
+    {
+      "name": "Header",
+      "content": "The Example Studio name and a link to the top."
+    }
+  ],
+  "base_components": [],
+  "product_components": [],
+  "prototype": "<label for=\"q\">Search</label><input id=\"q\" type=\"search\" name=\"q\"/><select name=\"s\"><option value=\"1\" selected=\"selected\">One</option></select><textarea name=\"t\" rows=\"3\"></textarea>"
+}

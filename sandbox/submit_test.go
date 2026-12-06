@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io/fs"
 	"maps"
 	"os"
@@ -502,13 +503,33 @@ func goVerdict(kind, name string, data []byte) (err error, via string) {
 	case "retro":
 		_, err = schema.Decode[schema.Retro](schema.ContractRetro, data)
 	case "ui":
-		_, err = schema.Decode[schema.UI](schema.ContractUI, data)
+		var ui schema.UI
+		ui, err = schema.Decode[schema.UI](schema.ContractUI, data)
+		if err == nil && strings.HasPrefix(name, "ui-proto-") {
+			var problems []string
+			for _, sc := range ui.Screens {
+				problems = append(problems, schema.CheckPrototype(sc.Prototype, schema.PrototypeContext{}).Problems...)
+				for _, st := range sc.States {
+					problems = append(problems, schema.CheckPrototype(st.Prototype, schema.PrototypeContext{}).Problems...)
+				}
+			}
+			if len(problems) > 0 {
+				err = errors.New(strings.Join(problems, "; "))
+			}
+		}
 	case "ui-outline":
 		_, err = schema.Decode[schema.UIOutline](schema.ContractUIOutline, data)
 	case "ui-recipes":
 		_, err = schema.Decode[schema.UIRecipes](schema.ContractUIRecipes, data)
 	case "ui-screen":
-		_, err = schema.Decode[schema.UIScreen](schema.ContractUIScreen, data)
+		var screen schema.UIScreen
+		screen, err = schema.Decode[schema.UIScreen](schema.ContractUIScreen, data)
+		if err == nil && strings.HasPrefix(name, "ui-screen-proto-") {
+			// The prototype cases are the cases of the partial check: gungnir's CheckPrototype with an empty context, which
+			// refuses a class, a part, a screen link and a product component the design alone could allow. The fixtures
+			// hold none of those, so both readers agree on the rest.
+			err = prototypeProblems(&screen)
+		}
 	case "run-record":
 		// No Go type yet.
 		return schema.Validate(schema.ContractRecord, data), "Validate"
@@ -516,6 +537,18 @@ func goVerdict(kind, name string, data []byte) (err error, via string) {
 		panic("no contract for " + kind)
 	}
 	return err, "Decode"
+}
+
+// prototypeProblems runs gungnir's CheckPrototype, with an empty context, on the prototype of a screen and of each state.
+func prototypeProblems(s *schema.UIScreen) error {
+	problems := schema.CheckPrototype(s.Prototype, schema.PrototypeContext{}).Problems
+	for _, st := range s.States {
+		problems = append(problems, schema.CheckPrototype(st.Prototype, schema.PrototypeContext{}).Problems...)
+	}
+	if len(problems) > 0 {
+		return errors.New(strings.Join(problems, "; "))
+	}
+	return nil
 }
 
 var kindContracts = map[string]schema.Contract{
@@ -658,5 +691,83 @@ func TestSubmitHasEverySchemaTitledAsAContract(t *testing.T) {
 		if !strings.Contains(block[1], "'"+string(m[1])+"': '"+filepath.Base(f)+"'") {
 			t.Errorf("%s is titled %s, and ygg-submit's CONTRACTS table has no entry for it", filepath.Base(f), m[1])
 		}
+	}
+}
+
+// screenWith is a ygg.ui-screen/v1 document with the given prototype, state prototypes and product components.
+func screenWith(t *testing.T, prototype string, products []string, states ...string) []byte {
+	t.Helper()
+	doc := map[string]any{
+		"id": "home", "layout": "One column.", "sections": []any{map[string]any{"name": "Header", "content": "The Example Studio name."}},
+		"base_components": []string{}, "product_components": products, "prototype": prototype,
+	}
+	if products == nil {
+		doc["product_components"] = []string{}
+	}
+	var list []any
+	for i, p := range states {
+		list = append(list, map[string]any{"id": "state-" + strconv.Itoa(i), "prototype": p})
+	}
+	if list != nil {
+		doc["states"] = list
+	}
+	b, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// What the partial check leaves to Odin's join it accepts, and says so; what needs no design input it refuses, with the
+// pointer of the prototype it found it in.
+func TestSubmitChecksPrototypesWithoutTheDesign(t *testing.T) {
+	submitLayout(t)
+	dir := t.TempDir()
+	const contract = "ygg.ui-screen/v1"
+	const shown = `<main data-component="photo-grid"><figure data-part="tile"><img class="ds-image" src="placeholder.svg" alt="Example Studio"/></figure><a class="ds-link" href="viewer.html">Viewer</a></main>`
+	accepted := map[string][]byte{
+		"a class, a recipe's part, a component and a link to a screen, which the join checks": screenWith(t, shown, []string{"photo-grid"}),
+		"a state that shows no product component":                                             screenWith(t, shown, []string{"photo-grid"}, `<main><p>Not found.</p></main>`),
+		"a base component": screenWith(t, `<nav data-component="navigation"><a href="#top">Example Studio</a></nav>`, nil),
+	}
+	for name, doc := range accepted {
+		if r := verdict(t, dir, contract, doc); r.IsError || !strings.Contains(r.text(), "accepted") || !strings.Contains(r.text(), "the join may still refuse") {
+			t.Errorf("%s: %+v; want accepted, with the note that the join checks more", name, r)
+		}
+	}
+	refused := map[string]struct {
+		doc  []byte
+		want string
+	}{
+		"a product component not shown":      {screenWith(t, `<main><p>Example Studio</p></main>`, []string{"photo-grid"}), `/product_components: the screen lists photo-grid, but its prototype does not show it`},
+		"shown only in a state":              {screenWith(t, `<main></main>`, []string{"photo-grid"}, shown), `/product_components: the screen lists photo-grid`},
+		"data-part root":                     {screenWith(t, `<main data-component="photo-grid"><p data-part="root">x</p></main>`, []string{"photo-grid"}), `/prototype: data-part root`},
+		"data-part outside a component":      {screenWith(t, `<p data-part="tile">x</p>`, nil), `/prototype: data-part tile is outside a product component`},
+		"data-part in a base component only": {screenWith(t, `<nav data-component="navigation"><p data-part="tile">x</p></nav>`, nil), `/prototype: data-part tile is outside a product component`},
+		"a script in a state":                {screenWith(t, `<main></main>`, nil, `<script>x</script>`), `/states/0/prototype: <script> is not an element a prototype may use`},
+		"a link outside":                     {screenWith(t, `<a href="https://example.com/">x</a>`, nil), `/prototype: href "https://example.com/"`},
+	}
+	for name, c := range refused {
+		r := verdict(t, dir, contract, c.doc)
+		if !r.IsError || !strings.Contains(r.text(), c.want) || !strings.Contains(r.text(), "the join may still refuse") {
+			t.Errorf("%s: %+v; want a refusal with %q and the note", name, r, c.want)
+		}
+	}
+	// A document with no prototype problem and no listed component is no business of the prototype rules, and a
+	// blocked document holds no prototype.
+	if r := verdict(t, dir, contract, []byte(`{"blocked":{"reason":"The outline has no such screen."}}`)); r.IsError {
+		t.Errorf("a blocked screen: %+v", r)
+	}
+}
+
+// The vocabulary the script reads is the one in the image's schemas folder, written there from the embedded file.
+func TestSubmitReadsTheVocabularyOfTheSchemasFolder(t *testing.T) {
+	root := submitLayout(t)
+	got, err := os.ReadFile(filepath.Join(root, "schemas", "prototype-vocabulary.json"))
+	if err != nil || string(got) != prototypeVocabulary {
+		t.Fatalf("the layout's vocabulary = %q, %v; want the embedded file", got, err)
+	}
+	if !strings.Contains(submitScript, "prototype-vocabulary.json") {
+		t.Error("ygg-submit.mjs does not read prototype-vocabulary.json")
 	}
 }

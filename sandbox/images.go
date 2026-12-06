@@ -23,6 +23,9 @@ var factoryStackFile string
 //go:embed assets/managed-settings.json
 var managedSettings string
 
+// prototypeVocabularyFile is the name of prototypeVocabulary in the schemas folder.
+const prototypeVocabularyFile = "prototype-vocabulary.json"
+
 // Pinned inputs of the factory layer. Each version is at least two weeks old (Phase 3 decision 6),
 // and a bump is a reviewed change that moves every image tag.
 const (
@@ -87,7 +90,8 @@ func schemaDigest() ([]byte, error) {
 		b = fmt.Appendf(b, "%d:%s\n%d:%s\n", len(p), p, len(body), body)
 		return nil
 	})
-	return b, err
+	// The prototype vocabulary is written beside the schemas, so a change to it is a new image as well.
+	return fmt.Appendf(b, "%d:%s\n%d:%s\n", len(prototypeVocabularyFile), prototypeVocabularyFile, len(prototypeVocabulary), prototypeVocabulary), err
 }
 
 // FactoryStack is the local tag of the stack of a sandbox with no stack: the pinned Node image plus git

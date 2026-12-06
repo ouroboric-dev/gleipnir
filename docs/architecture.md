@@ -97,7 +97,14 @@ The harness: agent adapters, the devcontainer sandbox driver, policies and the c
   exactly that one MCP server, by command (`serverCommand: ["/opt/ygg/bin/ygg-submit"]`), because a name would admit any
   command a leaf's `.mcp.json` gave it. An adapter must start exactly `/opt/ygg/bin/ygg-submit` with no arguments and
   pass the contract in `YGG_OUTPUT_CONTRACT`. The ajv tree comes from a lock file (`npm ci`), and the image tag hashes
-  the script, the ajv pin, both package files and every schema.
+  the script, the ajv pin, both package files and every schema, and the prototype
+  vocabulary. For `ygg.ui-screen/v1` (and the screens of `ygg.ui/v1`) it also reads each prototype's markup with the rules of gungnir's
+  `CheckPrototype` that need no design input: the elements, attributes, pictures and entities come from
+  `prototype-vocabulary.json`, generated from gungnir's `schema.PrototypeElements()`, `PrototypeAttributes()` and `PrototypeImages()`
+  (`go generate ./sandbox`; a test fails when the file differs from the export) and baked next to the schemas; it also refuses markup
+  that is not well-formed XHTML, `data-part="root"`, a `data-part` outside a product component, and a listed product component the
+  screen's main prototype does not show. Classes, recipe parts, recipe names and links to screens need the design, so they stay with
+  Odin's join, and the tool says so in its answer.
 - Tears a sandbox down with `Down`: it removes the compose pod (`pod_` plus the project, which compose leaves
   behind and `podman pod prune` keeps while it is Created; no pod is no error) by force, with its containers
   and their anonymous volumes, then the containers left by label, then the networks. The pod goes first
