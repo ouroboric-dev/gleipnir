@@ -32,7 +32,7 @@ The harness: agent adapters, the devcontainer sandbox driver, policies and the c
   read), opencode through the `mcp` key of its configuration (with project configuration switched off). Both start
   exactly `/opt/ygg/bin/ygg-submit` with no arguments and the contract in `YGG_OUTPUT_CONTRACT`. Each adapter
   reads its stream and sets `Result.Submitted` to the output document of the last `submit` call whose tool result
-  was `accepted: the document is a valid <contract>`; a call that named a draft file is read through the sandbox
+  was `accepted: the document is a valid <contract>`, alone or followed by a one-line note in parentheses; a call that named a draft file is read through the sandbox
   afterwards (`head -c`, at most 4 MiB, under `out/`), and a draft that cannot be read fails the session as an
   agent failure, with the reason. No accepted call leaves `Submitted` nil. Each adapter implements
   `gungnir.Submitter`; the scripted one by `submits: true` and a step's `submitted`. The scripted one reads

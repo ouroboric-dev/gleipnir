@@ -37,6 +37,28 @@ func TestOnlyAnExactAcceptanceCounts(t *testing.T) {
 	}
 }
 
+func TestAnAcceptanceMayCarryANote(t *testing.T) {
+	const ok = "accepted: the document is a valid ygg.review/v1"
+	for text, want := range map[string]bool{
+		ok + " (this check reads the markup of a prototype only (a note, with parentheses), so the join may refuse)": true,
+		ok + " (a note)\n":           true,
+		ok + " (":                    false,
+		ok + " (a note) and more":    false,
+		ok + " (a note\nthe errors)": false,
+		ok + "x (a note)":            false,
+		ok + "\n(a note)":            false,
+		"accepted: the document is a valid ygg.plan/v1 (a note)":                false,
+		"ygg.review/v1: the document breaks its contract.\n" + ok + " (a note)": false,
+	} {
+		tr := NewTracker(contract)
+		tr.Call("a", json.RawMessage(`{"output":{}}`))
+		tr.Result("a", text, false)
+		if got := tr.Last() != nil; got != want {
+			t.Errorf("%q: accepted = %v, want %v", text, got, want)
+		}
+	}
+}
+
 type reader struct {
 	out  string
 	exit int

@@ -32,8 +32,9 @@ const (
 func accepted(contract string) string { return "accepted: the document is a valid " + contract }
 
 // Tracker follows the submit calls of one session's stream and keeps the input of the last accepted one. A call is
-// accepted when its tool result is not an error and its text is exactly ygg-submit's acceptance of the session's
-// contract; anything else, the errors to fix included, is a refusal.
+// accepted when its tool result is not an error and its text is ygg-submit's acceptance of the session's contract,
+// alone or followed by a note in one pair of parentheses on the same line (the prototype check adds one); anything
+// else, the errors to fix included, is a refusal.
 type Tracker struct {
 	want    string
 	pending map[string]json.RawMessage
@@ -55,9 +56,19 @@ func (t *Tracker) Result(id, text string, isError bool) {
 		return
 	}
 	delete(t.pending, id)
-	if !isError && strings.TrimSpace(text) == t.want {
+	if !isError && t.isAcceptance(text) {
 		t.last = input
 	}
+}
+
+// isAcceptance tells whether text is the acceptance of the contract: exactly it, or it and " (note)" on one line.
+func (t *Tracker) isAcceptance(text string) bool {
+	text = strings.TrimSpace(text)
+	if text == t.want {
+		return true
+	}
+	note, ok := strings.CutPrefix(text, t.want+" (")
+	return ok && strings.HasSuffix(note, ")") && !strings.Contains(note, "\n")
 }
 
 // Last is the input of the last accepted call, or nil when no call was accepted.

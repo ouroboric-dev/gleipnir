@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ouroboric-dev/gleipnir/submit"
 	"github.com/ouroboric-dev/gungnir"
 	"github.com/ouroboric-dev/gungnir/schema"
 )
@@ -769,5 +770,60 @@ func TestSubmitReadsTheVocabularyOfTheSchemasFolder(t *testing.T) {
 	}
 	if !strings.Contains(submitScript, "prototype-vocabulary.json") {
 		t.Error("ygg-submit.mjs does not read prototype-vocabulary.json")
+	}
+}
+
+// What ygg-submit says of a valid document must be what the adapters' Tracker takes for an acceptance, for every
+// contract of the table: the note of the prototype check once made the Tracker see no accepted submit.
+func TestTrackerSeesTheAcceptanceOfEveryContract(t *testing.T) {
+	submitLayout(t)
+	seen := map[string]string{}
+	docs := map[string][]byte{}
+	var names []string
+	for _, d := range []string{gungnirTestdata(t), filepath.Join("testdata", "submit", "parity")} {
+		found, err := filepath.Glob(filepath.Join(d, "*.json"))
+		if err != nil || len(found) == 0 {
+			t.Fatalf("no fixtures in %s: %v", d, err)
+		}
+		names = append(names, found...)
+	}
+	for _, name := range names {
+		base := strings.TrimSuffix(filepath.Base(name), ".json")
+		contract, ok := kindContracts[kindOf(base)]
+		if !ok {
+			continue
+		}
+		data, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want, _ := goVerdict(kindOf(base), base, data); want == nil {
+			docs[string(contract)] = data
+		}
+	}
+	// A prototype that passes the check, so that the note is there.
+	docs["ygg.ui-screen/v1"] = screenWith(t, `<main data-component="navigation"><a href="#top">Example Studio</a></main>`, nil)
+	for _, c := range schema.Contracts() {
+		contract := string(c)
+		data, ok := docs[contract]
+		if !ok {
+			t.Errorf("%s: no valid fixture", contract)
+			continue
+		}
+		r := verdict(t, t.TempDir(), contract, data)
+		if r.IsError {
+			t.Errorf("%s: the fixture is refused: %s", contract, r.text())
+			continue
+		}
+		seen[contract] = r.text()
+		tr := submit.NewTracker(contract)
+		tr.Call("1", json.RawMessage(`{"output":{}}`))
+		tr.Result("1", r.text(), false)
+		if tr.Last() == nil {
+			t.Errorf("%s: the Tracker does not see %q as accepted", contract, r.text())
+		}
+	}
+	if !strings.Contains(seen["ygg.ui-screen/v1"], "the join may still refuse") {
+		t.Errorf("the prototype contract's acceptance has no note: %q", seen["ygg.ui-screen/v1"])
 	}
 }
