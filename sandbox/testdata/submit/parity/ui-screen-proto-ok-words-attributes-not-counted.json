@@ -1,0 +1,13 @@
+{
+  "id": "home",
+  "layout": "A single column on a phone, two columns wider.",
+  "sections": [
+    {
+      "name": "Header",
+      "content": "The Example Studio name and a link to the top."
+    }
+  ],
+  "base_components": [],
+  "product_components": [],
+  "prototype": "<main class=\"ds-page\"><h1>Your galleries</h1><p>word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word</p><section><h2>Share a gallery</h2><p>word word word word word word word word word word word word word word word word word word word word word word word word word word word word</p><label for=\"who\">Who gets it</label><input id=\"who\" name=\"who\" type=\"text\"/><button class=\"ds-btn\" data-variant=\"filled\" type=\"button\">Send the link</button></section><ul><li>Summer 2026</li><li>A wedding in May</li></ul><table><thead><tr><th>Gallery</th><th>Photos</th></tr></thead><tbody><tr><td>Summer 2026</td><td>48 photos</td></tr></tbody></table><small>Made by Example Studio.</small><p>word word word word word</p><input name=\"q\" type=\"text\" placeholder=\"Search every gallery by its name\" title=\"Type a name\" aria-label=\"Search the galleries\"/><img class=\"ds-image\" src=\"placeholder.svg\" alt=\"A sample photo of a wedding\"/></main>"
+}

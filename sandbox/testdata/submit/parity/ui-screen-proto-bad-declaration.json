@@ -9,5 +9,5 @@
   ],
   "base_components": [],
   "product_components": [],
-  "prototype": "<!DOCTYPE html><p>Example Studio</p>"
+  "prototype": "<!DOCTYPE html><main class=\"ds-page\"><p>Example Studio</p></main>"
 }

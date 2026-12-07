@@ -6,10 +6,13 @@
 //   check   {file: string}                     checks a draft under out/ the same way
 // It writes nothing, ever: Odin takes the document from the session's tool call and validates it again, so this
 // tool only helps the model repair in-session and is never trusted. The file form reads a regular file under the
-// session's working directory's out/ and nothing else.
+// session's working directory's out/. For a UI design it also reads two files of the copy of the design input that
+// Odin puts in a design session's workspace, where they are there: design/reference/components.css and
+// design/tokens.json. It reads nothing else.
 //
 // Layout in the image: /opt/ygg/bin/ygg-submit (this file), /opt/ygg/lib/ygg-submit/node_modules/ajv, /opt/ygg/schemas
-// (the contracts' schemas, and prototype-vocabulary.json: gungnir's prototype lists, generated from its schema package).
+// (the contracts' schemas, and prototype-vocabulary.json: gungnir's lists and limits of a UI design, generated from its
+// schema package).
 import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
@@ -73,7 +76,10 @@ const TOOLS = [
 class Refusal extends Error {}
 
 let validators; // contract id -> validate function, built on first use
-let vocabulary; // gungnir's prototype lists, read on first use: {elements: {name: [attributes]}, attributes, images, entities}
+// gungnir's lists and limits of a UI design, read on first use: {elements: {name: [attributes]}, attributes, images,
+// dark_images: {dark: light}, page_class, gap_classes, max_paragraph_words, max_prototype_words, densities, failure_kind,
+// design_kinds, max_failure_states, max_design_states, entities: {name: code point}}
+let vocabulary;
 
 function vocab() {
   vocabulary ??= JSON.parse(fs.readFileSync(path.join(here, '..', 'schemas', 'prototype-vocabulary.json'), 'utf8'));
@@ -218,10 +224,59 @@ function paired(s) {
   return open === 0;
 }
 
+// briefRules is gungnir's checkBrief: a screen with a brief names what a person must see first, and a density. The schema
+// of an outline holds both; a design (ygg.ui/v1) may have no brief at all, so the rule is said here of one that has a part.
+function briefRules(at, s, errors) {
+  if ((s.first_read ?? '') === '' && (s.primary_action ?? '') === '' && (s.density ?? '') === '') return;
+  if ((s.first_read ?? '') === '') errors.push(`${at}/first_read: the screen ${s.id} has no first_read: say in one sentence what a person must see first`);
+  if ((s.density ?? '') === '') errors.push(`${at}/density: the screen ${s.id} has no density: use one of ${vocab().densities.join(', ')}`);
+}
+
+// stateRules is the part of gungnir's checkStates the schema does not hold: a state id used twice, and more states of a
+// kind than a screen holds, the failures and the others counted apart. A state with no kind is a failure, as in a design
+// written before the kinds. The schema holds the kinds and a failure's requirement.
+function stateRules(at, s, errors) {
+  const v = vocab();
+  const seen = new Set();
+  let failures = 0;
+  let others = 0;
+  (s.states ?? []).forEach((st, j) => {
+    if (seen.has(st.id)) errors.push(`${at}/states/${j}/id: the state ${st.id} of the screen ${s.id} is used twice`);
+    seen.add(st.id);
+    if ((st.kind ?? v.failure_kind) === v.failure_kind) failures++;
+    else others++;
+  });
+  if (failures > v.max_failure_states) errors.push(`${at}/states: the screen ${s.id} holds ${failures} failure states, at most ${v.max_failure_states}`);
+  if (others > v.max_design_states) {
+    const kinds = v.design_kinds;
+    errors.push(`${at}/states: the screen ${s.id} holds ${others} states of the kinds ${kinds.slice(0, -1).join(', ')} and ${kinds[kinds.length - 1]}, at most ${v.max_design_states}`);
+  }
+}
+
+// shellRules is the part of gungnir's checkShells the schema does not hold: a shell named twice, and a header or a footer
+// that the check of a prototype's markup refuses, read as gungnir's CheckShell reads it. A link of a shell goes to one of
+// screens, the screen ids of the same document. It returns the names of the shells.
+function shellRules(shells, screens, errors, ctx) {
+  const names = new Set();
+  const { steps, primary } = ctx.design();
+  shells.forEach((sh, i) => {
+    if (names.has(sh.name)) errors.push(`/shells/${i}/name: the shell ${sh.name} is listed twice`);
+    names.add(sh.name);
+    for (const part of ['header', 'footer']) {
+      const read = new PrototypeCheck({ shell: true, screens, steps, primary }).result(sh[part] ?? '');
+      errors.push(...read.problems.map((p) => `/shells/${i}/${part}: ${p}`));
+    }
+    ctx.shell = true;
+  });
+  return names;
+}
+
 // outlineRules is gungnir's UIOutline.Check: a screen id or address used twice, an address of a path the factory keeps,
-// a flow to a screen the outline lacks (#existing-<id> names one the project has), a state id used twice, a component
-// listed twice or made again from a base one, and a component a screen uses that the outline does not list.
-function outlineRules(d) {
+// a flow to a screen the outline lacks (#existing-<id> names one the project has), a component listed twice or made again
+// from a base one, a component a screen uses that the outline does not list, a shell named twice or with markup a
+// prototype may not hold, a screen that names a shell the outline does not list, a state id used twice, and more states
+// of a kind than a screen holds.
+function outlineRules(d, ctx) {
   if (d.blocked) return [];
   const errors = [];
   const components = new Set();
@@ -230,6 +285,7 @@ function outlineRules(d) {
     if (components.has(c.name)) errors.push(`/components/${i}/name: the component ${c.name} is listed twice`);
     components.add(c.name);
   });
+  const shells = shellRules(d.shells ?? [], (d.screens ?? []).map((s) => s.id), errors, ctx);
   const screens = new Set();
   const addresses = new Set();
   (d.screens ?? []).forEach((s, i) => {
@@ -240,14 +296,11 @@ function outlineRules(d) {
     if (why) errors.push(`${at}/address: ${why}`);
     else if (addresses.has(s.address)) errors.push(`${at}/address: the address ${s.address} is used twice`);
     addresses.add(s.address);
+    if (s.shell !== '' && !shells.has(s.shell)) errors.push(`${at}/shell: screen ${s.id} names the shell ${s.shell}, which the outline's shells do not list`);
     for (const name of s.components) {
       if (!components.has(name)) errors.push(`${at}/components: screen ${s.id} uses ${name}, which the outline's components do not list`);
     }
-    const states = new Set();
-    (s.states ?? []).forEach((st, j) => {
-      if (states.has(st.id)) errors.push(`${at}/states/${j}/id: the state ${st.id} of the screen ${s.id} is used twice`);
-      states.add(st.id);
-    });
+    stateRules(at, s, errors);
   });
   (d.flows ?? []).forEach((f, i) => {
     for (const id of [f.from, f.to]) {
@@ -258,7 +311,7 @@ function outlineRules(d) {
 }
 
 // screenRules is gungnir's UIScreen.Check: a state id used twice. Whether the ids are the outline's is Odin's.
-function screenRules(d) {
+function screenRules(d, ctx) {
   if (d.blocked) return [];
   const errors = [];
   const seen = new Set();
@@ -266,7 +319,7 @@ function screenRules(d) {
     if (seen.has(st.id)) errors.push(`/states/${i}/id: the state ${st.id} is used twice`);
     seen.add(st.id);
   });
-  prototypeErrors(d, '', errors);
+  prototypeErrors(d, '', errors, ctx);
   return errors;
 }
 
@@ -281,28 +334,31 @@ function reviewRules(d) {
   return [];
 }
 
-function uiRules(d) {
+// uiRules is gungnir's UI.Check: the rules of the recipes, a screen id or address used twice, an address of a path the
+// factory keeps, a flow or a screen that names what the design lacks, and the outline's rules of the brief, the shells and
+// the states. It also reads each prototype, which gungnir leaves to Odin's join.
+function uiRules(d, ctx) {
   if (d.blocked) return [];
   const errors = [];
   const components = recipeRules(d.components ?? [], errors);
+  const shells = shellRules(d.shells ?? [], (d.screens ?? []).map((s) => s.id), errors, ctx);
   const screens = new Set();
   const addresses = new Set();
   (d.screens ?? []).forEach((s, i) => {
+    const at = `/screens/${i}`;
     const why = addressRefusal(s.address);
-    if (why) errors.push(`/screens/${i}/address: ${why}`);
-    else if (addresses.has(s.address)) errors.push(`/screens/${i}/address: the address ${s.address} is used twice`);
+    if (why) errors.push(`${at}/address: ${why}`);
+    else if (addresses.has(s.address)) errors.push(`${at}/address: the address ${s.address} is used twice`);
     addresses.add(s.address);
-    const states = new Set();
-    (s.states ?? []).forEach((st, j) => {
-      if (states.has(st.id)) errors.push(`/screens/${i}/states/${j}/id: the state ${st.id} of the screen ${s.id} is used twice`);
-      states.add(st.id);
-    });
-    if (screens.has(s.id)) errors.push(`/screens/${i}/id: the screen id ${s.id} is used twice`);
+    briefRules(at, s, errors);
+    if ((s.shell ?? '') !== '' && !shells.has(s.shell)) errors.push(`${at}/shell: screen ${s.id} names the shell ${s.shell}, which the design's shells do not list`);
+    stateRules(at, s, errors);
+    if (screens.has(s.id)) errors.push(`${at}/id: the screen id ${s.id} is used twice`);
     screens.add(s.id);
     for (const name of s.product_components) {
-      if (!components.has(name)) errors.push(`/screens/${i}/product_components: screen ${s.id} uses ${name}, which no recipe describes`);
+      if (!components.has(name)) errors.push(`${at}/product_components: screen ${s.id} uses ${name}, which no recipe describes`);
     }
-    prototypeErrors(s, `/screens/${i}`, errors);
+    prototypeErrors(s, at, errors, ctx);
   });
   (d.flows ?? []).forEach((f, i) => {
     for (const id of [f.from, f.to]) if (!screens.has(id)) errors.push(`/flows/${i}: the flow names ${id}, which is no screen`);
@@ -311,20 +367,64 @@ function uiRules(d) {
 }
 
 
-// The prototype rules (gungnir CheckPrototype, spec §4.2), the part that needs no input from the design: the elements,
-// attributes, pictures and entities come from prototype-vocabulary.json, which is generated from gungnir; what the markup
+// The prototype rules (gungnir CheckPrototype and CheckShell, spec §4.2). The elements, attributes, pictures, layout
+// classes, word budgets and entities come from prototype-vocabulary.json, which is generated from gungnir; what the markup
 // must be, as XHTML, is read below the way gungnir's reader (Go's encoding/xml, strict, with the HTML entities) reads it.
+// The names below are gungnir's own, which it does not export: a parity test holds each to gungnir's check.
+//
 // What needs the design is left to Odin's join, which runs the whole check: the classes of the reference's components.css,
-// the parts of a recipe, a data-component that is no base component (a recipe of the design), and the screens a link may
-// go to. A page this check accepts may still be refused there.
+// the parts of a recipe, a data-component that is no base component (a recipe of the design), and the screens a link of a
+// prototype may go to. A page this check accepts may still be refused there.
 const VOID_ELEMENTS = ['br', 'hr', 'img', 'input'];
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const XML_NS = 'http://www.w3.org/XML/1998/namespace';
 const PREFIXED = /^(data|aria)-[a-z0-9-]+$/;
 const FRAGMENT = /^[A-Za-z0-9_-]*$/;
 const SCREEN_ID = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
+const HEADING = /^h[1-6]$/;
+const NAV_CLASS = 'ds-nav';            // the navigation, which belongs to a shell
+const NAV_COMPONENT = 'navigation';    // the same, as a base component
+const BUTTON_CLASS = 'ds-btn';         // a link with it is drawn as a button
+const SECONDARY_BUTTON = 'outlined';   // the secondary button, whatever the primary variant
+const ROW_CLASSES = ['ds-row', 'ds-stack', NAV_CLASS]; // the classes that set the space between the children of an element
+const NARROW = 'narrow';               // the one value of data-width
+const NAME_WORDS = 6;                  // the first words that name an element in a reason
+const NAME_LENGTH = 48;                // and the most characters of them
+const STYLESHEET = ['design', 'reference', 'components.css']; // where a design session's workspace holds the reference stylesheet
+const TOKENS = ['design', 'tokens.json'];                     // and the design system
 const PROTOTYPE_NOTE = 'this check reads the markup of a prototype only: it does not know the reference\'s CSS classes, the parts of a recipe, ' +
   'the data-component of a recipe or the screens a link goes to, so the join may still refuse a prototype that passed it';
+const SHELL_NOTE = 'this check reads a shell without the reference\'s CSS classes, so Odin may still refuse a shell that passed it';
+
+// Go's white space (unicode.IsSpace), where strings.Fields parts a text and strings.TrimSpace trims it. \s of a JS
+// pattern is another set: it takes U+FEFF and leaves U+0085.
+const GO_SPACE = '\\t\\n\\v\\f\\r \\u0085\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000';
+const GO_SPACES = new RegExp(`[${GO_SPACE}]+`, 'u');
+const GO_TRIM = new RegExp(`^[${GO_SPACE}]+|[${GO_SPACE}]+$`, 'gu');
+const HALF_PAIR = /[\uD800-\uDFFF]/gu; // half a surrogate pair, which a JSON string may hold and a Go string may not
+const GO_PRINT = /^[\p{L}\p{M}\p{N}\p{P}\p{S} ]$/u; // what Go prints as it is: a letter, a mark, a number, punctuation, a symbol, a space
+
+// fields is Go's strings.Fields: the words of s, parted at white space.
+function fields(s) { return s.split(GO_SPACES).filter((w) => w !== ''); }
+
+// blank is Go's strings.TrimSpace(s) == "".
+function blank(s) { return fields(s).length === 0; }
+
+// goQuote is Go's %q of a string (strconv.Quote), which gungnir's reasons quote a value with.
+function goQuote(s) {
+  const escapes = { '\x07': 'a', '\b': 'b', '\f': 'f', '\n': 'n', '\r': 'r', '\t': 't', '\v': 'v' };
+  let out = '"';
+  for (const ch of s) {
+    const c = ch.codePointAt(0);
+    if (ch === '"' || ch === '\\') out += `\\${ch}`;
+    else if (GO_PRINT.test(ch)) out += ch;
+    else if (Object.hasOwn(escapes, ch)) out += `\\${escapes[ch]}`;
+    else if (c < 0x20 || c === 0x7F) out += `\\x${c.toString(16).padStart(2, '0')}`;
+    else if (c < 0x10000) out += `\\u${c.toString(16).padStart(4, '0')}`;
+    else out += `\\U${c.toString(16).padStart(8, '0')}`;
+  }
+  return `${out}"`;
+}
 
 class XMLSyntaxError extends Error {}
 
@@ -334,8 +434,11 @@ const XML_CHAR = /^[\t\n\r -퟿-�\u{10000}-\u{10FFFF}]*$/u;
 const ENTITY = /^&(?:#x([0-9a-fA-F]+)|#([0-9]+)|([A-Za-z_:][A-Za-z0-9_:.\-]*));/;
 const XML_SPACE = /[ \t\r\n]/;
 
+const XML_ENTITIES = { lt: '<', gt: '>', amp: '&', apos: "'", quot: '"' };
+
 // decodeText reads the entities of a run of text or of an attribute value, as Go's strict reader does, and refuses a
-// character XML does not have, a lone &, an entity it does not know, and ]]>.
+// character XML does not have, a lone &, an entity it does not know, and ]]>. entities gives the code point of each
+// named entity of HTML. A line ending of any kind is read as a line feed.
 function decodeText(raw, entities) {
   if (!XML_CHAR.test(raw)) throw new XMLSyntaxError('invalid character in the markup');
   if (raw.includes(']]>')) throw new XMLSyntaxError('unescaped ]]> not in CDATA section');
@@ -346,8 +449,9 @@ function decodeText(raw, entities) {
     if (!m) throw new XMLSyntaxError('invalid character entity (a bare & is written &amp;)');
     const [all, hex, dec, name] = m;
     if (name !== undefined) {
-      if (!['lt', 'gt', 'amp', 'apos', 'quot'].includes(name) && !entities.has(name)) throw new XMLSyntaxError(`invalid character entity &${name};`);
-      out += '?';
+      if (Object.hasOwn(XML_ENTITIES, name)) out += XML_ENTITIES[name];
+      else if (Object.hasOwn(entities, name)) out += String.fromCodePoint(entities[name]);
+      else throw new XMLSyntaxError(`invalid character entity &${name};`);
     } else {
       const n = hex !== undefined ? parseInt(hex, 16) : parseInt(dec, 10);
       const ok = n === 9 || n === 10 || n === 13 || (n >= 0x20 && n <= 0xD7FF) || (n >= 0xE000 && n <= 0xFFFD) || (n >= 0x10000 && n <= 0x10FFFF);
@@ -356,7 +460,13 @@ function decodeText(raw, entities) {
     }
     i += all.length - 1;
   }
-  return out;
+  return out.replace(/\r\n?/g, '\n');
+}
+
+// cdataText reads the text of a CDATA section: no entity, the same characters and line endings.
+function cdataText(raw) {
+  if (!XML_CHAR.test(raw)) throw new XMLSyntaxError('invalid character in the markup');
+  return raw.replace(/\r\n?/g, '\n');
 }
 
 // splitName is Go's nsname: a prefix and a local name, unless the colon is first, last or not alone.
@@ -397,7 +507,7 @@ function* xmlTokens(src, entities) {
     }
     i++;
     if (src.startsWith('!--', i)) { i += 3; until('-->', 'a comment'); yield { kind: 'comment' }; continue; }
-    if (src.startsWith('![CDATA[', i)) { i += 8; yield { kind: 'text', text: until(']]>', 'a CDATA section') }; continue; }
+    if (src.startsWith('![CDATA[', i)) { i += 8; yield { kind: 'text', text: cdataText(until(']]>', 'a CDATA section')) }; continue; }
     if (src[i] === '!') { i++; until('>', 'a declaration'); yield { kind: 'directive' }; continue; }
     if (src[i] === '?') {
       i++;
@@ -471,102 +581,366 @@ function* xmlTokens(src, entities) {
   if (stack.length > 0) throw new XMLSyntaxError(`unexpected EOF: element <${stack[stack.length - 1].name}> is not closed`);
 }
 
-// linkRefusal is the part of gungnir's link rule that needs no screen id: a link goes to a place on the page (#id) or to
-// the page of a screen (<id>.html, with the shape of a screen id). Whether the screen exists is the join's.
-function linkRefusal(href) {
+// linkTo is gungnir's link rule: a link goes to a place on the page (#id), or to the page of a screen (<id>.html) or a
+// place on it. screens are the ids a link may go to; with null the check does not know them, and takes any file with the
+// shape of a screen id.
+function linkTo(href, screens) {
   const hash = href.indexOf('#');
   const file = hash < 0 ? href : href.slice(0, hash);
-  if (hash >= 0 && !FRAGMENT.test(href.slice(hash + 1))) return true;
-  if (file === '') return hash < 0;
-  return !(file.endsWith('.html') && SCREEN_ID.test(file.slice(0, -5)));
+  if (hash >= 0 && !FRAGMENT.test(href.slice(hash + 1))) return false;
+  if (file === '') return hash >= 0;
+  if (!file.endsWith('.html')) return false;
+  const id = file.slice(0, -5);
+  return screens === null ? SCREEN_ID.test(id) : screens.includes(id);
 }
 
-// checkPrototype reads the body of a page and returns the problems it finds and the names its data-component attributes
-// give. After a markup error it stops, as gungnir does, and says so: `shown` is then incomplete.
-function checkPrototype(body) {
-  const v = vocab();
-  const problems = [];
-  const add = (s) => problems.push(s);
-  const shown = new Set();
-  const open = [];   // the local names of the open elements, the wrapping body first
-  const within = []; // for each, the data-component it is, or ''
-  let closed = false;
-  let complete = true;
-  try {
-    for (const t of xmlTokens(`<body>${body}</body>`, new Set(v.entities))) {
+// newElement is what the static rules keep of an open element (gungnir's element).
+function newElement(name, attrs) {
+  const attribute = (key) => attrs.find((a) => a.space === '' && a.local === key)?.value ?? '';
+  return {
+    name,
+    attribute,
+    classes: fields(attribute('class')),
+    kind: '',        // 'link', 'button' or '': a button is a button element or a link with the class ds-btn
+    primary: false,  // a button of the company's variant
+    collects: false, // it keeps its words: a paragraph, a heading, a link or a button, with all it holds
+    said: '',
+    label: attribute('aria-label'),
+    alt: '',         // the alt of the first picture in a link or a button
+    text: false,     // it holds text of its own, so a link in it is in a sentence
+    last: null,      // its last child, when that is a link or a button and no other element followed
+    named: false,    // the run of links and buttons that last ends has its reason
+    beside: [],      // a link and a button that follow each other, each as its name in a reason
+    heading: '',     // as a section, or as the markup outside any: the first words of its first heading
+    buttons: [],     // and its primary buttons, each as its first words
+  };
+}
+
+// firstWords returns the first words of text, as a reason names an element.
+function firstWords(text) {
+  const first = fields(text).slice(0, NAME_WORDS).join(' ');
+  const runes = [...first];
+  return runes.length > NAME_LENGTH ? runes.slice(0, NAME_LENGTH).join('').replace(GO_TRIM, '') : first;
+}
+
+// wordsOf returns the first words of e: of its text, or else of its aria-label, or else of the alt of a picture in it.
+function wordsOf(e) {
+  for (const text of [e.said, e.label, e.alt]) {
+    const first = firstWords(text);
+    if (first !== '') return first;
+  }
+  return '';
+}
+
+// called names a link or a button in a reason, by its first words.
+function called(e) {
+  const words = wordsOf(e);
+  return words !== '' ? `the ${e.kind} ${goQuote(words)}` : `a ${e.kind} with no words`;
+}
+
+// PrototypeCheck reads one piece of markup as gungnir's prototypeChecker does, method for method, with gungnir's reasons:
+// the prototype of a screen or of a state (CheckPrototype), or the header or the footer of a shell (CheckShell). It
+// holds the lists, the one main in one page frame, the navigation, data-gap and data-width, the pictures, and the static
+// rules: the word budgets, one primary button in a section, and a link beside a button.
+//
+// What only the design input holds it takes from the options: steps, the steps data-gap takes, and primary, the button
+// variant the company chose. With no step the value of data-gap is not read, and with no variant the buttons are not
+// counted, as in gungnir. The classes it never knows. In a shell it knows the screens a link goes to, and it refuses every
+// product component and part, as gungnir does. In a prototype it does not know the screens nor the recipes, so it holds
+// its own two rules of data-part and leaves the rest to Odin's join.
+class PrototypeCheck {
+  constructor({ shell = false, screens = null, steps = [], primary = '' } = {}) {
+    this.v = vocab();
+    this.shell = shell;
+    this.screens = screens;
+    this.steps = steps;
+    this.primary = primary;
+    this.problems = [];
+    this.statics = [];   // the reasons of the static rules, which are said only of markup that is well formed
+    this.shown = new Set();
+    this.complete = true;
+    // What the walk saw of the one main and its page frame. Depth 1 is the root of the markup.
+    this.root = [];      // the elements at the root, each as <name>
+    this.rootText = false;
+    this.inRoot = 0;     // the elements that an element at the root holds
+    this.inText = false; // text that an element at the root holds
+    this.pages = [];     // the elements with the class of the page frame: {name, depth}
+    // What the walk keeps for the static rules.
+    this.els = [];       // the open elements, the wrapping body first
+    this.words = 0;      // the words in main
+  }
+
+  add(problem) { this.problems.push(problem); }
+
+  // result reads body and returns the problems, the product components it shows, and whether the markup was read whole.
+  // After a markup error the walk stops, as gungnir's does: shown is then incomplete, and no static rule is said.
+  result(body) {
+    try {
+      this.body(body.replace(HALF_PAIR, '\uFFFD')); // as Go's JSON reader hands the text to gungnir
+      if (!this.shell) {
+        this.frame();
+        this.budget();
+      }
+      this.problems.push(...this.statics);
+    } catch (e) {
+      if (!(e instanceof XMLSyntaxError)) throw e;
+      this.complete = false;
+      this.add(`the markup is not well-formed XHTML (${e.message}): close every element, as <br/> and <img ... />, and quote every attribute`);
+    }
+    return { problems: this.problems, shown: this.shown, complete: this.complete };
+  }
+
+  body(src) {
+    const { v } = this;
+    const open = [];   // the local names of the open elements, the wrapping body first
+    const within = []; // for each, the data-component it is, or ''
+    let closed = false;
+    for (const t of xmlTokens(`<body>${src}</body>`, v.entities)) {
       switch (t.kind) {
         case 'start': {
           if (closed) throw new XMLSyntaxError('it closes the body the page puts it in');
-          if (open.length === 0) { open.push('body'); within.push(''); break; }
-          const name = t.local;
+          if (open.length === 0) { open.push('body'); within.push(''); this.opened('body', []); break; }
+          let name = t.local;
           const svg = name === 'svg' || name === 'path';
-          if (!Object.hasOwn(v.elements, name) || (t.space !== '' && !(svg && t.space === SVG_NS))) {
-            add(`<${t.space !== '' ? `${t.space}:${name}` : name}> is not an element a prototype may use`);
+          const known = Object.hasOwn(v.elements, name);
+          const allowed = known ? v.elements[name] : [];
+          if (!known || (t.space !== '' && !(svg && t.space === SVG_NS))) {
+            if (t.space !== '') name = `${t.space}:${name}`;
+            this.add(`<${name}> is not an element a prototype may use`);
           }
           const parent = open[open.length - 1];
-          if (VOID_ELEMENTS.includes(parent)) add(`<${parent}> holds nothing`);
-          const allowed = Object.hasOwn(v.elements, name) ? v.elements[name] : [];
-          within.push(attributesOf(name, allowed, t.attrs, within, add, shown, v));
-          open.push(name);
+          if (VOID_ELEMENTS.includes(parent)) this.add(`<${parent}> holds nothing`);
+          if (name === 'main') {
+            if (this.shell) this.add('<main> is not an element of a shell: Odin writes the header before the <main> of a screen and the footer after it');
+            else if (open.slice(1).includes('main')) this.add('<main> is inside <main>: a prototype is one <main> element');
+          }
+          if (open.length === 1) this.root.push(`<${name}>`);
+          else if (open.length === 2) this.inRoot++;
+          const component = this.attributes(name, allowed, t.attrs, within, open.length);
+          open.push(t.local);
+          within.push(component);
+          this.opened(name, t.attrs);
           break;
         }
         case 'end':
-          open.pop(); within.pop();
+          open.pop();
+          within.pop();
+          this.closed();
           if (open.length === 0) closed = true;
           break;
         case 'text':
-          if (closed && t.text.trim() !== '') throw new XMLSyntaxError('it closes the body the page puts it in');
-          if (open.length > 0 && VOID_ELEMENTS.includes(open[open.length - 1]) && t.text.length > 0) add(`<${open[open.length - 1]}> holds nothing`);
+          if (closed && !blank(t.text)) throw new XMLSyntaxError('it closes the body the page puts it in');
+          this.text(t.text);
+          if (!blank(t.text)) {
+            if (open.length === 1) this.rootText = true;
+            else if (open.length === 2) this.inText = true;
+          }
+          if (open.length > 0 && VOID_ELEMENTS.includes(open[open.length - 1]) && t.text.length > 0) this.add(`<${open[open.length - 1]}> holds nothing`);
           break;
-        case 'pi': add(`a prototype holds no processing instruction (<?${t.target})`); break;
-        case 'directive': add('a prototype holds no declaration (<!...>)'); break;
+        case 'pi': this.add(`a prototype holds no processing instruction (<?${t.target})`); break;
+        case 'directive': this.add('a prototype holds no declaration (<!...>)'); break;
         default: break; // a comment shows nothing
       }
     }
-  } catch (e) {
-    if (!(e instanceof XMLSyntaxError)) throw e;
-    complete = false;
-    add(`the markup is not well-formed XHTML (${e.message}): close every element, as <br/> and <img ... />, and quote every attribute`);
   }
-  return { problems, shown, complete };
-}
 
-// attributesOf checks the attributes of one element and returns the data-component it is, or ''. within holds the
-// components of the elements around it.
-function attributesOf(name, allowed, attrs, within, add, shown, v) {
-  let component = '';
-  let part = '';
-  const seen = new Set();
-  for (const a of attrs) {
-    if (a.local === 'xmlns' && a.space === '' && name === 'svg' && a.value === SVG_NS) continue; // HTML knows an inline svg without it
-    const key = a.space !== '' ? `${a.space}:${a.local}` : a.local;
-    if (seen.has(key)) { add(`<${name}> gives the attribute ${key} twice`); continue; }
-    seen.add(key);
-    if (!allowed.includes(key) && !v.attributes.includes(key) && !PREFIXED.test(key)) { add(`<${name}> may not have the attribute ${key}`); continue; }
-    switch (key) {
-      case 'href':
-        if (linkRefusal(a.value)) add(`href ${JSON.stringify(a.value)}: a link goes to a place on the page (#id) or to the page of a screen (<id>.html)`);
-        break;
-      case 'src':
-        if (!v.images.includes(a.value)) add(`src ${JSON.stringify(a.value)}: a picture is one of ${v.images.join(', ')}`);
-        break;
-      case 'data-component': component = a.value; break;
-      case 'data-part': part = a.value; break;
-      default: break;
+  // attributes checks the attributes of element name and returns the data-component it is, or ''. within holds the
+  // components of the elements around it, and depth says how deep the element is: 1 at the root of the markup.
+  attributes(name, allowed, attrs, within, depth) {
+    const { v } = this;
+    let component = '';
+    let part = '';
+    let classes = [];
+    let gap = null;   // data-gap and data-width, which the element's classes decide; null when it does not give them
+    let width = null;
+    const seen = new Set();
+    for (const a of attrs) {
+      if (a.local === 'xmlns' && a.space === '' && name === 'svg' && a.value === SVG_NS) continue; // HTML knows an inline svg without it
+      const key = a.space !== '' ? `${a.space}:${a.local}` : a.local;
+      if (seen.has(key)) { this.add(`<${name}> gives the attribute ${key} twice`); continue; }
+      seen.add(key);
+      if (!allowed.includes(key) && !v.attributes.includes(key) && !PREFIXED.test(key)) { this.add(`<${name}> may not have the attribute ${key}`); continue; }
+      switch (key) {
+        case 'class': classes = fields(a.value); break;
+        case 'href':
+          if (!linkTo(a.value, this.screens)) this.add(`href ${goQuote(a.value)}: a link goes to a place on the page (#id) or to the page of a screen (<id>.html)`);
+          break;
+        case 'src':
+          if (Object.hasOwn(v.dark_images, a.value)) this.add(`src ${goQuote(a.value)}: name the file of light mode, ${v.dark_images[a.value]}: Odin shows the file of the mode on the page`);
+          else if (!v.images.includes(a.value)) this.add(`src ${goQuote(a.value)}: a picture is one of ${v.images.join(', ')}`);
+          break;
+        case 'data-component': component = a.value; break;
+        case 'data-part': part = a.value; break;
+        case 'data-gap': gap = a.value; break;
+        case 'data-width': width = a.value; break;
+        default: break;
+      }
+    }
+    this.layout(name, classes, gap, width, depth);
+    if (!this.shell && (classes.includes(NAV_CLASS) || component === NAV_COMPONENT)) {
+      const how = classes.includes(NAV_CLASS) ? `the class ${NAV_CLASS}` : `data-component="${NAV_COMPONENT}"`;
+      this.add(`<${name}> is the navigation (${how}): the navigation belongs to a shell, which Odin writes around <main>, so a screen's prototype does not hold it`);
+    }
+    const product = component !== '' && !BASE_COMPONENTS.includes(component);
+    if (this.shell) {
+      // A shell is written before any recipe is, so it shows base components only: gungnir's rules, whole.
+      if (part !== '') this.add(`data-part ${part} is no part of the recipe of a component around it`);
+      if (product) this.add(`data-component ${component} is not a base component: a shell is around every screen that names it, so it shows base components only`);
+      return component;
+    }
+    // A prototype's recipes are the design's, which this check does not hold: its own two rules of data-part.
+    if (part === 'root') this.add('data-part root: the element that carries data-component is the component\'s root; never write data-part="root"');
+    else if (part !== '' && !within.some((n) => n !== '' && !BASE_COMPONENTS.includes(n))) {
+      this.add(`data-part ${part} is outside a product component: write data-part only inside an element that carries the data-component of a product component`);
+    }
+    if (product) this.shown.add(component);
+    return component;
+  }
+
+  // layout checks what the layout classes of element name decide: data-gap, the gap of a stack, a row or a grid, and
+  // data-width, the width of the page frame. It notes an element that is a page frame; a shell is in none, so its
+  // data-width is not read.
+  layout(name, classes, gap, width, depth) {
+    const { v } = this;
+    if (gap !== null) {
+      const takes = v.gap_classes;
+      if (!classes.some((c) => takes.includes(c))) {
+        this.add(`<${name}> may not have data-gap: only an element with the class ${takes.slice(0, -1).join(', ')} or ${takes[takes.length - 1]} takes it`);
+      } else if (this.steps.length > 0 && !this.steps.includes(gap)) {
+        this.add(`data-gap ${goQuote(gap)} is not a step of the spacing scale: use one of ${this.steps.join(', ')}`);
+      }
+    }
+    if (this.shell) return;
+    const framed = classes.includes(v.page_class);
+    if (framed) this.pages.push({ name, depth });
+    if (width !== null) {
+      if (!framed) this.add(`<${name}> may not have data-width: only the page frame, the element with the class ${v.page_class}, takes it`);
+      else if (width !== NARROW) this.add(`data-width ${goQuote(width)}: the page frame takes data-width="${NARROW}", for a page of fields, or no data-width`);
     }
   }
-  if (part === 'root') add('data-part root: the element that carries data-component is the component\'s root; never write data-part="root"');
-  else if (part !== '' && !within.some((n) => n !== '' && !BASE_COMPONENTS.includes(n))) {
-    add(`data-part ${part} is outside a product component: write data-part only inside an element that carries the data-component of a product component`);
+
+  // frame checks what the walk saw of a prototype: it is one main element, and the content of main sits in one page
+  // frame. Where the frame is can be said only of a prototype that is one main.
+  frame() {
+    const page = this.v.page_class;
+    const oneMain = this.root.length === 1 && this.root[0] === '<main>' && !this.rootText;
+    if (!oneMain) {
+      let holds = this.root.join(', ');
+      if (holds === '') holds = this.rootText ? 'text' : 'nothing';
+      else if (this.rootText) holds += ' and text';
+      this.add(`a prototype is one <main> element, and this one holds ${holds} at its root: Odin writes the shell, the header before <main> and the footer after it, so a prototype holds only <main>`);
+    }
+    const rule = `the content of <main> sits in one page frame, the class ${page} on <main> itself or on the only element in <main>, and nothing is outside it`;
+    if (this.pages.length === 0) this.add(`no element has the class ${page}: ${rule}`);
+    else if (this.pages.length > 1) this.add(`${this.pages.length} elements have the class ${page}: ${rule}`);
+    else if (!oneMain || this.pages[0].depth === 1) return;
+    else if (this.pages[0].depth > 2) this.add(`the class ${page} is on a <${this.pages[0].name}> that is not a child of <main>: ${rule}`);
+    else if (this.inRoot > 1 || this.inText) this.add(`<main> holds something beside the element with the class ${page}: ${rule}`);
   }
-  if (component !== '' && !BASE_COMPONENTS.includes(component)) shown.add(component);
-  return component;
+
+  // The static rules (gungnir's ui_prototype_static.go). The walk tells them of each element that opens, of each text
+  // and of each element that closes; a reason is given when the element it is about closes.
+
+  // opened tells the static rules that element name opened. The body the walk wraps the markup in is the first.
+  opened(name, attrs) {
+    const e = newElement(name, attrs);
+    if (name === 'button' || (name === 'a' && e.classes.includes(BUTTON_CLASS))) {
+      e.kind = 'button';
+      // A company whose button is outlined has one variant for its primary and its secondary button, so its buttons
+      // are not counted.
+      e.primary = this.primary !== '' && this.primary !== SECONDARY_BUTTON && e.attribute('data-variant') === this.primary;
+    } else if (name === 'a') e.kind = 'link';
+    e.collects = e.kind !== '' || name === 'p' || HEADING.test(name);
+    if (name === 'br') this.say(' '); // a line break parts two words
+    if (name === 'img') {
+      for (const around of this.els) {
+        if (around.kind !== '' && around.alt === '') around.alt = e.attribute('alt');
+      }
+    }
+    this.els.push(e);
+  }
+
+  // say gives text to the open elements that collect their words. A paragraph inside a paragraph keeps its own.
+  say(text) {
+    let inner = false;
+    for (let i = this.els.length - 1; i >= 0; i--) {
+      const e = this.els[i];
+      if (e.collects && !(e.name === 'p' && inner)) e.said += text;
+      inner ||= e.name === 'p';
+    }
+  }
+
+  // text tells the static rules of text in the innermost open element. The text of an option is no text of the
+  // prototype. Each text is counted alone, so a word that an element parts counts as its pieces in the prototype, and
+  // as one word in its paragraph.
+  text(text) {
+    if (this.els.length === 0 || this.els.some((e) => e.name === 'option')) return;
+    this.say(text);
+    const n = fields(text).length;
+    if (n === 0) return;
+    this.els[this.els.length - 1].text = true;
+    if (this.els.some((e) => e.name === 'main')) this.words += n;
+  }
+
+  // group returns the open section nearest to the innermost element, or the body: the markup outside any section.
+  group() {
+    return this.els.findLast((e) => e.name === 'section') ?? this.els[0];
+  }
+
+  // closed tells the static rules that the innermost open element closed, and gives the reasons that are about it.
+  closed() {
+    const { v } = this;
+    const e = this.els.pop();
+    const root = this.els.length === 0;
+    const n = fields(e.said).length;
+    if (e.name === 'p' && n > v.max_paragraph_words) {
+      this.statics.push(`the paragraph that starts ${goQuote(wordsOf(e))} has ${n} words, and a paragraph holds at most ${v.max_paragraph_words}: say it in fewer words`);
+    }
+    if (!e.text && !e.classes.some((c) => ROW_CLASSES.includes(c))) {
+      const where = root ? 'at the root of the markup, in neither a row nor a stack' : `in a <${e.name}> that is neither a row nor a stack`;
+      for (const [first, second] of e.beside) {
+        this.statics.push(`${first} and ${second} follow each other ${where}: put them in an element with the class ds-row or ds-stack, which sets the space between them`);
+      }
+    }
+    if ((e.name === 'section' || root) && e.buttons.length > 1) {
+      let where = 'the markup outside any section';
+      if (!root) where = e.heading === '' ? 'a section with no heading' : `the section ${goQuote(e.heading)}`;
+      this.statics.push(`${where} holds ${e.buttons.length} ${this.primary} buttons (${e.buttons.join(', ')}), and it holds at most one, the button of its main action: ` +
+        `the secondary button is ${SECONDARY_BUTTON}, so give the others data-variant="${SECONDARY_BUTTON}"`);
+    }
+    if (root) return;
+
+    const words = wordsOf(e);
+    if (HEADING.test(e.name) && this.group().heading === '') this.group().heading = words;
+    if (e.primary) this.group().buttons.push(words !== '' ? goQuote(words) : 'one with no words');
+
+    const parent = this.els[this.els.length - 1];
+    if (e.kind === '') {
+      parent.last = null;
+      parent.named = false;
+      return;
+    }
+    if (parent.last !== null && parent.last.kind !== e.kind && !parent.named) {
+      parent.beside.push([called(parent.last), called(e)]);
+      parent.named = true; // one reason for a run of links and buttons, about its first two
+    }
+    parent.last = e;
+  }
+
+  // budget checks the words of a whole prototype, when its walk is over.
+  budget() {
+    const most = this.v.max_prototype_words;
+    if (this.words > most) {
+      this.statics.push(`the prototype has ${this.words} words, and a prototype holds at most ${most}, with its headings, its labels and its buttons counted: show less, and say it in fewer words`);
+    }
+  }
 }
 
 // prototypeErrors checks the prototype of a screen and of each of its states, and that each listed product component
 // is shown in the screen's own prototype (a state's prototype need not show any). at is the screen's pointer.
-function prototypeErrors(screen, at, errors) {
-  const main = checkPrototype(screen.prototype ?? '');
+function prototypeErrors(screen, at, errors, ctx) {
+  const { steps, primary } = ctx.design();
+  const main = new PrototypeCheck({ steps, primary }).result(screen.prototype ?? '');
   errors.push(...main.problems.map((p) => `${at}/prototype: ${p}`));
   if (main.complete) {
     for (const name of screen.product_components ?? []) {
@@ -574,9 +948,39 @@ function prototypeErrors(screen, at, errors) {
     }
   }
   (screen.states ?? []).forEach((st, i) => {
-    errors.push(...checkPrototype(st.prototype ?? '').problems.map((p) => `${at}/states/${i}/prototype: ${p}`));
+    errors.push(...new PrototypeCheck({ steps, primary }).result(st.prototype ?? '').problems.map((p) => `${at}/states/${i}/prototype: ${p}`));
   });
-  errors.checkedPrototype = true;
+  ctx.prototype = true;
+}
+
+// designInput reads what the prototype rules take from the design input, where the session's workspace holds Odin's
+// copy of it (design/, beside out/): the steps of data-gap, as gungnir's GapSteps reads them from the reference
+// stylesheet (the number of each [data-gap="N"] selector, once, in the stylesheet's order), and the button variant the
+// company chose (tokens.json, components.button). A file that is not there, or that does not hold the value, gives no
+// step or no variant, and the rule that needs it is then not said, as with an empty context in gungnir.
+function designInput() {
+  const steps = [];
+  for (const m of (readDesign(STYLESHEET) ?? '').matchAll(/\[data-gap="([0-9]+)"\]/g)) {
+    if (!steps.includes(m[1])) steps.push(m[1]);
+  }
+  let primary = '';
+  try {
+    const button = JSON.parse(readDesign(TOKENS) ?? 'null')?.components?.button;
+    if (typeof button === 'string') primary = button;
+  } catch { /* a tokens.json that is not JSON names no variant */ }
+  return { steps, primary };
+}
+
+// markupNote says what the check of a prototype's and a shell's markup left to Odin, or '' when it read none.
+function markupNote(ctx) {
+  const notes = [];
+  if (ctx.prototype) notes.push(PROTOTYPE_NOTE);
+  if (ctx.shell) notes.push(SHELL_NOTE);
+  if (notes.length === 0) return '';
+  const { steps, primary } = ctx.design();
+  if (steps.length === 0) notes.push(`it found no step of data-gap in ${STYLESHEET.join('/')}, so it did not read the value of a data-gap`);
+  if (primary === '') notes.push(`it found no button variant in ${TOKENS.join('/')}, so it did not count the primary buttons`);
+  return notes.join('; ');
 }
 
 const RULES = {
@@ -612,14 +1016,17 @@ async function verdict(doc) {
   validators ??= await load();
   const validate = validators(contract);
   let errors;
-  let note = false; // a prototype was read: say what that check leaves to the join
+  let note = ''; // a prototype or a shell was read: what that check leaves to Odin
   if (validate(doc)) {
-    errors = (RULES[contract]?.(doc)) ?? [];
-    note = errors.checkedPrototype === true;
+    // What a rule reads beside the document, and what it read: the design input, once, and whether it read markup.
+    let design;
+    const ctx = { prototype: false, shell: false, design: () => (design ??= designInput()) };
+    errors = (RULES[contract]?.(doc, ctx)) ?? [];
+    note = markupNote(ctx);
   } else errors = (validate.errors ?? []).filter((e) => e.keyword !== 'if').map(sentence);
-  if (errors.length === 0) return { text: `accepted: the document is a valid ${contract}${note ? ` (${PROTOTYPE_NOTE})` : ''}` };
+  if (errors.length === 0) return { text: `accepted: the document is a valid ${contract}${note ? ` (${note})` : ''}` };
   errors = sortedDistinct(errors);
-  if (note) errors.push(`(document): ${PROTOTYPE_NOTE}`);
+  if (note) errors.push(`(document): ${note}`);
   return { error: true, text: `${contract}: the document breaks its contract.\n${errors.join('\n')}` };
 }
 
@@ -651,6 +1058,23 @@ function readDraft(file) {
   const segs = file.split('/').filter((s) => s !== '' && s !== '.');
   if (segs.includes('..')) throw new Refusal('file may not hold a .. segment');
   if (segs.length < 2 || segs[0] !== 'out') throw new Refusal('file must be a draft under out/');
+  return readRegular(segs, file);
+}
+
+// readDesign reads a file of the design input's copy in the session's working directory, as readDraft reads a draft, or
+// returns null for one that is not there or that it may not read: a session with no design input has none.
+function readDesign(segs) {
+  try {
+    return readRegular(segs, segs.join('/'));
+  } catch (e) {
+    if (e instanceof Refusal) return null;
+    throw e;
+  }
+}
+
+// readRegular reads the file at segs, the segments of a path under the working directory that file names: no symlink on
+// any segment, a regular file of at most 4 MiB, inside the folder of the first segment.
+function readRegular(segs, file) {
   let p = process.cwd();
   for (const seg of segs) {
     p = path.join(p, seg);
@@ -663,9 +1087,9 @@ function readDraft(file) {
   try {
     // O_NONBLOCK: a FIFO swapped in after the lstat must not stop the server.
     fd = fs.openSync(p, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
-    // The opened file must sit under the real out/: a directory swapped for a link after the lstat is caught here.
+    // The opened file must sit under the real folder: a directory swapped for a link after the lstat is caught here.
     const opened = fs.readlinkSync(`/proc/self/fd/${fd}`);
-    if (!opened.startsWith(path.join(fs.realpathSync(process.cwd()), 'out') + path.sep)) throw new Refusal(`${file} is not under out/`);
+    if (!opened.startsWith(path.join(fs.realpathSync(process.cwd()), segs[0]) + path.sep)) throw new Refusal(`${file} is not under ${segs[0]}/`);
     const st = fs.fstatSync(fd);
     if (!st.isFile()) throw new Refusal(`${file} is not a regular file`);
     if (st.size > MAX_FILE) throw new Refusal(`${file} is ${st.size} bytes, over the limit of ${MAX_FILE}`);

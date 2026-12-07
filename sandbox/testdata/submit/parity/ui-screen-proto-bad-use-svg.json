@@ -9,5 +9,5 @@
   ],
   "base_components": [],
   "product_components": [],
-  "prototype": "<svg viewBox=\"0 0 2 2\"><use href=\"#a\"/></svg>"
+  "prototype": "<main class=\"ds-page\"><svg viewBox=\"0 0 2 2\"><use href=\"#a\"/></svg></main>"
 }

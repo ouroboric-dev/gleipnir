@@ -9,5 +9,5 @@
   ],
   "base_components": [],
   "product_components": [],
-  "prototype": "<iframe src=\"placeholder.svg\"></iframe>"
+  "prototype": "<main class=\"ds-page\"><iframe src=\"placeholder.svg\"></iframe></main>"
 }

@@ -9,5 +9,5 @@
   ],
   "base_components": [],
   "product_components": [],
-  "prototype": "<svg xmlns=\"http://example.com/x\" viewBox=\"0 0 2 2\"></svg>"
+  "prototype": "<main class=\"ds-page\"><svg xmlns=\"http://example.com/x\" viewBox=\"0 0 2 2\"></svg></main>"
 }

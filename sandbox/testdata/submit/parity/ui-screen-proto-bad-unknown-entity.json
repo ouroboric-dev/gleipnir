@@ -9,5 +9,5 @@
   ],
   "base_components": [],
   "product_components": [],
-  "prototype": "<p>&nosuchentity;</p>"
+  "prototype": "<main class=\"ds-page\"><p>&nosuchentity;</p></main>"
 }

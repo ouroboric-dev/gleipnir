@@ -9,5 +9,5 @@
   ],
   "base_components": [],
   "product_components": [],
-  "prototype": "<x:p xmlns:x=\"http://example.com/x\">Example Studio</x:p>"
+  "prototype": "<main class=\"ds-page\"><x:p xmlns:x=\"http://example.com/x\">Example Studio</x:p></main>"
 }

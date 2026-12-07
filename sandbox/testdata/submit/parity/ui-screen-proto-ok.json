@@ -9,11 +9,11 @@
   ],
   "base_components": [],
   "product_components": [],
-  "prototype": "<header><h1>Example Studio</h1></header><main><p>Welcome to <strong>Example Studio</strong>.</p><ul><li><a href=\"#top\">Top</a></li></ul><img src=\"placeholder.svg\" alt=\"Example Studio\" width=\"40\"/><br/><input type=\"text\" name=\"q\" placeholder=\"Search\" required=\"required\"/></main>",
+  "prototype": "<main class=\"ds-page\"><h1>Example Studio</h1><p>Welcome to <strong>Example Studio</strong>.</p><ul><li><a href=\"#top\">Top</a></li></ul><img src=\"placeholder.svg\" alt=\"Example Studio\" width=\"40\"/><br/><input type=\"text\" name=\"q\" placeholder=\"Search\" required=\"required\"/></main>",
   "states": [
     {
       "id": "empty",
-      "prototype": "<main><p>Nothing here yet.</p><svg viewBox=\"0 0 22 22\" xmlns=\"http://www.w3.org/2000/svg\"><path d=\"M2 2h18v18H2z\"/></svg></main>"
+      "prototype": "<main class=\"ds-page\"><p>Nothing here yet.</p><svg viewBox=\"0 0 22 22\" xmlns=\"http://www.w3.org/2000/svg\"><path d=\"M2 2h18v18H2z\"/></svg></main>"
     }
   ]
 }

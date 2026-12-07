@@ -29,10 +29,11 @@ var submitScript string
 //go:embed assets/ygg-check-result.mjs
 var checkResultScript string
 
-// prototypeVocabulary is what ygg-submit reads of gungnir's prototype rules: the elements and attributes a prototype may
-// use, the pictures it may show and the named entities the reader knows. It is generated from gungnir's schema package
-// (go generate ./sandbox), and a test fails when it differs from the export, so a stale pin of gungnir fails CI. The work
-// image carries it at /opt/ygg/schemas/prototype-vocabulary.json, next to the schemas.
+// prototypeVocabulary is what ygg-submit reads of gungnir's rules of a UI design: the elements and attributes a prototype
+// may use, the pictures it may show, the layout classes, the word budgets, the densities, the kinds of state with their
+// limits, and the named entities the reader knows. It is generated from gungnir's schema package (go generate ./sandbox),
+// and a test fails when it differs from the export, so a stale pin of gungnir fails CI. The work image carries it at
+// /opt/ygg/schemas/prototype-vocabulary.json, next to the schemas.
 //
 //go:generate go run ./internal/vocab/gen -o assets/prototype-vocabulary.json
 //go:embed assets/prototype-vocabulary.json

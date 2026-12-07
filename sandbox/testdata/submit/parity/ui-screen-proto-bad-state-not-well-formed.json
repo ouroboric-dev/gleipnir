@@ -9,11 +9,11 @@
   ],
   "base_components": [],
   "product_components": [],
-  "prototype": "<p>Example Studio</p>",
+  "prototype": "<main class=\"ds-page\"><p>Example Studio</p></main>",
   "states": [
     {
       "id": "empty",
-      "prototype": "<p>open"
+      "prototype": "<main class=\"ds-page\"><p>open</main>"
     }
   ]
 }
