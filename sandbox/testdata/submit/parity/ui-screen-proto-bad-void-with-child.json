@@ -9,5 +9,5 @@
   ],
   "base_components": [],
   "product_components": [],
-  "prototype": "<img src=\"placeholder.svg\" alt=\"Example Studio\"><b>x</b></img>"
+  "prototype": "<main class=\"ds-page\"><img src=\"placeholder.svg\" alt=\"Example Studio\"><em>x</em></img></main>"
 }

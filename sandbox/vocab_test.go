@@ -16,7 +16,7 @@ func TestThePrototypeVocabularyIsGungnirsExport(t *testing.T) {
 		t.Fatal(err)
 	}
 	if prototypeVocabulary != string(want) {
-		t.Fatal("assets/prototype-vocabulary.json differs from gungnir's export (schema.PrototypeElements, PrototypeAttributes, PrototypeImages): run go generate ./sandbox")
+		t.Fatal("assets/prototype-vocabulary.json differs from what the generator writes of gungnir's exports (sandbox/internal/vocab): run go generate ./sandbox")
 	}
 }
 

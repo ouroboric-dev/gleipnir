@@ -9,5 +9,5 @@
   ],
   "base_components": [],
   "product_components": [],
-  "prototype": "<p>Fish &amp; chips &lt;b&gt; &nbsp; &#169; &copy;</p><!-- a comment -->"
+  "prototype": "<main class=\"ds-page\"><p>Fish &amp; chips &lt;b&gt; &nbsp; &#169; &copy;</p><!-- a comment --></main>"
 }

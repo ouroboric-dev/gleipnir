@@ -9,5 +9,5 @@
   ],
   "base_components": [],
   "product_components": [],
-  "prototype": "<p><![CDATA[a < b]]></p>"
+  "prototype": "<main class=\"ds-page\"><p><![CDATA[a < b]]></p></main>"
 }

@@ -19,13 +19,13 @@
         "card"
       ],
       "product_components": [],
-      "prototype": "<main><p>Example Studio</p></main>",
+      "prototype": "<main class=\"ds-page\"><p>Example Studio</p></main>",
       "states": [
         {
           "id": "not-found",
           "name": "Not found",
           "requirement": "A gallery that does not exist shows a not-found page.",
-          "prototype": "<p onclick=\"x()\">Example Studio</p>"
+          "prototype": "<main class=\"ds-page\"><p onclick=\"x()\">Example Studio</p></main>"
         }
       ]
     },
@@ -45,7 +45,7 @@
         "image"
       ],
       "product_components": [],
-      "prototype": "<main></main>"
+      "prototype": "<main class=\"ds-page\"></main>"
     }
   ],
   "flows": [

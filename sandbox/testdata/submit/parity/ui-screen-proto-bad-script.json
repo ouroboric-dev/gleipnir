@@ -9,5 +9,5 @@
   ],
   "base_components": [],
   "product_components": [],
-  "prototype": "<script>alert(1)</script>"
+  "prototype": "<main class=\"ds-page\"><script>alert(1)</script></main>"
 }

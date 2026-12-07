@@ -1,0 +1,13 @@
+{
+  "id": "home",
+  "layout": "A single column on a phone, two columns wider.",
+  "sections": [
+    {
+      "name": "Header",
+      "content": "The Example Studio name and a link to the top."
+    }
+  ],
+  "base_components": [],
+  "product_components": [],
+  "prototype": "<main class=\"ds-page\"><button class=\"ds-btn\" data-variant=\"filled\" type=\"button\">New gallery</button><section><h2>Share a gallery</h2><button class=\"ds-btn\" data-variant=\"filled\" type=\"button\">Send the link</button><section><h3>Or print it</h3><button class=\"ds-btn\" data-variant=\"filled\" type=\"button\">Print</button></section></section><section><h2>Delete it</h2><button class=\"ds-btn\" data-variant=\"filled\" type=\"button\">Delete</button></section></main>"
+}

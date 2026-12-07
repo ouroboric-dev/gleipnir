@@ -1,0 +1,13 @@
+{
+  "id": "home",
+  "layout": "A single column on a phone, two columns wider.",
+  "sections": [
+    {
+      "name": "Header",
+      "content": "The Example Studio name and a link to the top."
+    }
+  ],
+  "base_components": [],
+  "product_components": [],
+  "prototype": "<main class=\"ds-page\"><div><a class=\"ds-link\" href=\"viewer.html\">galleriesgalleriesgalleriesgalleriesgalleriesgalleriesgalleries</a><button class=\"ds-btn\" data-variant=\"filled\" type=\"submit\">Log in</button></div></main>"
+}

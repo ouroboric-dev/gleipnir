@@ -9,5 +9,5 @@
   ],
   "base_components": [],
   "product_components": [],
-  "prototype": "<?php echo 1 ?><p>Example Studio</p>"
+  "prototype": "<?php echo 1 ?><main class=\"ds-page\"><p>Example Studio</p></main>"
 }

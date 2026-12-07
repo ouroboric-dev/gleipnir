@@ -1,0 +1,13 @@
+{
+  "id": "home",
+  "layout": "A single column on a phone, two columns wider.",
+  "sections": [
+    {
+      "name": "Header",
+      "content": "The Example Studio name and a link to the top."
+    }
+  ],
+  "base_components": [],
+  "product_components": [],
+  "prototype": "<main class=\"ds-page\"><p>Example Studio keeps every gallery safe word word word word word word word word word word word word word word word word word word word word word word word word word</p></main>"
+}

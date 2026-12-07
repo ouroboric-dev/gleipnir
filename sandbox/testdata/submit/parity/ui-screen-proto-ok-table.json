@@ -9,5 +9,5 @@
   ],
   "base_components": [],
   "product_components": [],
-  "prototype": "<table><caption>Example Studio</caption><thead><tr><th scope=\"col\" colspan=\"2\">A</th></tr></thead><tbody><tr><td>1</td><td>2</td></tr></tbody></table>"
+  "prototype": "<main class=\"ds-page\"><table><caption>Example Studio</caption><thead><tr><th scope=\"col\" colspan=\"2\">A</th></tr></thead><tbody><tr><td>1</td><td>2</td></tr></tbody></table></main>"
 }

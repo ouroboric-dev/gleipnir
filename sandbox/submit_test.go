@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -468,9 +469,135 @@ func gungnirTestdata(t *testing.T) string {
 	return filepath.Join(strings.TrimSpace(string(out)), "schema", "testdata", "contracts")
 }
 
+// parityDesign is the part of a design input that the cases are read with: the reference stylesheet and tokens.json,
+// as a design session's workspace holds them under design/. A file that is nil is not there.
+type parityDesign struct{ stylesheet, tokens *string }
+
+// parityStylesheet holds the layout classes and the steps 1 to 7 of data-gap, each step once however often the
+// stylesheet names it, and a data-gap that is no number, which is no step.
+const parityStylesheet = `.ds-page { max-width: 64rem; margin-inline: auto; }
+.ds-page[data-width="narrow"] { max-width: 30rem; }
+.ds-stack { display: grid; gap: var(--space-3); }
+.ds-row { display: flex; flex-wrap: wrap; gap: var(--space-3); }
+.ds-grid { display: grid; gap: var(--space-3); }
+:is(.ds-stack, .ds-row, .ds-grid)[data-gap="1"] { gap: var(--space-1); }
+:is(.ds-stack, .ds-row, .ds-grid)[data-gap="2"] { gap: var(--space-2); }
+:is(.ds-stack, .ds-row, .ds-grid)[data-gap="3"] { gap: var(--space-3); }
+:is(.ds-stack, .ds-row, .ds-grid)[data-gap="4"] { gap: var(--space-4); }
+:is(.ds-stack, .ds-row, .ds-grid)[data-gap="5"] { gap: var(--space-5); }
+:is(.ds-stack, .ds-row, .ds-grid)[data-gap="6"] { gap: var(--space-6); }
+:is(.ds-stack, .ds-row, .ds-grid)[data-gap="7"] { gap: var(--space-7); }
+.ds-row[data-gap="2"] > a { min-height: var(--target); }
+.ds-stack[data-gap="wide"] { gap: 4rem; }
+.ds-btn[data-variant="filled"] { background: var(--color-accent); color: var(--color-on-accent); }
+.ds-btn[data-variant="outlined"] { background: transparent; color: var(--color-accent-text); }
+`
+
+func parityTokens(button string) *string {
+	s := `{"target": 44, "components": {"button": "` + button + `", "link": "underlined", "card": "bordered"}, "accepted": []}`
+	return &s
+}
+
+// designOf returns the design input a case is read with, which its name says: the stylesheet above and the variant
+// filled, unless the name takes a file away or names another variant.
+func designOf(base string) parityDesign {
+	css := parityStylesheet
+	d := parityDesign{stylesheet: &css, tokens: parityTokens("filled")}
+	switch {
+	case strings.Contains(base, "-no-design"):
+		return parityDesign{}
+	case strings.Contains(base, "-no-stylesheet"):
+		d.stylesheet = nil
+	case strings.Contains(base, "-no-tokens"):
+		d.tokens = nil
+	case strings.Contains(base, "-primary-outlined"):
+		d.tokens = parityTokens("outlined")
+	case strings.Contains(base, "-primary-soft"):
+		d.tokens = parityTokens("soft")
+	}
+	return d
+}
+
+// write puts the design input's files in the workspace dir, where a design session has them.
+func (d parityDesign) write(t *testing.T, dir string) {
+	t.Helper()
+	for name, body := range map[string]*string{"reference/components.css": d.stylesheet, "tokens.json": d.tokens} {
+		if body == nil {
+			continue
+		}
+		file := filepath.Join(dir, "design", filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte(*body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// parityClasses are the classes of the reference stylesheet the cases are read with: gungnir's layout classes and the
+// classes of the base components the cases use. ygg-submit does not know the classes, so a case uses no other.
+func parityClasses() []string {
+	return append(schema.LayoutClasses(), "ds-nav", "ds-btn", "ds-link", "ds-image", "ds-icon", "ds-card")
+}
+
+// context is what gungnir's check of a page is given: the classes, what the document itself says (the screens a link
+// may go to, the parts of each recipe and the product components the screen lists), and what Odin reads of the design
+// input, as it reads it: the steps of data-gap with gungnir's GapSteps, and the variant of tokens.json's
+// components.button.
+func (d parityDesign) context(screens []string, parts map[string][]string, products []string) schema.PrototypeContext {
+	ctx := schema.PrototypeContext{Classes: parityClasses(), Screens: screens, Parts: parts, ProductComponents: products}
+	if d.stylesheet != nil {
+		ctx.GapSteps = schema.GapSteps(*d.stylesheet)
+	}
+	if d.tokens != nil {
+		var tokens struct {
+			Components struct {
+				Button string `json:"button"`
+			} `json:"components"`
+		}
+		if err := json.Unmarshal([]byte(*d.tokens), &tokens); err != nil {
+			panic(err)
+		}
+		ctx.PrimaryButton = tokens.Components.Button
+	}
+	return ctx
+}
+
+// refused wraps the problems gungnir's check of the markup found, each with its pointer, as a contract's refusal.
+func refused(c schema.Contract, problems []string) error {
+	if len(problems) == 0 {
+		return nil
+	}
+	return &schema.ValidationError{Contract: c, Errors: problems}
+}
+
+// under names each problem by the pointer of the markup it is about.
+func under(pointer string, problems []string) []string {
+	out := make([]string, len(problems))
+	for i, p := range problems {
+		out[i] = pointer + ": " + p
+	}
+	return out
+}
+
+// shellProblems is gungnir's CheckShell of each header and footer, with the design input: what Odin runs on an outline
+// before any screen session starts, and on the joined design.
+func shellProblems(shells []schema.Shell, ctx schema.PrototypeContext) []string {
+	var problems []string
+	for i, sh := range shells {
+		at := "/shells/" + strconv.Itoa(i)
+		problems = append(problems, under(at+"/header", schema.CheckShell(sh.Header, ctx).Problems)...)
+		problems = append(problems, under(at+"/footer", schema.CheckShell(sh.Footer, ctx).Problems)...)
+	}
+	return problems
+}
+
 // goVerdict is what gungnir says of a document: Decode into the contract's Go type, which also runs the Check
-// methods, except where the type is missing or the two readers differ for a reason the case names.
-func goVerdict(kind, name string, data []byte) (err error, via string) {
+// methods, except where the type is missing or the two readers differ for a reason the case names. Of a UI design it
+// is also what gungnir's check of the markup says, of each prototype (CheckPrototype) and each shell (CheckShell), with
+// the design input d: gungnir leaves that check to Odin, and ygg-submit runs the part of it that it can.
+func goVerdict(kind, name string, data []byte, d parityDesign) (err error, via string) {
 	if name == "check-exit-code-float" {
 		// The schema takes 1.0 as an integer, as JSON Schema says; Go's decoder refuses 1.0 for an int field. The
 		// server follows the schema, so the case is compared with Validate.
@@ -506,30 +633,48 @@ func goVerdict(kind, name string, data []byte) (err error, via string) {
 	case "ui":
 		var ui schema.UI
 		ui, err = schema.Decode[schema.UI](schema.ContractUI, data)
-		if err == nil && strings.HasPrefix(name, "ui-proto-") {
-			var problems []string
+		if err == nil && ui.Blocked == nil {
+			// The design holds its own screens and recipes, so gungnir is given them. ygg-submit does not read them for a
+			// prototype, so a case names no screen, part or component that the design lacks.
+			var ids []string
+			parts := map[string][]string{}
 			for _, sc := range ui.Screens {
-				problems = append(problems, schema.CheckPrototype(sc.Prototype, schema.PrototypeContext{}).Problems...)
-				for _, st := range sc.States {
-					problems = append(problems, schema.CheckPrototype(st.Prototype, schema.PrototypeContext{}).Problems...)
+				ids = append(ids, sc.ID)
+			}
+			for _, c := range ui.Components {
+				parts[c.Name] = []string{}
+				for _, p := range c.Parts {
+					parts[c.Name] = append(parts[c.Name], p.Part)
 				}
 			}
-			if len(problems) > 0 {
-				err = errors.New(strings.Join(problems, "; "))
+			problems := shellProblems(ui.Shells, d.context(ids, nil, nil))
+			for i, sc := range ui.Screens {
+				at := "/screens/" + strconv.Itoa(i)
+				ctx := d.context(ids, parts, sc.ProductComponents)
+				problems = append(problems, under(at+"/prototype", schema.CheckPrototype(sc.Prototype, ctx).Problems)...)
+				for j, st := range sc.States {
+					problems = append(problems, under(at+"/states/"+strconv.Itoa(j)+"/prototype", schema.CheckPrototype(st.Prototype, ctx).Problems)...)
+				}
 			}
+			err = refused(schema.ContractUI, problems)
 		}
 	case "ui-outline":
-		_, err = schema.Decode[schema.UIOutline](schema.ContractUIOutline, data)
+		var outline schema.UIOutline
+		outline, err = schema.Decode[schema.UIOutline](schema.ContractUIOutline, data)
+		if err == nil && outline.Blocked == nil {
+			var ids []string
+			for _, sc := range outline.Screens {
+				ids = append(ids, sc.ID)
+			}
+			err = refused(schema.ContractUIOutline, shellProblems(outline.Shells, d.context(ids, nil, nil)))
+		}
 	case "ui-recipes":
 		_, err = schema.Decode[schema.UIRecipes](schema.ContractUIRecipes, data)
 	case "ui-screen":
 		var screen schema.UIScreen
 		screen, err = schema.Decode[schema.UIScreen](schema.ContractUIScreen, data)
-		if err == nil && strings.HasPrefix(name, "ui-screen-proto-") {
-			// The prototype cases are the cases of the partial check: gungnir's CheckPrototype with an empty context, which
-			// refuses a class, a part, a screen link and a product component the design alone could allow. The fixtures
-			// hold none of those, so both readers agree on the rest.
-			err = prototypeProblems(&screen)
+		if err == nil && screen.Blocked == nil {
+			err = refused(schema.ContractUIScreen, prototypeProblems(&screen, d))
 		}
 	case "ui-review":
 		if name == "ui-review-width-float" {
@@ -547,16 +692,21 @@ func goVerdict(kind, name string, data []byte) (err error, via string) {
 	return err, "Decode"
 }
 
-// prototypeProblems runs gungnir's CheckPrototype, with an empty context, on the prototype of a screen and of each state.
-func prototypeProblems(s *schema.UIScreen) error {
-	problems := schema.CheckPrototype(s.Prototype, schema.PrototypeContext{}).Problems
-	for _, st := range s.States {
-		problems = append(problems, schema.CheckPrototype(st.Prototype, schema.PrototypeContext{}).Problems...)
+// prototypeProblems runs gungnir's CheckPrototype on the prototype of a screen and of each state, with the design input
+// d and what a screen session's answer does not hold, which only the join has: the screens home and viewer, and a
+// recipe with the part tile for each product component the screen lists. ygg-submit knows none of those, so a case
+// names no other screen and no other part, and shows no component the screen does not list.
+func prototypeProblems(s *schema.UIScreen, d parityDesign) []string {
+	parts := map[string][]string{}
+	for _, name := range s.ProductComponents {
+		parts[name] = []string{"tile"}
 	}
-	if len(problems) > 0 {
-		return errors.New(strings.Join(problems, "; "))
+	ctx := d.context([]string{"home", "viewer"}, parts, s.ProductComponents)
+	problems := under("/prototype", schema.CheckPrototype(s.Prototype, ctx).Problems)
+	for i, st := range s.States {
+		problems = append(problems, under("/states/"+strconv.Itoa(i)+"/prototype", schema.CheckPrototype(st.Prototype, ctx).Problems)...)
 	}
-	return nil
+	return problems
 }
 
 var kindContracts = map[string]schema.Contract{
@@ -579,6 +729,58 @@ func kindOf(base string) string {
 	}
 	kind, _, _ := strings.Cut(base, "-")
 	return kind
+}
+
+// severalReasons are the parity cases that are refused for more than one reason, with how many. An element a
+// prototype may not use is refused with each attribute it gives, so an element of another namespace is refused with the
+// xmlns that puts it there. A screen id used twice leaves the flow to the screen it replaced with no screen. One case
+// holds two runs of a link and a button. Every other case that a rule refuses, and not the schema, is refused for one
+// reason.
+var severalReasons = map[string]int{
+	"ui-screen-proto-bad-form-element":     2,
+	"ui-screen-proto-bad-iframe":           2,
+	"ui-screen-proto-bad-link-element":     3,
+	"ui-screen-proto-bad-use-svg":          2,
+	"ui-screen-proto-bad-namespace":        2,
+	"ui-screen-proto-bad-prefixed-element": 2,
+	"ui-screen-proto-bad-svg-other-xmlns":  2,
+	"ui-screen-proto-bad-beside-two-runs":  2,
+	"ui-outline-bad-screen-twice":          2,
+}
+
+// wordedApart are the parity cases whose one reason ygg-submit words in another way than gungnir, in a rule of the
+// recipes: gungnir names the family a property takes and lists the layout functions, and ygg-submit does neither. Both
+// refuse the case at the same place.
+var wordedApart = map[string]bool{
+	"ui-bad-family": true, "ui-recipes-bad-family": true,
+	"ui-bad-function": true, "ui-recipes-bad-function": true,
+}
+
+var (
+	notWellFormed = regexp.MustCompile(`(: the markup is not well-formed XHTML)\b.*$`)
+	dataPart      = regexp.MustCompile(`(/prototype: data-part [^ :]+).*$`)
+)
+
+// sameWords removes from a reason what the two readers word apart, on purpose. Markup that is not well formed is
+// refused by each with the words of its own reader. A data-part in a prototype is refused by ygg-submit under its own
+// two rules, since it does not hold the recipes that gungnir's rule reads.
+func sameWords(reasons []string) []string {
+	out := make([]string, len(reasons))
+	for i, r := range reasons {
+		out[i] = dataPart.ReplaceAllString(notWellFormed.ReplaceAllString(r, "$1"), "$1")
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+// reasonsOf returns the reasons of a refusal of ygg-submit: its lines, without the first, which names the contract, and
+// without the note of what the check of the markup leaves to Odin.
+func reasonsOf(text string) []string {
+	lines := strings.Split(text, "\n")[1:]
+	if n := len(lines); n > 0 && strings.HasPrefix(lines[n-1], "(document): this check reads ") {
+		lines = lines[:n-1]
+	}
+	return lines
 }
 
 func TestSubmitAgreesWithGungnir(t *testing.T) {
@@ -604,9 +806,17 @@ func TestSubmitAgreesWithGungnir(t *testing.T) {
 			}
 			counts[d]++
 			t.Run(base, func(t *testing.T) {
-				want, via := goVerdict(kind, base, data)
+				design := designOf(base)
+				want, via := goVerdict(kind, base, data, design)
+				// A case says in its name what it is: one that both readers refuse for the wrong reason is no case.
+				if via == "Decode" && strings.Contains(base, "-ok") && want != nil {
+					t.Fatalf("the case is named ok, and gungnir (%s) refuses it: %v", via, want)
+				}
+				if via == "Decode" && strings.Contains(base, "-bad-") && want == nil {
+					t.Fatalf("the case is named bad, and gungnir (%s) accepts it", via)
+				}
 				// The document goes in as a draft file, so its bytes (1.0, a null, a vertical tab) reach the
-				// server as they are.
+				// server as they are. The design input is beside it, as in a design session's workspace.
 				dir := t.TempDir()
 				if err := os.MkdirAll(filepath.Join(dir, "out"), 0o755); err != nil {
 					t.Fatal(err)
@@ -614,6 +824,7 @@ func TestSubmitAgreesWithGungnir(t *testing.T) {
 				if err := os.WriteFile(filepath.Join(dir, "out", "d.json"), data, 0o644); err != nil {
 					t.Fatal(err)
 				}
+				design.write(t, dir)
 				got := serve(t, dir, string(contract), call(1, "check", map[string]any{"file": "out/d.json"}))
 				r := toolOf(t, got[1])
 				if (want == nil) == r.IsError {
@@ -622,16 +833,39 @@ func TestSubmitAgreesWithGungnir(t *testing.T) {
 				if want == nil && !strings.Contains(r.text(), "accepted") {
 					t.Errorf("accepted, but the text is %q", r.text())
 				}
-				if want != nil {
-					lines := strings.Split(r.text(), "\n")
-					for _, l := range lines[1:] {
-						if !strings.HasPrefix(l, "/") && !strings.HasPrefix(l, "(document)") {
-							t.Errorf("an error line with no pointer: %q", l)
+				if want == nil {
+					return
+				}
+				lines := strings.Split(r.text(), "\n")
+				for _, l := range lines[1:] {
+					if !strings.HasPrefix(l, "/") && !strings.HasPrefix(l, "(document)") {
+						t.Errorf("an error line with no pointer: %q", l)
+					}
+				}
+				if len(lines) < 2 {
+					t.Errorf("a refusal that lists no error: %q", r.text())
+				}
+				// Where a rule refuses the document, and not its schema, both readers give the same reasons. The schema's
+				// own errors are worded by each validator, so they are not compared.
+				var ve *schema.ValidationError
+				if via != "Decode" || !errors.As(want, &ve) || schema.Validate(contract, data) != nil {
+					return
+				}
+				theirs, ours := sameWords(ve.Errors), sameWords(reasonsOf(r.text()))
+				t.Logf("gungnir:    %q\nygg-submit: %q", ve.Errors, reasonsOf(r.text()))
+				if wordedApart[base] {
+					// The place of a reason is all of it before its first colon and space.
+					for _, list := range [][]string{theirs, ours} {
+						for i, reason := range list {
+							list[i], _, _ = strings.Cut(reason, ": ")
 						}
 					}
-					if len(lines) < 2 {
-						t.Errorf("a refusal that lists no error: %q", r.text())
-					}
+				}
+				if !slices.Equal(theirs, ours) {
+					t.Errorf("the reasons differ.\ngungnir:    %q\nygg-submit: %q", theirs, ours)
+				}
+				if n := max(severalReasons[base], 1); strings.HasPrefix(kind, "ui") && len(theirs) != n {
+					t.Errorf("the case is refused for %d reasons, want %d: %q", len(theirs), n, theirs)
 				}
 			})
 		}
@@ -775,39 +1009,149 @@ func TestSubmitChecksPrototypesWithoutTheDesign(t *testing.T) {
 	submitLayout(t)
 	dir := t.TempDir()
 	const contract = "ygg.ui-screen/v1"
-	const shown = `<main data-component="photo-grid"><figure data-part="tile"><img class="ds-image" src="placeholder.svg" alt="Example Studio"/></figure><a class="ds-link" href="viewer.html">Viewer</a></main>`
+	const shown = `<main class="ds-page hero" data-component="photo-grid"><figure data-part="tile"><img class="ds-image" src="placeholder.svg" alt="Example Studio"/></figure><a class="ds-link" href="checkout.html">Checkout</a></main>`
 	accepted := map[string][]byte{
 		"a class, a recipe's part, a component and a link to a screen, which the join checks": screenWith(t, shown, []string{"photo-grid"}),
-		"a state that shows no product component":                                             screenWith(t, shown, []string{"photo-grid"}, `<main><p>Not found.</p></main>`),
-		"a base component": screenWith(t, `<nav data-component="navigation"><a href="#top">Example Studio</a></nav>`, nil),
+		"a state that shows no product component":                                             screenWith(t, shown, []string{"photo-grid"}, `<main class="ds-page"><p>Not found.</p></main>`),
+		"a base component": screenWith(t, `<main class="ds-page"><div data-component="card"><a href="#top">Example Studio</a></div></main>`, nil),
+		"a product component the screen does not list, which the join refuses": screenWith(t, `<main class="ds-page"><div data-component="caption">Example Studio</div></main>`, nil),
 	}
 	for name, doc := range accepted {
 		if r := verdict(t, dir, contract, doc); r.IsError || !strings.Contains(r.text(), "accepted") || !strings.Contains(r.text(), "the join may still refuse") {
 			t.Errorf("%s: %+v; want accepted, with the note that the join checks more", name, r)
 		}
 	}
+	framed := func(content string) string { return `<main class="ds-page">` + content + `</main>` }
 	refused := map[string]struct {
 		doc  []byte
 		want string
 	}{
-		"a product component not shown":      {screenWith(t, `<main><p>Example Studio</p></main>`, []string{"photo-grid"}), `/product_components: the screen lists photo-grid, but its prototype does not show it`},
-		"shown only in a state":              {screenWith(t, `<main></main>`, []string{"photo-grid"}, shown), `/product_components: the screen lists photo-grid`},
-		"data-part root":                     {screenWith(t, `<main data-component="photo-grid"><p data-part="root">x</p></main>`, []string{"photo-grid"}), `/prototype: data-part root`},
-		"data-part outside a component":      {screenWith(t, `<p data-part="tile">x</p>`, nil), `/prototype: data-part tile is outside a product component`},
-		"data-part in a base component only": {screenWith(t, `<nav data-component="navigation"><p data-part="tile">x</p></nav>`, nil), `/prototype: data-part tile is outside a product component`},
-		"a script in a state":                {screenWith(t, `<main></main>`, nil, `<script>x</script>`), `/states/0/prototype: <script> is not an element a prototype may use`},
-		"a link outside":                     {screenWith(t, `<a href="https://example.com/">x</a>`, nil), `/prototype: href "https://example.com/"`},
+		"a product component not shown":      {screenWith(t, framed(`<p>Example Studio</p>`), []string{"photo-grid"}), `/product_components: the screen lists photo-grid, but its prototype does not show it`},
+		"shown only in a state":              {screenWith(t, framed(``), []string{"photo-grid"}, shown), `/product_components: the screen lists photo-grid`},
+		"data-part root":                     {screenWith(t, `<main class="ds-page" data-component="photo-grid"><p data-part="root">x</p></main>`, []string{"photo-grid"}), `/prototype: data-part root`},
+		"data-part outside a component":      {screenWith(t, framed(`<p data-part="tile">x</p>`), nil), `/prototype: data-part tile is outside a product component`},
+		"data-part in a base component only": {screenWith(t, framed(`<div data-component="card"><p data-part="tile">x</p></div>`), nil), `/prototype: data-part tile is outside a product component`},
+		"a script in a state":                {screenWith(t, framed(``), nil, framed(`<script>x</script>`)), `/states/0/prototype: <script> is not an element a prototype may use`},
+		"a link outside":                     {screenWith(t, framed(`<a href="https://example.com/">x</a>`), nil), `/prototype: href "https://example.com/"`},
 	}
 	for name, c := range refused {
 		r := verdict(t, dir, contract, c.doc)
 		if !r.IsError || !strings.Contains(r.text(), c.want) || !strings.Contains(r.text(), "the join may still refuse") {
 			t.Errorf("%s: %+v; want a refusal with %q and the note", name, r, c.want)
 		}
+		if n := len(reasonsOf(r.text())); n != 1 {
+			t.Errorf("%s: %d reasons, want the one: %q", name, n, reasonsOf(r.text()))
+		}
 	}
 	// A document with no prototype problem and no listed component is no business of the prototype rules, and a
 	// blocked document holds no prototype.
 	if r := verdict(t, dir, contract, []byte(`{"blocked":{"reason":"The outline has no such screen."}}`)); r.IsError {
 		t.Errorf("a blocked screen: %+v", r)
+	}
+}
+
+// The steps of data-gap and the button variant are the design input's. A design session's workspace holds Odin's copy
+// of it in design/, beside out/, so ygg-submit reads the two there and says what Odin's check will say: gungnir's
+// reasons, with the steps and the variant of the files. A file that is not there takes its one rule away, and the
+// answer says which; the rest of the check stays.
+func TestSubmitReadsTheStepsAndTheVariantOfTheDesignInput(t *testing.T) {
+	submitLayout(t)
+	const contract = "ygg.ui-screen/v1"
+	const (
+		step     = `/prototype: data-gap "8" is not a step of the spacing scale: use one of 1, 2, 3, 4, 5, 6, 7`
+		buttons  = `/prototype: the section "Share a gallery" holds 2 filled buttons ("Send the link", "Copy the link"), and it holds at most one, the button of its main action: the secondary button is outlined, so give the others data-variant="outlined"`
+		noSteps  = "it found no step of data-gap in design/reference/components.css, so it did not read the value of a data-gap"
+		noButton = "it found no button variant in design/tokens.json, so it did not count the primary buttons"
+	)
+	doc := screenWith(t, `<main class="ds-page"><section class="ds-stack" data-gap="8"><h2>Share a gallery</h2><div class="ds-row">`+
+		`<button class="ds-btn" data-variant="filled" type="button">Send the link</button><button class="ds-btn" data-variant="filled" type="button">Copy the link</button></div></section></main>`, nil)
+	css := parityStylesheet
+	whole := parityDesign{stylesheet: &css, tokens: parityTokens("filled")}
+	// gungnir, given what Odin reads of the same files, says the two reasons.
+	screen, err := schema.Decode[schema.UIScreen](schema.ContractUIScreen, doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := prototypeProblems(&screen, whole); !slices.Equal(got, []string{step, buttons}) {
+		t.Fatalf("gungnir says %q; the test expects the step and the buttons", got)
+	}
+	notJSON, noComponents, number, eighth := `{"components": `, `{"target": 44}`, `{"components": {"button": 3}}`, css+`.ds-stack[data-gap="8"] { gap: var(--space-8); }`
+	for name, c := range map[string]struct {
+		design  parityDesign
+		reasons []string // the reasons of the refusal, or none for an acceptance
+		notes   []string // what the answer says it did not check
+	}{
+		"both files":                       {whole, []string{step, buttons}, nil},
+		"no stylesheet":                    {parityDesign{tokens: whole.tokens}, []string{buttons}, []string{noSteps}},
+		"no tokens.json":                   {parityDesign{stylesheet: whole.stylesheet}, []string{step}, []string{noButton}},
+		"no design input":                  {parityDesign{}, nil, []string{noSteps, noButton}},
+		"a stylesheet with an eighth step": {parityDesign{stylesheet: &eighth, tokens: whole.tokens}, []string{buttons}, nil},
+		"a tokens.json that is not JSON":   {parityDesign{stylesheet: whole.stylesheet, tokens: &notJSON}, []string{step}, []string{noButton}},
+		"a tokens.json with no variant":    {parityDesign{stylesheet: whole.stylesheet, tokens: &noComponents}, []string{step}, []string{noButton}},
+		"a variant that is no string":      {parityDesign{stylesheet: whole.stylesheet, tokens: &number}, []string{step}, []string{noButton}},
+		"a company whose button is soft":   {parityDesign{stylesheet: whole.stylesheet, tokens: parityTokens("soft")}, []string{step}, nil},
+	} {
+		dir := t.TempDir()
+		c.design.write(t, dir)
+		r := verdict(t, dir, contract, doc)
+		if r.IsError != (len(c.reasons) > 0) {
+			t.Errorf("%s: %+v; want the reasons %q", name, r, c.reasons)
+			continue
+		}
+		if r.IsError && !slices.Equal(reasonsOf(r.text()), c.reasons) {
+			t.Errorf("%s: the reasons are %q, want %q", name, reasonsOf(r.text()), c.reasons)
+		}
+		for _, note := range []string{noSteps, noButton} {
+			if strings.Contains(r.text(), note) != slices.Contains(c.notes, note) {
+				t.Errorf("%s: the answer %q; want the note %q only where the file gave nothing", name, r.text(), note)
+			}
+		}
+	}
+
+	// The files are read as a draft is: a link in their place is not followed, and the rule is then not said.
+	dir := t.TempDir()
+	whole.write(t, dir)
+	elsewhere := t.TempDir()
+	whole.write(t, elsewhere)
+	for _, name := range []string{"reference/components.css", "tokens.json"} {
+		file := filepath.Join(dir, "design", filepath.FromSlash(name))
+		if err := os.Rename(file, file+".kept"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join(elsewhere, "design", filepath.FromSlash(name)), file); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before := listTree(t, dir)
+	if r := verdict(t, dir, contract, doc); r.IsError || !strings.Contains(r.text(), noSteps) || !strings.Contains(r.text(), noButton) {
+		t.Errorf("a design input behind links: %+v; want it not read, and both notes", r)
+	}
+	if after := listTree(t, dir); !slices.Equal(before, after) {
+		t.Errorf("the workspace changed:\n%v\n%v", before, after)
+	}
+
+	// A shell is read with the same two: an outline's header with a step the scale lacks and two primary buttons.
+	outline := `{"title": "Example Studio", "slug": "example-studio", "summary": "A studio shows its galleries.", "shells": [{"name": "site", ` +
+		`"header": "<header class=\"ds-row\" data-gap=\"8\"><button class=\"ds-btn\" data-variant=\"filled\" type=\"button\">Send the link</button><button class=\"ds-btn\" data-variant=\"filled\" type=\"button\">Copy the link</button></header>"}], ` +
+		`"screens": [{"id": "home", "name": "Home", "address": "/", "purpose": "Lists the galleries.", "first_read": "The galleries of Example Studio.", "primary_action": "", "density": "balanced", "shell": "site", "components": []}], "flows": [], "components": []}`
+	if _, err := schema.Decode[schema.UIOutline](schema.ContractUIOutline, []byte(outline)); err != nil {
+		t.Fatalf("gungnir's contract refuses the outline, which it reads with no design input: %v", err)
+	}
+	wantShell := []string{
+		`/shells/0/header: data-gap "8" is not a step of the spacing scale: use one of 1, 2, 3, 4, 5, 6, 7`,
+		`/shells/0/header: the markup outside any section holds 2 filled buttons ("Send the link", "Copy the link"), and it holds at most one, the button of its main action: the secondary button is outlined, so give the others data-variant="outlined"`,
+	}
+	if got := shellProblems([]schema.Shell{{Name: "site", Header: `<header class="ds-row" data-gap="8"><button class="ds-btn" data-variant="filled" type="button">Send the link</button><button class="ds-btn" data-variant="filled" type="button">Copy the link</button></header>`}},
+		whole.context([]string{"home"}, nil, nil)); !slices.Equal(got, wantShell) {
+		t.Fatalf("gungnir's CheckShell says %q; the test expects %q", got, wantShell)
+	}
+	dir = t.TempDir()
+	whole.write(t, dir)
+	if r := verdict(t, dir, "ygg.ui-outline/v1", []byte(outline)); !r.IsError || !slices.Equal(reasonsOf(r.text()), wantShell) || !strings.Contains(r.text(), "Odin may still refuse a shell") {
+		t.Errorf("the outline with the design input: %+v; want %q and the note of a shell", r, wantShell)
+	}
+	if r := verdict(t, t.TempDir(), "ygg.ui-outline/v1", []byte(outline)); r.IsError || !strings.Contains(r.text(), noSteps) || !strings.Contains(r.text(), noButton) {
+		t.Errorf("the outline with no design input: %+v; want it accepted, with both notes", r)
 	}
 }
 
@@ -847,12 +1191,13 @@ func TestTrackerSeesTheAcceptanceOfEveryContract(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if want, _ := goVerdict(kindOf(base), base, data); want == nil {
+		// The case is submitted with no design input beside it, so gungnir is asked with none.
+		if want, _ := goVerdict(kindOf(base), base, data, parityDesign{}); want == nil {
 			docs[string(contract)] = data
 		}
 	}
 	// A prototype that passes the check, so that the note is there.
-	docs["ygg.ui-screen/v1"] = screenWith(t, `<main data-component="navigation"><a href="#top">Example Studio</a></main>`, nil)
+	docs["ygg.ui-screen/v1"] = screenWith(t, `<main class="ds-page" data-component="card"><a href="#top">Example Studio</a></main>`, nil)
 	for _, c := range schema.Contracts() {
 		contract := string(c)
 		data, ok := docs[contract]

@@ -9,5 +9,5 @@
   ],
   "base_components": [],
   "product_components": [],
-  "prototype": "<p foo=\"x\">Example Studio</p>"
+  "prototype": "<main class=\"ds-page\"><p foo=\"x\">Example Studio</p></main>"
 }

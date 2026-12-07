@@ -9,5 +9,5 @@
   ],
   "base_components": [],
   "product_components": [],
-  "prototype": "<nav data-component=\"navigation\" data-variant=\"left\"><a href=\"#top\" aria-current=\"page\">Example Studio</a></nav>"
+  "prototype": "<main class=\"ds-page\"><div data-component=\"card\" data-variant=\"bordered\"><a href=\"#top\" aria-current=\"page\">Example Studio</a></div></main>"
 }
