@@ -37,6 +37,7 @@ const CONTRACTS = {
   'ygg.ui-outline/v1': 'ui-outline.schema.json',
   'ygg.ui-recipes/v1': 'ui-recipes.schema.json',
   'ygg.ui-screen/v1': 'ui-screen.schema.json',
+  'ygg.ui-review/v1': 'ui-review.schema.json',
   'ygg.decisions/v1': 'decisions.schema.json',
   'ygg.judgement/v1': 'judgement.schema.json',
   'ygg.run-record/v1': 'run-record.schema.json',
@@ -267,6 +268,17 @@ function screenRules(d) {
   });
   prototypeErrors(d, '', errors);
   return errors;
+}
+
+// reviewRules is the rule of gungnir's UIReview.Check that the schema does not say, in gungnir's words: a hold names at
+// least one finding and a pass names none. The schema holds the rest (the screen, the decision, at most 6 findings,
+// the widths, the mode, the state, and a seen, change and verify that are not blank). A blocked review is not checked.
+function reviewRules(d) {
+  if (d.blocked) return [];
+  const findings = d.findings?.length ?? 0;
+  if (d.decision === 'hold' && findings === 0) return ['/findings: a hold names at least one finding'];
+  if (d.decision === 'pass' && findings > 0) return ['/findings: a pass holds no finding; what is no reason to hold goes in notes'];
+  return [];
 }
 
 function uiRules(d) {
@@ -576,6 +588,7 @@ const RULES = {
     return errors;
   },
   'ygg.ui-screen/v1': screenRules,
+  'ygg.ui-review/v1': reviewRules,
   'ygg.check/v1': (d) => {
     const passed = new Set(d.passed_tests ?? []);
     const errors = [];
