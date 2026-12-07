@@ -107,13 +107,22 @@ The harness: agent adapters, the devcontainer sandbox driver, policies and the c
   `prototype-vocabulary.json`, generated from gungnir's exports (`schema.PrototypeElements()`, `PrototypeAttributes()`,
   `PrototypeImages()`, `DarkImage()`, `LayoutClasses()`, `MaxParagraphWords`, `MaxPrototypeWords`, `Densities()`, `StateKinds()`,
   `MaxStates`, `MaxDesignStates`, and Go's HTML entities; `go generate ./sandbox`; a test fails when the file differs) and baked
-  next to the schemas. The steps `data-gap` takes and the company's button variant are the design input's: the tool reads them
-  from Odin's copy in a design session's workspace, `design/reference/components.css` (each `[data-gap="N"]`, as gungnir's
-  `GapSteps`) and `design/tokens.json` (`components.button`), as it reads a draft; with a file missing it does not say that one
-  rule, and its answer says so. In a prototype it also refuses markup that is not well-formed XHTML, `data-part="root"`, a
-  `data-part` outside a product component, and a listed product component the screen's main prototype does not show. Classes,
-  recipe parts, recipe names and the screens a prototype's link goes to need the design, so they stay with Odin's join, and the
-  tool says so in its answer.
+  next to the schemas. What gungnir's check takes from its context, the tool reads where the session has it. From Odin's
+  copy of the design input in a design session's workspace, as it reads a draft: the classes a prototype and a shell may
+  use, from `design/reference/components.css` as Odin's `design.Classes` reads it (the comments taken out, then every
+  name after a dot); the steps `data-gap` takes, from the same file (each `[data-gap="N"]`, as gungnir's `GapSteps`); and
+  the company's button variant, from `design/tokens.json` (`components.button`). With a file missing it does not say the
+  rules that need it, and its answer says which. From a `ygg.ui/v1` document itself: its screens and its recipes, so in a
+  prototype it refuses a link to no screen, a product component with no recipe or that the screen does not list, and a
+  `data-part` that is no part of the recipe of a component around it (`data-part="root"` is one where the recipe has the
+  part). A screen's answer (`ygg.ui-screen/v1`) holds no recipe and no other screen, and a screen session's workspace holds
+  neither the recipes nor the outline: Odin gives them in the prompt. So of a screen's answer the tool refuses only what
+  gungnir refuses whatever they are: a product component the screen does not list, and a `data-part` outside every product
+  component. In both it refuses a listed product component the screen's main prototype does not show.
+  Still only the engine's: for a screen's answer, whether a product component has a recipe, whether a `data-part` is a
+  part of it and whether a link goes to a screen of the outline, which the tool's answer says, and what Odin's join holds
+  the answer to in the outline (its state ids, the components the outline gives the screen); for every design, a mark of
+  a company that has none and a recipe's token that `tokens.css` does not set.
 - Tears a sandbox down with `Down`: it removes the compose pod (`pod_` plus the project, which compose leaves
   behind and `podman pod prune` keeps while it is Created; no pod is no error) by force, with its containers
   and their anonymous volumes, then the containers left by label, then the networks. The pod goes first
