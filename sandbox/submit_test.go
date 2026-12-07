@@ -473,8 +473,9 @@ func gungnirTestdata(t *testing.T) string {
 // as a design session's workspace holds them under design/. A file that is nil is not there.
 type parityDesign struct{ stylesheet, tokens *string }
 
-// parityStylesheet holds the layout classes and the steps 1 to 7 of data-gap, each step once however often the
-// stylesheet names it, and a data-gap that is no number, which is no step.
+// parityStylesheet holds the layout classes, the classes of the base components the cases use, and the steps 1 to 7 of
+// data-gap, each step once however often the stylesheet names it, and a data-gap that is no number, which is no step.
+// A class that only a comment names is no class of it.
 const parityStylesheet = `.ds-page { max-width: 64rem; margin-inline: auto; }
 .ds-page[data-width="narrow"] { max-width: 30rem; }
 .ds-stack { display: grid; gap: var(--space-3); }
@@ -491,7 +492,32 @@ const parityStylesheet = `.ds-page { max-width: 64rem; margin-inline: auto; }
 .ds-stack[data-gap="wide"] { gap: 4rem; }
 .ds-btn[data-variant="filled"] { background: var(--color-accent); color: var(--color-on-accent); }
 .ds-btn[data-variant="outlined"] { background: transparent; color: var(--color-accent-text); }
+/* The page frame was .ds-hero once:
+   no rule styles it now. */
+.ds-nav { display: flex; gap: var(--space-4); }
+a.ds-link { color: var(--color-accent-text); }
+.ds-image, .ds-icon { display: block; }
+.ds-card { border-radius: var(--radius-md); padding: var(--space-4); }
+.ds-card.is-selected { box-shadow: var(--shadow-card); }
 `
+
+// Odin's reading of the classes of a reference stylesheet (odin internal/design, Classes): the comments are taken
+// out, and every name after a dot is a class. Odin's package is internal, so the two patterns are copied here, and the
+// cases hold ygg-submit to them.
+var (
+	cssComment = regexp.MustCompile(`(?s)/\*.*?\*/`)
+	cssClass   = regexp.MustCompile(`\.([A-Za-z_][A-Za-z0-9_-]*)`)
+)
+
+// classesOf lists the classes that css styles, sorted, each once, as Odin gives them to gungnir's check.
+func classesOf(css string) []string {
+	var out []string
+	for _, m := range cssClass.FindAllStringSubmatch(cssComment.ReplaceAllString(css, ""), -1) {
+		out = append(out, m[1])
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
 
 func parityTokens(button string) *string {
 	s := `{"target": 44, "components": {"button": "` + button + `", "link": "underlined", "card": "bordered"}, "accepted": []}`
@@ -535,19 +561,16 @@ func (d parityDesign) write(t *testing.T, dir string) {
 	}
 }
 
-// parityClasses are the classes of the reference stylesheet the cases are read with: gungnir's layout classes and the
-// classes of the base components the cases use. ygg-submit does not know the classes, so a case uses no other.
-func parityClasses() []string {
-	return append(schema.LayoutClasses(), "ds-nav", "ds-btn", "ds-link", "ds-image", "ds-icon", "ds-card")
-}
-
-// context is what gungnir's check of a page is given: the classes, what the document itself says (the screens a link
-// may go to, the parts of each recipe and the product components the screen lists), and what Odin reads of the design
-// input, as it reads it: the steps of data-gap with gungnir's GapSteps, and the variant of tokens.json's
-// components.button.
+// context is what gungnir's check of a page is given: what the document itself says, or what the join holds beside it
+// (the screens a link may go to, the parts of each recipe and the product components the screen lists), and what Odin
+// reads of the design input, as it reads it: the classes of the stylesheet (classesOf), the steps of data-gap with
+// gungnir's GapSteps, and the variant of tokens.json's components.button. With no stylesheet ygg-submit does not read
+// the classes, and gungnir's check of a prototype always does: it is given the classes of parityStylesheet, so a case
+// with no stylesheet uses no other.
 func (d parityDesign) context(screens []string, parts map[string][]string, products []string) schema.PrototypeContext {
-	ctx := schema.PrototypeContext{Classes: parityClasses(), Screens: screens, Parts: parts, ProductComponents: products}
+	ctx := schema.PrototypeContext{Classes: classesOf(parityStylesheet), Screens: screens, Parts: parts, ProductComponents: products}
 	if d.stylesheet != nil {
+		ctx.Classes = classesOf(*d.stylesheet)
 		ctx.GapSteps = schema.GapSteps(*d.stylesheet)
 	}
 	if d.tokens != nil {
@@ -632,10 +655,21 @@ func goVerdict(kind, name string, data []byte, d parityDesign) (err error, via s
 		_, err = schema.Decode[schema.Retro](schema.ContractRetro, data)
 	case "ui":
 		var ui schema.UI
+		var rules *schema.ValidationError
 		ui, err = schema.Decode[schema.UI](schema.ContractUI, data)
-		if err == nil && ui.Blocked == nil {
-			// The design holds its own screens and recipes, so gungnir is given them. ygg-submit does not read them for a
-			// prototype, so a case names no screen, part or component that the design lacks.
+		if err != nil {
+			// A design that its schema takes and a rule of the contract refuses is read whole all the same: Odin's join
+			// runs the contract's rules and the check of the markup, and gives the reasons of both (odin's joinUI).
+			if !errors.As(err, &rules) || schema.Validate(schema.ContractUI, data) != nil {
+				break
+			}
+			if err := json.Unmarshal(data, &ui); err != nil {
+				panic(err)
+			}
+		}
+		if ui.Blocked == nil {
+			// The design holds its own screens and recipes, so gungnir is given them, as Odin gives them (odin's uipage),
+			// and ygg-submit reads them of the same document.
 			var ids []string
 			parts := map[string][]string{}
 			for _, sc := range ui.Screens {
@@ -647,7 +681,11 @@ func goVerdict(kind, name string, data []byte, d parityDesign) (err error, via s
 					parts[c.Name] = append(parts[c.Name], p.Part)
 				}
 			}
-			problems := shellProblems(ui.Shells, d.context(ids, nil, nil))
+			var problems []string
+			if rules != nil {
+				problems = slices.Clone(rules.Errors)
+			}
+			problems = append(problems, shellProblems(ui.Shells, d.context(ids, nil, nil))...)
 			for i, sc := range ui.Screens {
 				at := "/screens/" + strconv.Itoa(i)
 				ctx := d.context(ids, parts, sc.ProductComponents)
@@ -692,16 +730,18 @@ func goVerdict(kind, name string, data []byte, d parityDesign) (err error, via s
 	return err, "Decode"
 }
 
+// joinScreens and joinParts are what a screen session's answer does not hold, and its workspace neither: the screens of
+// the outline and the recipes, which only the join has. ygg-submit knows neither there, so a case of a screen's answer
+// names no other screen, shows no other product component and names no other part.
+var (
+	joinScreens = []string{"home", "viewer"}
+	joinParts   = map[string][]string{"photo-grid": {"root", "tile"}, "lightbox": {"root", "tile"}}
+)
+
 // prototypeProblems runs gungnir's CheckPrototype on the prototype of a screen and of each state, with the design input
-// d and what a screen session's answer does not hold, which only the join has: the screens home and viewer, and a
-// recipe with the part tile for each product component the screen lists. ygg-submit knows none of those, so a case
-// names no other screen and no other part, and shows no component the screen does not list.
+// d, the screen's own list of product components, and what only the join has (joinScreens, joinParts).
 func prototypeProblems(s *schema.UIScreen, d parityDesign) []string {
-	parts := map[string][]string{}
-	for _, name := range s.ProductComponents {
-		parts[name] = []string{"tile"}
-	}
-	ctx := d.context([]string{"home", "viewer"}, parts, s.ProductComponents)
+	ctx := d.context(joinScreens, joinParts, s.ProductComponents)
 	problems := under("/prototype", schema.CheckPrototype(s.Prototype, ctx).Problems)
 	for i, st := range s.States {
 		problems = append(problems, under("/states/"+strconv.Itoa(i)+"/prototype", schema.CheckPrototype(st.Prototype, ctx).Problems)...)
@@ -734,8 +774,8 @@ func kindOf(base string) string {
 // severalReasons are the parity cases that are refused for more than one reason, with how many. An element a
 // prototype may not use is refused with each attribute it gives, so an element of another namespace is refused with the
 // xmlns that puts it there. A screen id used twice leaves the flow to the screen it replaced with no screen. One case
-// holds two runs of a link and a button. Every other case that a rule refuses, and not the schema, is refused for one
-// reason.
+// holds two runs of a link and a button. A component with no recipe is refused where the screen lists it and where its
+// prototype shows it. Every other case that a rule refuses, and not the schema, is refused for one reason.
 var severalReasons = map[string]int{
 	"ui-screen-proto-bad-form-element":     2,
 	"ui-screen-proto-bad-iframe":           2,
@@ -746,6 +786,7 @@ var severalReasons = map[string]int{
 	"ui-screen-proto-bad-svg-other-xmlns":  2,
 	"ui-screen-proto-bad-beside-two-runs":  2,
 	"ui-outline-bad-screen-twice":          2,
+	"ui-bad-missing-recipe":                2,
 }
 
 // wordedApart are the parity cases whose one reason ygg-submit words in another way than gungnir, in a rule of the
@@ -756,25 +797,21 @@ var wordedApart = map[string]bool{
 	"ui-bad-function": true, "ui-recipes-bad-function": true,
 }
 
-var (
-	notWellFormed = regexp.MustCompile(`(: the markup is not well-formed XHTML)\b.*$`)
-	dataPart      = regexp.MustCompile(`(/prototype: data-part [^ :]+).*$`)
-)
+var notWellFormed = regexp.MustCompile(`(: the markup is not well-formed XHTML)\b.*$`)
 
-// sameWords removes from a reason what the two readers word apart, on purpose. Markup that is not well formed is
-// refused by each with the words of its own reader. A data-part in a prototype is refused by ygg-submit under its own
-// two rules, since it does not hold the recipes that gungnir's rule reads.
+// sameWords removes from a reason what the two readers word apart, on purpose: markup that is not well formed is
+// refused by each with the words of its own reader.
 func sameWords(reasons []string) []string {
 	out := make([]string, len(reasons))
 	for i, r := range reasons {
-		out[i] = dataPart.ReplaceAllString(notWellFormed.ReplaceAllString(r, "$1"), "$1")
+		out[i] = notWellFormed.ReplaceAllString(r, "$1")
 	}
 	slices.Sort(out)
 	return slices.Compact(out)
 }
 
 // reasonsOf returns the reasons of a refusal of ygg-submit: its lines, without the first, which names the contract, and
-// without the note of what the check of the markup leaves to Odin.
+// without the note of the rules the check of the markup did not read.
 func reasonsOf(text string) []string {
 	lines := strings.Split(text, "\n")[1:]
 	if n := len(lines); n > 0 && strings.HasPrefix(lines[n-1], "(document): this check reads ") {
@@ -1003,18 +1040,20 @@ func screenWith(t *testing.T, prototype string, products []string, states ...str
 	return b
 }
 
-// What the partial check leaves to Odin's join it accepts, and says so; what needs no design input it refuses, with the
-// pointer of the prototype it found it in.
-func TestSubmitChecksPrototypesWithoutTheDesign(t *testing.T) {
+// A screen's answer holds no recipe and no other screen, and its session's workspace holds neither the recipes nor the
+// outline: what needs them the check accepts, and says so. What gungnir refuses whatever they are it refuses, in
+// gungnir's words, with the pointer of the prototype it found it in.
+func TestSubmitChecksAScreensPrototypesWithoutTheRecipesAndTheOutline(t *testing.T) {
 	submitLayout(t)
 	dir := t.TempDir()
 	const contract = "ygg.ui-screen/v1"
-	const shown = `<main class="ds-page hero" data-component="photo-grid"><figure data-part="tile"><img class="ds-image" src="placeholder.svg" alt="Example Studio"/></figure><a class="ds-link" href="checkout.html">Checkout</a></main>`
+	const shown = `<main class="ds-page hero" data-component="photo-grid"><figure data-part="nope"><img class="ds-image" src="placeholder.svg" alt="Example Studio"/></figure><a class="ds-link" href="checkout.html">Checkout</a></main>`
 	accepted := map[string][]byte{
-		"a class, a recipe's part, a component and a link to a screen, which the join checks": screenWith(t, shown, []string{"photo-grid"}),
-		"a state that shows no product component":                                             screenWith(t, shown, []string{"photo-grid"}, `<main class="ds-page"><p>Not found.</p></main>`),
+		"a part, a component and a link to a screen, which the join checks, and a class with no stylesheet": screenWith(t, shown, []string{"photo-grid"}),
+		"a state that shows no product component":                                                           screenWith(t, shown, []string{"photo-grid"}, `<main class="ds-page"><p>Not found.</p></main>`),
 		"a base component": screenWith(t, `<main class="ds-page"><div data-component="card"><a href="#top">Example Studio</a></div></main>`, nil),
-		"a product component the screen does not list, which the join refuses": screenWith(t, `<main class="ds-page"><div data-component="caption">Example Studio</div></main>`, nil),
+		"data-part root in a product component, which gungnir takes when the recipe has the part": screenWith(t, `<main class="ds-page" data-component="photo-grid"><p data-part="root">x</p></main>`, []string{"photo-grid"}),
+		"a listed component with no recipe, which the join refuses":                               screenWith(t, `<main class="ds-page"><div data-component="caption">Example Studio</div></main>`, []string{"caption"}),
 	}
 	for name, doc := range accepted {
 		if r := verdict(t, dir, contract, doc); r.IsError || !strings.Contains(r.text(), "accepted") || !strings.Contains(r.text(), "the join may still refuse") {
@@ -1026,21 +1065,23 @@ func TestSubmitChecksPrototypesWithoutTheDesign(t *testing.T) {
 		doc  []byte
 		want string
 	}{
-		"a product component not shown":      {screenWith(t, framed(`<p>Example Studio</p>`), []string{"photo-grid"}), `/product_components: the screen lists photo-grid, but its prototype does not show it`},
-		"shown only in a state":              {screenWith(t, framed(``), []string{"photo-grid"}, shown), `/product_components: the screen lists photo-grid`},
-		"data-part root":                     {screenWith(t, `<main class="ds-page" data-component="photo-grid"><p data-part="root">x</p></main>`, []string{"photo-grid"}), `/prototype: data-part root`},
-		"data-part outside a component":      {screenWith(t, framed(`<p data-part="tile">x</p>`), nil), `/prototype: data-part tile is outside a product component`},
-		"data-part in a base component only": {screenWith(t, framed(`<div data-component="card"><p data-part="tile">x</p></div>`), nil), `/prototype: data-part tile is outside a product component`},
-		"a script in a state":                {screenWith(t, framed(``), nil, framed(`<script>x</script>`)), `/states/0/prototype: <script> is not an element a prototype may use`},
-		"a link outside":                     {screenWith(t, framed(`<a href="https://example.com/">x</a>`), nil), `/prototype: href "https://example.com/"`},
+		"a product component not shown":              {screenWith(t, framed(`<p>Example Studio</p>`), []string{"photo-grid"}), `/product_components: the screen lists photo-grid, but its prototype does not show it: write an element with data-component="photo-grid"`},
+		"shown only in a state":                      {screenWith(t, framed(``), []string{"photo-grid"}, shown), `/product_components: the screen lists photo-grid, but its prototype does not show it: write an element with data-component="photo-grid"`},
+		"a product component the screen lists not":   {screenWith(t, framed(`<div data-component="caption">Example Studio</div>`), nil), `/prototype: the page shows caption, which the screen does not list in product_components`},
+		"one a state shows and the screen lists not": {screenWith(t, framed(``), nil, framed(`<div data-component="caption">Example Studio</div>`)), `/states/0/prototype: the page shows caption, which the screen does not list in product_components`},
+		"data-part outside a component":              {screenWith(t, framed(`<p data-part="tile">x</p>`), nil), `/prototype: data-part tile is no part of the recipe of a component around it`},
+		"data-part root outside a component":         {screenWith(t, framed(`<p data-part="root">x</p>`), nil), `/prototype: data-part root is no part of the recipe of a component around it`},
+		"data-part in a base component only":         {screenWith(t, framed(`<div data-component="card"><p data-part="tile">x</p></div>`), nil), `/prototype: data-part tile is no part of the recipe of a component around it`},
+		"a script in a state":                        {screenWith(t, framed(``), nil, framed(`<script>x</script>`)), `/states/0/prototype: <script> is not an element a prototype may use`},
+		"a link outside":                             {screenWith(t, framed(`<a href="https://example.com/">x</a>`), nil), `/prototype: href "https://example.com/": a link goes to a place on the page (#id) or to the page of a screen (<id>.html)`},
 	}
 	for name, c := range refused {
 		r := verdict(t, dir, contract, c.doc)
-		if !r.IsError || !strings.Contains(r.text(), c.want) || !strings.Contains(r.text(), "the join may still refuse") {
-			t.Errorf("%s: %+v; want a refusal with %q and the note", name, r, c.want)
+		if !r.IsError || !strings.Contains(r.text(), "the join may still refuse") {
+			t.Errorf("%s: %+v; want a refusal with the note", name, r)
 		}
-		if n := len(reasonsOf(r.text())); n != 1 {
-			t.Errorf("%s: %d reasons, want the one: %q", name, n, reasonsOf(r.text()))
+		if got := reasonsOf(r.text()); !slices.Equal(got, []string{c.want}) {
+			t.Errorf("%s: the reasons are %q, want the one %q", name, got, c.want)
 		}
 	}
 	// A document with no prototype problem and no listed component is no business of the prototype rules, and a
@@ -1082,9 +1123,9 @@ func TestSubmitReadsTheStepsAndTheVariantOfTheDesignInput(t *testing.T) {
 		notes   []string // what the answer says it did not check
 	}{
 		"both files":                       {whole, []string{step, buttons}, nil},
-		"no stylesheet":                    {parityDesign{tokens: whole.tokens}, []string{buttons}, []string{noSteps}},
+		"no stylesheet":                    {parityDesign{tokens: whole.tokens}, []string{buttons}, []string{noClasses, noSteps}},
 		"no tokens.json":                   {parityDesign{stylesheet: whole.stylesheet}, []string{step}, []string{noButton}},
-		"no design input":                  {parityDesign{}, nil, []string{noSteps, noButton}},
+		"no design input":                  {parityDesign{}, nil, []string{noClasses, noSteps, noButton}},
 		"a stylesheet with an eighth step": {parityDesign{stylesheet: &eighth, tokens: whole.tokens}, []string{buttons}, nil},
 		"a tokens.json that is not JSON":   {parityDesign{stylesheet: whole.stylesheet, tokens: &notJSON}, []string{step}, []string{noButton}},
 		"a tokens.json with no variant":    {parityDesign{stylesheet: whole.stylesheet, tokens: &noComponents}, []string{step}, []string{noButton}},
@@ -1101,7 +1142,7 @@ func TestSubmitReadsTheStepsAndTheVariantOfTheDesignInput(t *testing.T) {
 		if r.IsError && !slices.Equal(reasonsOf(r.text()), c.reasons) {
 			t.Errorf("%s: the reasons are %q, want %q", name, reasonsOf(r.text()), c.reasons)
 		}
-		for _, note := range []string{noSteps, noButton} {
+		for _, note := range []string{noClasses, noSteps, noButton} {
 			if strings.Contains(r.text(), note) != slices.Contains(c.notes, note) {
 				t.Errorf("%s: the answer %q; want the note %q only where the file gave nothing", name, r.text(), note)
 			}
@@ -1123,8 +1164,8 @@ func TestSubmitReadsTheStepsAndTheVariantOfTheDesignInput(t *testing.T) {
 		}
 	}
 	before := listTree(t, dir)
-	if r := verdict(t, dir, contract, doc); r.IsError || !strings.Contains(r.text(), noSteps) || !strings.Contains(r.text(), noButton) {
-		t.Errorf("a design input behind links: %+v; want it not read, and both notes", r)
+	if r := verdict(t, dir, contract, doc); r.IsError || !strings.Contains(r.text(), noClasses) || !strings.Contains(r.text(), noSteps) || !strings.Contains(r.text(), noButton) {
+		t.Errorf("a design input behind links: %+v; want it not read, and the three notes", r)
 	}
 	if after := listTree(t, dir); !slices.Equal(before, after) {
 		t.Errorf("the workspace changed:\n%v\n%v", before, after)
@@ -1147,11 +1188,144 @@ func TestSubmitReadsTheStepsAndTheVariantOfTheDesignInput(t *testing.T) {
 	}
 	dir = t.TempDir()
 	whole.write(t, dir)
-	if r := verdict(t, dir, "ygg.ui-outline/v1", []byte(outline)); !r.IsError || !slices.Equal(reasonsOf(r.text()), wantShell) || !strings.Contains(r.text(), "Odin may still refuse a shell") {
-		t.Errorf("the outline with the design input: %+v; want %q and the note of a shell", r, wantShell)
+	// With the whole design input the check left no rule of a shell out, so its answer has no note.
+	if r := verdict(t, dir, "ygg.ui-outline/v1", []byte(outline)); !r.IsError || !slices.Equal(reasonsOf(r.text()), wantShell) || strings.Contains(r.text(), "this check reads") {
+		t.Errorf("the outline with the design input: %+v; want %q and no note", r, wantShell)
 	}
-	if r := verdict(t, t.TempDir(), "ygg.ui-outline/v1", []byte(outline)); r.IsError || !strings.Contains(r.text(), noSteps) || !strings.Contains(r.text(), noButton) {
-		t.Errorf("the outline with no design input: %+v; want it accepted, with both notes", r)
+	if r := verdict(t, t.TempDir(), "ygg.ui-outline/v1", []byte(outline)); r.IsError || !strings.Contains(r.text(), noClasses) || !strings.Contains(r.text(), noSteps) || !strings.Contains(r.text(), noButton) {
+		t.Errorf("the outline with no design input: %+v; want it accepted, with the three notes", r)
+	}
+}
+
+// What an answer says of a rule it did not read, for lack of the file that holds what the rule needs.
+const (
+	noClasses = "it found no design/reference/components.css, so it did not read the classes"
+	noJoin    = "it has no recipe and no outline for a screen's answer, so it did not read whether a product component has a recipe, " +
+		"whether a data-part is a part of its recipe, nor whether a link goes to a screen: the join may still refuse a prototype that passed it"
+)
+
+// The classes a prototype and a shell may use are the ones the reference stylesheet styles, and Odin reads them from
+// its text: the comments taken out, then every name after a dot (odin internal/design, Classes). ygg-submit reads the
+// copy in the session's workspace the same way, so it refuses a class where Odin's check will, with gungnir's reason,
+// whatever the stylesheet holds. With no stylesheet it does not read the classes, and says so.
+func TestSubmitReadsTheClassesOfTheDesignInputAsOdinDoes(t *testing.T) {
+	submitLayout(t)
+	const contract = "ygg.ui-screen/v1"
+	odd := ".ds-page, .ds-stack{} .ds-row .ds-grid > .child:hover::after {}\n" +
+		"/* .in-a-comment {} */ .a.b_c.D-9 {}\n" +
+		"/* a comment\n   over .two-lines */.after-a-comment{}\n" +
+		"/*/ .in-a-comment-that-opens-twice */\n" +
+		"@import url(\"more.css\");\n" +
+		".5rem .-dash ._under { margin: .5em }\n" +
+		".caf\u00e9 { background: url(img/photo.png) }\n" +
+		"\xff.after-a-byte-that-is-no-text{}\n" +
+		"/* nothing closes this one: .in-a-comment-nothing-closes {}\n"
+	// Odin's reading, said once in full: a file name after a dot is a class, a number and a dash after one are not, a
+	// name stops at a letter that is not ASCII, and a comment that nothing closes is no comment.
+	listed := []string{"D-9", "_under", "a", "after-a-byte-that-is-no-text", "after-a-comment", "b_c", "caf", "child", "css",
+		"ds-grid", "ds-page", "ds-row", "ds-stack", "in-a-comment-nothing-closes", "png"}
+	if got := classesOf(odd); !slices.Equal(got, listed) {
+		t.Fatalf("Odin's reading of the stylesheet lists %q; the test expects %q", got, listed)
+	}
+	candidates := append(slices.Clone(listed), "in-a-comment", "two-lines", "in-a-comment-that-opens-twice", "dash", "-dash", "5rem", "rem", "em",
+		"caf\u00e9", "more", "photo", "hover", "after", "ds-pag", "A", "d-9", "ds-btn")
+	for name, css := range map[string]string{"an odd stylesheet": odd, "a stylesheet with no rule": "/* .ds-page */\n", "the stylesheet of the cases": parityStylesheet} {
+		dir := t.TempDir()
+		parityDesign{stylesheet: &css, tokens: parityTokens("filled")}.write(t, dir)
+		ctx := schema.PrototypeContext{Classes: classesOf(css)}
+		var requests []map[string]any
+		var docs [][]byte
+		for i, class := range candidates {
+			doc := screenWith(t, `<main class="ds-page"><p class="`+class+`">Example Studio</p></main>`, nil)
+			var output any
+			if err := json.Unmarshal(doc, &output); err != nil {
+				t.Fatal(err)
+			}
+			docs = append(docs, doc)
+			requests = append(requests, call(i+1, "submit", map[string]any{"output": output}))
+		}
+		got := serve(t, dir, contract, requests...)
+		for i, class := range candidates {
+			screen, err := schema.Decode[schema.UIScreen](schema.ContractUIScreen, docs[i])
+			if err != nil {
+				t.Fatal(err)
+			}
+			// ygg-submit sorts its reasons and says each once.
+			want := sameWords(under("/prototype", schema.CheckPrototype(screen.Prototype, ctx).Problems))
+			r := toolOf(t, got[i+1])
+			var reasons []string
+			if r.IsError {
+				reasons = reasonsOf(r.text())
+			}
+			if !slices.Equal(sameWords(reasons), want) {
+				t.Errorf("%s, the class %s: ygg-submit says %q; gungnir, with Odin's classes, says %q", name, class, reasons, want)
+			}
+			if strings.Contains(r.text(), noClasses) {
+				t.Errorf("%s, the class %s: the answer says the classes were not read: %q", name, class, r.text())
+			}
+		}
+	}
+
+	// With no stylesheet the rule is not said, of a prototype and of a shell, and the answer says so.
+	hero := screenWith(t, `<main class="ds-page hero"><h1>Example Studio</h1></main>`, nil)
+	const reason = "the class hero is not one of the reference's components.css; style a part of your own with a recipe"
+	outline := `{"title": "Example Studio", "slug": "example-studio", "summary": "A studio shows its galleries.", "shells": [{"name": "site", ` +
+		`"header": "<header class=\"hero\"><p>Example Studio</p></header>"}], ` +
+		`"screens": [{"id": "home", "name": "Home", "address": "/", "purpose": "Lists the galleries.", "first_read": "The galleries of Example Studio.", "primary_action": "", "density": "balanced", "shell": "site", "components": []}], "flows": [], "components": []}`
+	if _, err := schema.Decode[schema.UIOutline](schema.ContractUIOutline, []byte(outline)); err != nil {
+		t.Fatalf("gungnir's contract refuses the outline, which it reads with no design input: %v", err)
+	}
+	css := parityStylesheet
+	whole := parityDesign{stylesheet: &css, tokens: parityTokens("filled")}
+	if got := shellProblems([]schema.Shell{{Name: "site", Header: `<header class="hero"><p>Example Studio</p></header>`}}, whole.context([]string{"home"}, nil, nil)); !slices.Equal(got, []string{"/shells/0/header: " + reason}) {
+		t.Fatalf("gungnir's CheckShell says %q; the test expects the one reason of the class", got)
+	}
+	for name, c := range map[string]struct {
+		contract string
+		doc      []byte
+		want     string
+	}{
+		"a prototype": {contract, hero, "/prototype: " + reason},
+		"a shell":     {"ygg.ui-outline/v1", []byte(outline), "/shells/0/header: " + reason},
+	} {
+		with, without := t.TempDir(), t.TempDir()
+		whole.write(t, with)
+		parityDesign{tokens: whole.tokens}.write(t, without)
+		if r := verdict(t, with, c.contract, c.doc); !r.IsError || !slices.Equal(reasonsOf(r.text()), []string{c.want}) || strings.Contains(r.text(), noClasses) {
+			t.Errorf("%s with the stylesheet: %+v; want the one reason %q", name, r, c.want)
+		}
+		if r := verdict(t, without, c.contract, c.doc); r.IsError || !strings.Contains(r.text(), noClasses) {
+			t.Errorf("%s with no stylesheet: %+v; want it accepted, with the note that the classes were not read", name, r)
+		}
+	}
+}
+
+// An answer says which rules the check did not read, and no more: a screen's answer is always read without the recipes
+// and the outline, and a design that holds its own screens and recipes, read beside the whole design input, has no note.
+func TestSubmitSaysOnlyWhatItDidNotRead(t *testing.T) {
+	submitLayout(t)
+	css := parityStylesheet
+	whole := parityDesign{stylesheet: &css, tokens: parityTokens("filled")}
+	with, without := t.TempDir(), t.TempDir()
+	whole.write(t, with)
+	design, err := os.ReadFile(filepath.Join("testdata", "submit", "parity", "ui-proto-ok-components-parts-and-links.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	screen := screenWith(t, `<main class="ds-page" data-component="photo-grid"><p data-part="tile">Example Studio</p></main>`, []string{"photo-grid"})
+	const lead = "this check reads the markup with what the workspace holds: "
+	for name, c := range map[string]struct {
+		dir, contract string
+		doc           []byte
+		want          string
+	}{
+		"a design beside the whole design input":          {with, "ygg.ui/v1", design, "accepted: the document is a valid ygg.ui/v1"},
+		"a design with no design input":                   {without, "ygg.ui/v1", design, "accepted: the document is a valid ygg.ui/v1 (" + lead + noClasses + "; it found no step of data-gap in design/reference/components.css, so it did not read the value of a data-gap; it found no button variant in design/tokens.json, so it did not count the primary buttons)"},
+		"a screen's answer beside the whole design input": {with, "ygg.ui-screen/v1", screen, "accepted: the document is a valid ygg.ui-screen/v1 (" + lead + noJoin + ")"},
+	} {
+		if r := verdict(t, c.dir, c.contract, c.doc); r.IsError || r.text() != c.want {
+			t.Errorf("%s: %+v; want %q", name, r, c.want)
+		}
 	}
 }
 

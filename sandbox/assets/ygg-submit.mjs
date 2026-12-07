@@ -7,8 +7,8 @@
 // It writes nothing, ever: Odin takes the document from the session's tool call and validates it again, so this
 // tool only helps the model repair in-session and is never trusted. The file form reads a regular file under the
 // session's working directory's out/. For a UI design it also reads two files of the copy of the design input that
-// Odin puts in a design session's workspace, where they are there: design/reference/components.css and
-// design/tokens.json. It reads nothing else.
+// Odin puts in a design session's workspace, where they are there: design/reference/components.css (the classes and
+// the steps of data-gap) and design/tokens.json (the button variant). It reads nothing else.
 //
 // Layout in the image: /opt/ygg/bin/ygg-submit (this file), /opt/ygg/lib/ygg-submit/node_modules/ajv, /opt/ygg/schemas
 // (the contracts' schemas, and prototype-vocabulary.json: gungnir's lists and limits of a UI design, generated from its
@@ -254,19 +254,19 @@ function stateRules(at, s, errors) {
 }
 
 // shellRules is the part of gungnir's checkShells the schema does not hold: a shell named twice, and a header or a footer
-// that the check of a prototype's markup refuses, read as gungnir's CheckShell reads it. A link of a shell goes to one of
-// screens, the screen ids of the same document. It returns the names of the shells.
+// that the check of a prototype's markup refuses, read as gungnir's CheckShell reads it, with what the design input
+// gives. A link of a shell goes to one of screens, the screen ids of the same document. It returns the names of the shells.
 function shellRules(shells, screens, errors, ctx) {
   const names = new Set();
-  const { steps, primary } = ctx.design();
+  const { steps, primary, classes } = ctx.design();
   shells.forEach((sh, i) => {
     if (names.has(sh.name)) errors.push(`/shells/${i}/name: the shell ${sh.name} is listed twice`);
     names.add(sh.name);
     for (const part of ['header', 'footer']) {
-      const read = new PrototypeCheck({ shell: true, screens, steps, primary }).result(sh[part] ?? '');
+      const read = new PrototypeCheck({ shell: true, screens, steps, primary, classes }).result(sh[part] ?? '');
       errors.push(...read.problems.map((p) => `/shells/${i}/${part}: ${p}`));
     }
-    ctx.shell = true;
+    ctx.markup = true;
   });
   return names;
 }
@@ -310,7 +310,9 @@ function outlineRules(d, ctx) {
   return errors;
 }
 
-// screenRules is gungnir's UIScreen.Check: a state id used twice. Whether the ids are the outline's is Odin's.
+// screenRules is gungnir's UIScreen.Check: a state id used twice. Whether the ids are the outline's is Odin's. It also
+// reads each prototype. A screen's answer holds no recipe and no other screen, and a screen session's workspace holds
+// neither the recipes nor the outline, so the prototypes are read without them (JOIN_NOTE).
 function screenRules(d, ctx) {
   if (d.blocked) return [];
   const errors = [];
@@ -319,7 +321,7 @@ function screenRules(d, ctx) {
     if (seen.has(st.id)) errors.push(`/states/${i}/id: the state ${st.id} is used twice`);
     seen.add(st.id);
   });
-  prototypeErrors(d, '', errors, ctx);
+  prototypeErrors(d, '', errors, ctx, { screens: null, parts: null });
   return errors;
 }
 
@@ -336,12 +338,16 @@ function reviewRules(d) {
 
 // uiRules is gungnir's UI.Check: the rules of the recipes, a screen id or address used twice, an address of a path the
 // factory keeps, a flow or a screen that names what the design lacks, and the outline's rules of the brief, the shells and
-// the states. It also reads each prototype, which gungnir leaves to Odin's join.
+// the states. It also reads each prototype, which gungnir leaves to Odin, with what Odin gives gungnir's check of the
+// same document (odin's uipage): the ids of its screens, and the parts of each of its recipes by the component's name.
 function uiRules(d, ctx) {
   if (d.blocked) return [];
   const errors = [];
   const components = recipeRules(d.components ?? [], errors);
-  const shells = shellRules(d.shells ?? [], (d.screens ?? []).map((s) => s.id), errors, ctx);
+  const ids = (d.screens ?? []).map((s) => s.id);
+  const parts = new Map();
+  for (const c of d.components ?? []) parts.set(c.name, c.parts.map((p) => p.part));
+  const shells = shellRules(d.shells ?? [], ids, errors, ctx);
   const screens = new Set();
   const addresses = new Set();
   (d.screens ?? []).forEach((s, i) => {
@@ -358,7 +364,7 @@ function uiRules(d, ctx) {
     for (const name of s.product_components) {
       if (!components.has(name)) errors.push(`${at}/product_components: screen ${s.id} uses ${name}, which no recipe describes`);
     }
-    prototypeErrors(s, at, errors, ctx);
+    prototypeErrors(s, at, errors, ctx, { screens: ids, parts });
   });
   (d.flows ?? []).forEach((f, i) => {
     for (const id of [f.from, f.to]) if (!screens.has(id)) errors.push(`/flows/${i}: the flow names ${id}, which is no screen`);
@@ -372,9 +378,10 @@ function uiRules(d, ctx) {
 // must be, as XHTML, is read below the way gungnir's reader (Go's encoding/xml, strict, with the HTML entities) reads it.
 // The names below are gungnir's own, which it does not export: a parity test holds each to gungnir's check.
 //
-// What needs the design is left to Odin's join, which runs the whole check: the classes of the reference's components.css,
-// the parts of a recipe, a data-component that is no base component (a recipe of the design), and the screens a link of a
-// prototype may go to. A page this check accepts may still be refused there.
+// What gungnir's check takes from its context this one reads where the session has it: the classes, the steps of data-gap
+// and the button variant from the design input's copy in the workspace (designInput), and the screens and the recipes
+// from a design that holds them (ygg.ui/v1). A screen's answer (ygg.ui-screen/v1) holds neither, and its workspace
+// neither: its prototypes are read without them, and Odin's join, which runs the whole check, may still refuse one.
 const VOID_ELEMENTS = ['br', 'hr', 'img', 'input'];
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const XML_NS = 'http://www.w3.org/XML/1998/namespace';
@@ -392,9 +399,10 @@ const NAME_WORDS = 6;                  // the first words that name an element i
 const NAME_LENGTH = 48;                // and the most characters of them
 const STYLESHEET = ['design', 'reference', 'components.css']; // where a design session's workspace holds the reference stylesheet
 const TOKENS = ['design', 'tokens.json'];                     // and the design system
-const PROTOTYPE_NOTE = 'this check reads the markup of a prototype only: it does not know the reference\'s CSS classes, the parts of a recipe, ' +
-  'the data-component of a recipe or the screens a link goes to, so the join may still refuse a prototype that passed it';
-const SHELL_NOTE = 'this check reads a shell without the reference\'s CSS classes, so Odin may still refuse a shell that passed it';
+const CSS_CLASS = /\.([A-Za-z_][A-Za-z0-9_-]*)/g; // odin's cssClass: every name after a dot
+const NOTE = 'this check reads the markup with what the workspace holds';
+const JOIN_NOTE = 'it has no recipe and no outline for a screen\'s answer, so it did not read whether a product component has a recipe, ' +
+  'whether a data-part is a part of its recipe, nor whether a link goes to a screen: the join may still refuse a prototype that passed it';
 
 // Go's white space (unicode.IsSpace), where strings.Fields parts a text and strings.TrimSpace trims it. \s of a JS
 // pattern is another set: it takes U+FEFF and leaves U+0085.
@@ -643,21 +651,31 @@ function called(e) {
 // holds the lists, the one main in one page frame, the navigation, data-gap and data-width, the pictures, and the static
 // rules: the word budgets, one primary button in a section, and a link beside a button.
 //
-// What only the design input holds it takes from the options: steps, the steps data-gap takes, and primary, the button
-// variant the company chose. With no step the value of data-gap is not read, and with no variant the buttons are not
-// counted, as in gungnir. The classes it never knows. In a shell it knows the screens a link goes to, and it refuses every
-// product component and part, as gungnir does. In a prototype it does not know the screens nor the recipes, so it holds
-// its own two rules of data-part and leaves the rest to Odin's join.
+// The options are gungnir's PrototypeContext. What only the design input holds: classes, the classes of the reference
+// stylesheet, steps, the steps data-gap takes, and primary, the button variant the company chose. With no step the value
+// of data-gap is not read, and with no variant the buttons are not counted, as in gungnir. What the design holds: screens,
+// the ids a link goes to, parts, the parts of each recipe by its component's name, and products, the product components
+// the screen of the page lists. A shell refuses every product component and part, as gungnir's does.
+//
+// gungnir is always given the classes, the screens and the recipes. This check may lack them: null for classes, screens
+// or parts says it does not know them, and it then says only what gungnir says whatever they are. With no classes a
+// class is not read. With no screens a link goes to any file with the shape of a screen id. With no recipes a
+// data-part is refused only outside every product component, where no recipe can hold it, and a product component only
+// when the screen does not list it: gungnir refuses that one too, as one the screen does not list or, when it has no
+// recipe, as no recipe of the design.
 class PrototypeCheck {
-  constructor({ shell = false, screens = null, steps = [], primary = '' } = {}) {
+  constructor({ shell = false, screens = null, steps = [], primary = '', classes = null, parts = null, products = [] } = {}) {
     this.v = vocab();
     this.shell = shell;
     this.screens = screens;
     this.steps = steps;
     this.primary = primary;
+    this.classes = classes;
+    this.parts = parts;
+    this.products = products;
     this.problems = [];
     this.statics = [];   // the reasons of the static rules, which are said only of markup that is well formed
-    this.shown = new Set();
+    this.shown = new Set(); // the product components the markup carries, whether the check takes them or not
     this.complete = true;
     // What the walk saw of the one main and its page frame. Depth 1 is the root of the markup.
     this.root = [];      // the elements at the root, each as <name>
@@ -761,7 +779,13 @@ class PrototypeCheck {
       seen.add(key);
       if (!allowed.includes(key) && !v.attributes.includes(key) && !PREFIXED.test(key)) { this.add(`<${name}> may not have the attribute ${key}`); continue; }
       switch (key) {
-        case 'class': classes = fields(a.value); break;
+        case 'class':
+          classes = fields(a.value);
+          if (this.classes === null) break;
+          for (const c of classes) {
+            if (!this.classes.has(c)) this.add(`the class ${c} is not one of the reference's components.css; style a part of your own with a recipe`);
+          }
+          break;
         case 'href':
           if (!linkTo(a.value, this.screens)) this.add(`href ${goQuote(a.value)}: a link goes to a place on the page (#id) or to the page of a screen (<id>.html)`);
           break;
@@ -788,12 +812,15 @@ class PrototypeCheck {
       if (product) this.add(`data-component ${component} is not a base component: a shell is around every screen that names it, so it shows base components only`);
       return component;
     }
-    // A prototype's recipes are the design's, which this check does not hold: its own two rules of data-part.
-    if (part === 'root') this.add('data-part root: the element that carries data-component is the component\'s root; never write data-part="root"');
-    else if (part !== '' && !within.some((n) => n !== '' && !BASE_COMPONENTS.includes(n))) {
-      this.add(`data-part ${part} is outside a product component: write data-part only inside an element that carries the data-component of a product component`);
+    // A part is a part of the recipe of a component around the element. With no recipes, any product component around it
+    // may hold the part.
+    const holds = this.parts === null ? (n) => n !== '' && !BASE_COMPONENTS.includes(n) : (n) => this.parts.get(n)?.includes(part) ?? false;
+    if (part !== '' && !within.some(holds)) this.add(`data-part ${part} is no part of the recipe of a component around it`);
+    if (product) {
+      this.shown.add(component);
+      if (this.parts !== null && !this.parts.has(component)) this.add(`data-component ${component} is neither a base component nor a recipe of the design`);
+      else if (!this.products.includes(component)) this.add(`the page shows ${component}, which the screen does not list in product_components`);
     }
-    if (product) this.shown.add(component);
     return component;
   }
 
@@ -937,10 +964,11 @@ class PrototypeCheck {
 }
 
 // prototypeErrors checks the prototype of a screen and of each of its states, and that each listed product component
-// is shown in the screen's own prototype (a state's prototype need not show any). at is the screen's pointer.
-function prototypeErrors(screen, at, errors, ctx) {
-  const { steps, primary } = ctx.design();
-  const main = new PrototypeCheck({ steps, primary }).result(screen.prototype ?? '');
+// is shown in the screen's own prototype (a state's prototype need not show any). at is the screen's pointer. screens
+// and parts are the design's screens and recipes, or null where the document does not hold them.
+function prototypeErrors(screen, at, errors, ctx, { screens, parts }) {
+  const options = { ...ctx.design(), screens, parts, products: screen.product_components ?? [] };
+  const main = new PrototypeCheck(options).result(screen.prototype ?? '');
   errors.push(...main.problems.map((p) => `${at}/prototype: ${p}`));
   if (main.complete) {
     for (const name of screen.product_components ?? []) {
@@ -948,19 +976,24 @@ function prototypeErrors(screen, at, errors, ctx) {
     }
   }
   (screen.states ?? []).forEach((st, i) => {
-    errors.push(...new PrototypeCheck({ steps, primary }).result(st.prototype ?? '').problems.map((p) => `${at}/states/${i}/prototype: ${p}`));
+    errors.push(...new PrototypeCheck(options).result(st.prototype ?? '').problems.map((p) => `${at}/states/${i}/prototype: ${p}`));
   });
-  ctx.prototype = true;
+  ctx.markup = true;
+  if (parts === null) ctx.unjoined = true;
 }
 
 // designInput reads what the prototype rules take from the design input, where the session's workspace holds Odin's
-// copy of it (design/, beside out/): the steps of data-gap, as gungnir's GapSteps reads them from the reference
-// stylesheet (the number of each [data-gap="N"] selector, once, in the stylesheet's order), and the button variant the
-// company chose (tokens.json, components.button). A file that is not there, or that does not hold the value, gives no
-// step or no variant, and the rule that needs it is then not said, as with an empty context in gungnir.
+// copy of it (design/, beside out/). From the reference stylesheet: the classes, as Odin's design.Classes reads them
+// (the comments taken out, then every name after a dot), and the steps of data-gap, as gungnir's GapSteps reads them
+// (the number of each [data-gap="N"] selector, once, in the stylesheet's order, the comments left in). From tokens.json:
+// the button variant the company chose (components.button). A stylesheet that is not there gives no class list (null)
+// and no step, and a tokens.json that is not there, or that does not hold the value, gives no variant: the rule that
+// needs each is then not said.
 function designInput() {
+  const css = readDesign(STYLESHEET);
+  const classes = css === null ? null : new Set([...withoutComments(css).matchAll(CSS_CLASS)].map((m) => m[1]));
   const steps = [];
-  for (const m of (readDesign(STYLESHEET) ?? '').matchAll(/\[data-gap="([0-9]+)"\]/g)) {
+  for (const m of (css ?? '').matchAll(/\[data-gap="([0-9]+)"\]/g)) {
     if (!steps.includes(m[1])) steps.push(m[1]);
   }
   let primary = '';
@@ -968,19 +1001,36 @@ function designInput() {
     const button = JSON.parse(readDesign(TOKENS) ?? 'null')?.components?.button;
     if (typeof button === 'string') primary = button;
   } catch { /* a tokens.json that is not JSON names no variant */ }
-  return { steps, primary };
+  return { classes, steps, primary };
 }
 
-// markupNote says what the check of a prototype's and a shell's markup left to Odin, or '' when it read none.
+// withoutComments is css with what odin's cssComment matches taken out, the pattern (?s)/\*.*?\*/ of Go: each /* with all
+// up to the first */ after it. A /* that nothing closes stays, with all after it. It is a walk and not that pattern,
+// because a JS pattern reads a stylesheet of comments that nothing closes in a time that grows with the square of its
+// length, and Go's does not: a test holds the two to the same classes.
+function withoutComments(css) {
+  let out = '';
+  let from = 0;
+  for (;;) {
+    const open = css.indexOf('/*', from);
+    const close = open < 0 ? -1 : css.indexOf('*/', open + 2);
+    if (close < 0) return out + css.slice(from);
+    out += css.slice(from, open);
+    from = close + 2;
+  }
+}
+
+// markupNote says which rules the check of a prototype's and a shell's markup did not read, for lack of what they
+// need, or '' when it read no markup or left no rule out.
 function markupNote(ctx) {
+  if (!ctx.markup) return '';
   const notes = [];
-  if (ctx.prototype) notes.push(PROTOTYPE_NOTE);
-  if (ctx.shell) notes.push(SHELL_NOTE);
-  if (notes.length === 0) return '';
-  const { steps, primary } = ctx.design();
+  if (ctx.unjoined) notes.push(JOIN_NOTE);
+  const { classes, steps, primary } = ctx.design();
+  if (classes === null) notes.push(`it found no ${STYLESHEET.join('/')}, so it did not read the classes`);
   if (steps.length === 0) notes.push(`it found no step of data-gap in ${STYLESHEET.join('/')}, so it did not read the value of a data-gap`);
   if (primary === '') notes.push(`it found no button variant in ${TOKENS.join('/')}, so it did not count the primary buttons`);
-  return notes.join('; ');
+  return notes.length === 0 ? '' : `${NOTE}: ${notes.join('; ')}`;
 }
 
 const RULES = {
@@ -1016,11 +1066,11 @@ async function verdict(doc) {
   validators ??= await load();
   const validate = validators(contract);
   let errors;
-  let note = ''; // a prototype or a shell was read: what that check leaves to Odin
+  let note = ''; // a prototype or a shell was read: the rules that check did not read
   if (validate(doc)) {
     // What a rule reads beside the document, and what it read: the design input, once, and whether it read markup.
     let design;
-    const ctx = { prototype: false, shell: false, design: () => (design ??= designInput()) };
+    const ctx = { markup: false, unjoined: false, design: () => (design ??= designInput()) };
     errors = (RULES[contract]?.(doc, ctx)) ?? [];
     note = markupNote(ctx);
   } else errors = (validate.errors ?? []).filter((e) => e.keyword !== 'if').map(sentence);

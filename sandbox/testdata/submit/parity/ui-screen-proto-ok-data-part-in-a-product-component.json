@@ -1,0 +1,15 @@
+{
+  "id": "home",
+  "layout": "A single column on a phone, two columns wider.",
+  "sections": [
+    {
+      "name": "Header",
+      "content": "The Example Studio name and a link to the top."
+    }
+  ],
+  "base_components": [],
+  "product_components": [
+    "photo-grid"
+  ],
+  "prototype": "<main class=\"ds-page\" data-component=\"photo-grid\"><figure data-part=\"tile\"><img class=\"ds-image\" src=\"placeholder.svg\" alt=\"Example Studio\"/></figure></main>"
+}

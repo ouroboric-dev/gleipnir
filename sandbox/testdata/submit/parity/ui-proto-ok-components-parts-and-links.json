@@ -1,0 +1,99 @@
+{
+  "title": "Gallery",
+  "slug": "gallery",
+  "summary": "A family sees its galleries.",
+  "screens": [
+    {
+      "id": "home",
+      "name": "Home",
+      "address": "/home",
+      "purpose": "Lists the galleries.",
+      "layout": "A grid.",
+      "sections": [
+        {
+          "name": "Grid",
+          "content": "One tile per gallery."
+        }
+      ],
+      "base_components": [
+        "card"
+      ],
+      "product_components": [
+        "photo-grid"
+      ],
+      "prototype": "<main class=\"ds-page\" data-component=\"photo-grid\"><figure data-part=\"tile\"><img class=\"ds-image\" src=\"placeholder.svg\" alt=\"Example Studio\"/></figure><a class=\"ds-link\" href=\"viewer.html\">Open</a></main>",
+      "states": [
+        {
+          "id": "not-found",
+          "name": "Not found",
+          "requirement": "A gallery that does not exist shows a not-found page.",
+          "prototype": "<main class=\"ds-page\" data-component=\"photo-grid\"><p data-part=\"tile\">Not found.</p><a class=\"ds-link\" href=\"home.html\">Galleries</a></main>"
+        }
+      ]
+    },
+    {
+      "id": "viewer",
+      "name": "Viewer",
+      "address": "/viewer",
+      "purpose": "Shows one photo.",
+      "layout": "Centred.",
+      "sections": [
+        {
+          "name": "Photo",
+          "content": "The photo."
+        }
+      ],
+      "base_components": [
+        "image"
+      ],
+      "product_components": [],
+      "prototype": "<main class=\"ds-page\"><h1>Example Studio</h1><a class=\"ds-link\" href=\"home.html#top\">Back</a></main>"
+    }
+  ],
+  "flows": [
+    {
+      "from": "home",
+      "to": "viewer",
+      "action": "Press a photo."
+    }
+  ],
+  "components": [
+    {
+      "name": "photo-grid",
+      "purpose": "The photos.",
+      "parts": [
+        {
+          "part": "root",
+          "state": "base",
+          "tokens": [
+            {
+              "property": "gap",
+              "tokens": [
+                "--space-2"
+              ]
+            }
+          ],
+          "layout": [
+            {
+              "property": "display",
+              "value": "grid"
+            }
+          ]
+        },
+        {
+          "part": "tile",
+          "state": "hover",
+          "tokens": [
+            {
+              "property": "box-shadow",
+              "tokens": [
+                "--shadow-card"
+              ]
+            }
+          ],
+          "layout": []
+        }
+      ]
+    }
+  ]
+}
