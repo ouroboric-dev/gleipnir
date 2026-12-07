@@ -1,0 +1,1 @@
+{"screen": "home", "decision": "hold", "findings": [{"widths": [390, 390], "mode": "light", "state": "", "seen": "The link Contact touches the button Book a session.", "change": "Put the link and the button in one ds-row with the gap 3.", "verify": "The link and the button are 8 pixels apart or more."}], "keep": ["The heading Example Studio is the first thing a person reads."]}

@@ -531,6 +531,13 @@ func goVerdict(kind, name string, data []byte) (err error, via string) {
 			// hold none of those, so both readers agree on the rest.
 			err = prototypeProblems(&screen)
 		}
+	case "ui-review":
+		if name == "ui-review-width-float" {
+			// The schema takes 390.0 as the integer 390, as JSON Schema says; Go's decoder refuses 390.0 for an int. The
+			// server follows the schema, so the case is compared with Validate, as check-exit-code-float is.
+			return schema.Validate(schema.ContractUIReview, data), "Validate"
+		}
+		_, err = schema.Decode[schema.UIReview](schema.ContractUIReview, data)
 	case "run-record":
 		// No Go type yet.
 		return schema.Validate(schema.ContractRecord, data), "Validate"
@@ -558,13 +565,14 @@ var kindContracts = map[string]schema.Contract{
 	"check": schema.ContractCheck, "decisions": schema.ContractDecisions, "judgement": schema.ContractJudgement,
 	"retro": schema.ContractRetro, "run-record": schema.ContractRecord, "ui": schema.ContractUI,
 	"ui-outline": schema.ContractUIOutline, "ui-recipes": schema.ContractUIRecipes, "ui-screen": schema.ContractUIScreen,
+	"ui-review": schema.ContractUIReview,
 }
 
 func kindOf(base string) string {
 	if strings.HasPrefix(base, "run-record-") {
 		return "run-record"
 	}
-	for _, k := range []string{"ui-outline", "ui-recipes", "ui-screen"} {
+	for _, k := range []string{"ui-outline", "ui-recipes", "ui-screen", "ui-review"} {
 		if strings.HasPrefix(base, k+"-") {
 			return k
 		}
@@ -691,6 +699,48 @@ func TestSubmitHasEverySchemaTitledAsAContract(t *testing.T) {
 		}
 		if !strings.Contains(block[1], "'"+string(m[1])+"': '"+filepath.Base(f)+"'") {
 			t.Errorf("%s is titled %s, and ygg-submit's CONTRACTS table has no entry for it", filepath.Base(f), m[1])
+		}
+	}
+}
+
+// The JSON Schema of a review does not say that a hold names a finding and a pass names none: gungnir's UIReview.Check
+// does. ygg-submit holds the same rule and gives gungnir's own reason, so the session reads in its tool what Odin would
+// answer after it. A blocked review is not checked, there as here.
+func TestSubmitHoldsTheReviewRuleInGungnirsWords(t *testing.T) {
+	submitLayout(t)
+	dir := t.TempDir()
+	const contract = "ygg.ui-review/v1"
+	const finding = `{"widths":[390],"mode":"light","state":"","seen":"The name Example Studio touches the side of the window.",` +
+		`"change":"Put the name in the ds-page.","verify":"The name is 12 pixels from the side or more."}`
+	for name, c := range map[string]struct{ doc, want string }{
+		"a hold with no finding": {`{"screen":"home","decision":"hold","findings":[]}`, "/findings: a hold names at least one finding"},
+		"a hold with no list":    {`{"screen":"home","decision":"hold","keep":["The heading Example Studio."]}`, "/findings: a hold names at least one finding"},
+		"a pass with a finding":  {`{"screen":"home","decision":"pass","findings":[` + finding + `]}`, "/findings: a pass holds no finding; what is no reason to hold goes in notes"},
+	} {
+		_, err := schema.Decode[schema.UIReview](schema.ContractUIReview, []byte(c.doc))
+		var ve *schema.ValidationError
+		if !errors.As(err, &ve) || len(ve.Errors) != 1 || ve.Errors[0] != c.want {
+			t.Fatalf("%s: gungnir says %v; the test expects the one reason %q", name, err, c.want)
+		}
+		if err := schema.Validate(schema.ContractUIReview, []byte(c.doc)); err != nil {
+			t.Fatalf("%s: the schema itself refuses the document, so the rule is not what is tested: %v", name, err)
+		}
+		r := verdict(t, dir, contract, []byte(c.doc))
+		lines := strings.Split(r.text(), "\n")
+		if !r.IsError || len(lines) != 2 || lines[1] != ve.Errors[0] {
+			t.Errorf("%s: ygg-submit says %+v; want a refusal whose one reason is gungnir's %q", name, r, ve.Errors[0])
+		}
+	}
+	for name, doc := range map[string]string{
+		"a pass with no list":                        `{"screen":"home","decision":"pass"}`,
+		"a hold with a finding":                      `{"screen":"home","decision":"hold","findings":[` + finding + `]}`,
+		"a blocked review that says hold and no why": `{"blocked":{"reason":"No picture was attached."},"screen":"home","decision":"hold"}`,
+	} {
+		if _, err := schema.Decode[schema.UIReview](schema.ContractUIReview, []byte(doc)); err != nil {
+			t.Fatalf("%s: gungnir refuses it: %v", name, err)
+		}
+		if r := verdict(t, dir, contract, []byte(doc)); r.IsError || r.text() != "accepted: the document is a valid "+contract {
+			t.Errorf("%s: ygg-submit says %+v; want the plain acceptance", name, r)
 		}
 	}
 }
