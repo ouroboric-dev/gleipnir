@@ -27,7 +27,9 @@ const MAX_NOTES = 200;
 const MAX_MESSAGE = 4000; // gungnir.MaxClaim: a failure's message becomes a finding's claim
 const MAX_DOC = 768 * 1024; // under checks.MaxResult, the most of a result Odin reads
 const MAX_ID = 1000;
-const KINDS = ['test', 'lint', 'type', 'build', 'scan', 'policy', 'other'];
+// service: a service that the sandbox gives the check did not answer (spec §9.5). Such a failure is the
+// sandbox's, not the work's: Odin runs the check once more and never gives it to the implementer.
+const KINDS = ['test', 'lint', 'type', 'build', 'scan', 'policy', 'service', 'other'];
 
 class Refuse extends Error {}
 

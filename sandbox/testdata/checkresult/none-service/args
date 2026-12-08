@@ -1,0 +1,12 @@
+--check
+integration
+--exit
+1
+--duration-ms
+60000
+--format
+none
+--kind
+service
+--message
+postgres at postgres:5432 did not answer in 60s

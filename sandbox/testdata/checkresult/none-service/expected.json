@@ -1,0 +1,13 @@
+{
+  "check": "integration",
+  "passed": false,
+  "exit_code": 1,
+  "timed_out": false,
+  "duration_ms": 60000,
+  "failures": [
+    {
+      "kind": "service",
+      "message": "postgres at postgres:5432 did not answer in 60s"
+    }
+  ]
+}
