@@ -1372,6 +1372,10 @@ func TestTrackerSeesTheAcceptanceOfEveryContract(t *testing.T) {
 	}
 	// A prototype that passes the check, so that the note is there.
 	docs["ygg.ui-screen/v1"] = screenWith(t, `<main class="ds-page" data-component="card"><a href="#top">Example Studio</a></main>`, nil)
+	// The graph editor's documents: gungnir has no case file for them, and no session returns them.
+	docs["ygg.graph-view/v1"] = []byte(`{"pack":{"name":"software","version":"1","dir":"/graphs/software","design_input":false},` +
+		`"text":"","nodes":[],"refs":[],"verdict":{"contract":{"ok":true}}}`)
+	docs["ygg.graph-store/v1"] = []byte(`{"graphs_dir":"/graphs","packs":[],"roles":[],"realms":[]}`)
 	for _, c := range schema.Contracts() {
 		contract := string(c)
 		data, ok := docs[contract]
