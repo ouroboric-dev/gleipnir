@@ -46,6 +46,8 @@ const CONTRACTS = {
   'ygg.run-record/v1': 'run-record.schema.json',
   'ygg.graph-view/v1': 'graph-view.schema.json',
   'ygg.graph-store/v1': 'graph-store.schema.json',
+  'ygg.run-view/v1': 'run-view.schema.json',
+  'ygg.run-list/v1': 'run-list.schema.json',
 };
 
 const TOOLS = [
