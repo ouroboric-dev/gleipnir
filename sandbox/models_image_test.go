@@ -20,7 +20,7 @@ import (
 // entrypoint. The image itself is built by the founder's first start, on a GPU host; here BuildModels runs against
 // the fake engine.
 
-const llamaCommit = "4c3c5810f87efe177949f1b85ae509d38a2a311f" // ggml-org/llama.cpp 4c3c581, the spike's build
+const llamaCommit = "59b716523f1ba73be12a9f0f51eb4c072b7fa523" // ggml-org/llama.cpp tag b12973, the first pin with Qwen4
 
 func TestModelsImageTagFollowsItsFiles(t *testing.T) {
 	tag := ModelsImage()
@@ -91,6 +91,8 @@ func TestModelsContainerfilePinsItsBases(t *testing.T) {
 		`test "$(git rev-parse HEAD)" = "${LLAMA_CPP_COMMIT}"`,
 		"-DGGML_CUDA=ON",
 		"-DCMAKE_CUDA_ARCHITECTURES=${CUDA_ARCH}",
+		"ARG BUILD_JOBS=\n",
+		`-j"${BUILD_JOBS:-$(nproc)}"`,
 		"COPY modelgate/main.go",
 		"COPY models-entrypoint.sh",
 	} {

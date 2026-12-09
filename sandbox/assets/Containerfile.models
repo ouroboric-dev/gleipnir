@@ -13,7 +13,9 @@ ARG GO_IMAGE=docker.io/library/golang:1.26.11-bookworm@sha256:ea47ee45f1284d60f9
 
 FROM ${CUDA_DEVEL_IMAGE} AS llama
 ARG CUDA_ARCH=89
-ARG LLAMA_CPP_COMMIT=4c3c5810f87efe177949f1b85ae509d38a2a311f
+ARG LLAMA_CPP_COMMIT=59b716523f1ba73be12a9f0f51eb4c072b7fa523
+# BUILD_JOBS is the number of compile jobs; empty uses every core. It never reaches the image, so it is not in the tag.
+ARG BUILD_JOBS=
 RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates cmake build-essential \
  && rm -rf /var/lib/apt/lists/*
 # The commit by its full hash, checked after the checkout.
@@ -28,7 +30,7 @@ RUN cd /src/llama.cpp \
       -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF -DLLAMA_OPENSSL=OFF \
       -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF \
       -DCMAKE_EXE_LINKER_FLAGS=-Wl,--allow-shlib-undefined \
- && cmake --build build --config Release --target llama-server -j"$(nproc)" \
+ && cmake --build build --config Release --target llama-server -j"${BUILD_JOBS:-$(nproc)}" \
  && mkdir -p /opt/llama/bin /opt/llama/lib \
  && cp build/bin/llama-server /opt/llama/bin/ \
  && find build -name '*.so*' -exec cp -P {} /opt/llama/lib/ \;
