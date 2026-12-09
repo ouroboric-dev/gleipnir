@@ -1375,7 +1375,17 @@ func TestTrackerSeesTheAcceptanceOfEveryContract(t *testing.T) {
 	// The graph editor's documents: gungnir has no case file for them, and no session returns them.
 	docs["ygg.graph-view/v1"] = []byte(`{"pack":{"name":"software","version":"1","dir":"/graphs/software","design_input":false},` +
 		`"text":"","nodes":[],"refs":[],"verdict":{"contract":{"ok":true}}}`)
-	docs["ygg.graph-store/v1"] = []byte(`{"graphs_dir":"/graphs","packs":[],"roles":[],"realms":[]}`)
+	docs["ygg.graph-store/v1"] = []byte(`{"graphs_dir":"/graphs","packs":[],"roles":[],"realms":[],` +
+		`"about":{"kinds":{},"fields":{},"sources":{},"contracts":{}}}`)
+	// The run view's documents, the same: gungnir has no case file for them, and no session returns them.
+	docs["ygg.run-view/v1"] = []byte(`{"run":{"id":"r1","graph":"software","graph_version":"1","mode":"run","status":"done","state":"done",` +
+		`"lock":"free","created":"2026-01-01T00:00:00Z","updated":"2026-01-01T00:00:00Z","time":{"ms":0},` +
+		`"waiting_for_person":{"ms":0},"stopped_time":{"ms":0},` +
+		`"usage":{"in_tok":0,"out_tok":0,"cache_tok":0,"turns":0,"cost_usd":0,"cost_estimated":false},"position":0},` +
+		`"pack":{"name":"software","version":"1","dir":"/graphs/software","state":"same"},` +
+		`"nodes":[],"tasks":[],"task_counts":{"total":0,"todo":0,"doing":0,"done":0,"blocked":0},` +
+		`"sessions":[],"unplaced":[],"ledger":{"lines":0,"unreadable":0}}`)
+	docs["ygg.run-list/v1"] = []byte(`{"project":"example","runs":[]}`)
 	for _, c := range schema.Contracts() {
 		contract := string(c)
 		data, ok := docs[contract]
