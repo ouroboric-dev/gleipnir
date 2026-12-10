@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -108,6 +109,9 @@ func Validate(g Generated, spec gungnir.SandboxSpec, c Config) error {
 		scanService(name, svc, say)
 	}
 	scanNetworks(cf, spec, say)
+	if spec.ReadOnly {
+		scanReadOnly(services, spec, say)
+	}
 
 	if len(problems) == 0 {
 		problems = append(problems, differences(g, spec, c)...)
@@ -143,6 +147,27 @@ func scanService(name string, svc map[string]any, say func(string, ...any)) {
 			}
 		}
 	}
+}
+
+// scanReadOnly refuses a read-only sandbox (a loop's reviewer's) whose work container mounts the leaf without ro, or
+// does not mount it: on its own, apart from the comparison with what the factory renders, so the rule holds whatever
+// else the files say.
+func scanReadOnly(services map[string]any, spec gungnir.SandboxSpec, say func(string, ...any)) {
+	target := Root + "/" + spec.Layout().Leaf
+	work, _ := services["work"].(map[string]any)
+	vols, _ := work["volumes"].([]any)
+	for _, v := range vols {
+		s, _ := v.(string)
+		parts := strings.Split(s, ":")
+		if len(parts) < 2 || parts[1] != target {
+			continue
+		}
+		if len(parts) < 3 || !slices.Contains(strings.Split(parts[2], ","), "ro") {
+			say("compose.yaml: the read-only sandbox mounts the leaf read-write (%q)", s)
+		}
+		return
+	}
+	say("compose.yaml: the read-only sandbox does not mount its leaf at %s", target)
 }
 
 // scanNetworks refuses a declared network that joins one the factory did not make: one with external

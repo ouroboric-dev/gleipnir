@@ -174,8 +174,13 @@ func literalEnv(env map[string]string) map[string]string {
 }
 
 // workVolumes are the work container's mounts: the leaf read-write and its git dir read-only, mirrored
-// under Root; for a scratch folder, the folder alone.
+// under Root; for a scratch folder, the folder alone. A read-only spec, a loop's reviewer's (change
+// reviewers-side-by-side), mounts both read-only and relabels neither: the leaf's own sandbox, which may run beside
+// it, keeps the private label (:Z) a second relabel would take from it where SELinux enforces.
 func workVolumes(spec gungnir.SandboxSpec, l gungnir.Layout, leaf, git string) []string {
+	if spec.ReadOnly {
+		return []string{leaf + ":" + Root + "/" + l.Leaf + ":ro", git + ":" + Root + "/" + l.GitDir + ":ro"}
+	}
 	vols := []string{leaf + ":" + Root + "/" + l.Leaf + ":Z"}
 	if !spec.Scratch {
 		vols = append(vols, git+":"+Root+"/"+l.GitDir+":ro,Z")
