@@ -539,6 +539,37 @@ func TestUpGivesUpAfterTwoHungAttempts(t *testing.T) {
 	}
 }
 
+// Rootless podman sometimes fails a start with an OCI runtime error when other sandboxes start in the same instant
+// ("crun: mount devpts to dev/pts: Invalid argument"), and the next start succeeds (B-369): it is cleaned up and tried
+// once more, as a hung start is.
+func TestUpRetriesAnOCIRuntimeErrorOnce(t *testing.T) {
+	d, log, sp := fakeEngine(t)
+	oci := "echo 'Error: unable to start container \"x\": crun: mount `devpts` to `dev/pts`: Invalid argument: OCI runtime error' >&2\nexit 1\n"
+	scriptDevcontainer(t, d, "if [ \"$n\" -eq 1 ]; then\n"+oci+"fi\n"+stubSuccess)
+	env, err := d.Up(context.Background(), sp)
+	if err != nil || env.Container != "work123" {
+		t.Fatalf("Up() = %+v, %v; want success on the second attempt", env, err)
+	}
+	if n := upCalls(t, log); n != 2 {
+		t.Errorf("devcontainer up ran %d times; want 2", n)
+	}
+	if !strings.Contains(logOf(t, log), "podman rm -f -t 2") {
+		t.Error("the failed attempt was not cleaned up before the retry")
+	}
+}
+
+func TestUpGivesUpAfterTwoOCIRuntimeErrors(t *testing.T) {
+	d, log, sp := fakeEngine(t)
+	scriptDevcontainer(t, d, "echo 'crun: mount `devpts` to `dev/pts`: Invalid argument: OCI runtime error' >&2\nexit 1\n")
+	_, err := d.Up(context.Background(), sp)
+	if err == nil || !strings.Contains(err.Error(), "second attempt") || !strings.Contains(err.Error(), "OCI runtime error") {
+		t.Errorf("Up() = %v; want an error naming the second attempt and the engine's error", err)
+	}
+	if n := upCalls(t, log); n != 2 {
+		t.Errorf("devcontainer up ran %d times; want 2", n)
+	}
+}
+
 func TestUpDoesNotRetryAFailureThatIsNotATimeout(t *testing.T) {
 	d, log, sp := fakeEngine(t)
 	scriptDevcontainer(t, d, "echo broken >&2\nexit 1\n")
