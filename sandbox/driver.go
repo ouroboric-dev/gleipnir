@@ -153,6 +153,8 @@ func (d *Driver) Up(ctx context.Context, spec gungnir.SandboxSpec) (gungnir.Env,
 	env := gungnir.Env{Name: spec.Name, Project: project, Workdir: Root + "/" + spec.Layout().Leaf}
 	// A start sometimes hangs at compose up for no known cause and the next one succeeds in
 	// seconds (sandbox spike, item 1): an attempt that times out is cleaned up and tried once more.
+	// So is one that rootless podman fails with an OCI runtime error, as it sometimes does when other
+	// sandboxes start in the same instant ("crun: mount devpts to dev/pts: Invalid argument", B-369).
 	var out []byte
 	for attempt := 1; ; attempt++ {
 		upCtx, cancel := context.WithTimeout(ctx, d.UpTimeout)
@@ -160,14 +162,18 @@ func (d *Driver) Up(ctx context.Context, spec gungnir.SandboxSpec) (gungnir.Env,
 			"--workspace-folder", spec.Leaf, "--config", g.Devcontainer, "--user-data-folder", filepath.Join(g.Dir, "data"),
 			"--skip-post-create", "--default-user-env-probe", "none", "--mount-workspace-git-root=false", "--log-format", "json")
 		timedOut := err != nil && upCtx.Err() != nil && ctx.Err() == nil
+		runtimeErr := err != nil && !timedOut && ctx.Err() == nil && strings.Contains(err.Error(), "OCI runtime error")
 		cancel()
 		if err == nil {
 			break
 		}
 		d.Down(context.WithoutCancel(ctx), env)
-		if !timedOut || attempt == 2 {
-			if timedOut {
+		if !(timedOut || runtimeErr) || attempt == 2 {
+			switch {
+			case timedOut:
 				err = fmt.Errorf("devcontainer up timed out after %s on the second attempt too: %w", d.UpTimeout, err)
+			case runtimeErr:
+				err = fmt.Errorf("devcontainer up failed with an OCI runtime error on the second attempt too: %w", err)
 			}
 			return gungnir.Env{}, err
 		}
