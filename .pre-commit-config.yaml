@@ -28,3 +28,8 @@ repos:
     rev: v1.38.0
     hooks:
       - id: yamllint
+  - repo: https://github.com/ouroboric-dev/ouroboric
+    rev: v0.1.0
+    hooks:
+      - id: check-standards
+        args: [--root, ouroboric-dev/ouroboric]
