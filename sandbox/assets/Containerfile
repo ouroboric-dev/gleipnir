@@ -26,7 +26,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certifi
 # so node reads it as a module whatever its version's detection of syntax is.
 # Its own prefix: a local install into /opt/ygg/lib would prune the CLIs, which sit in /opt/ygg/lib/node_modules.
 COPY submit/ /opt/ygg/lib/ygg-submit/
-RUN npm ci --prefix /opt/ygg/lib/ygg-submit --no-audit --no-fund \
+RUN npm ci --prefix /opt/ygg/lib/ygg-submit --ignore-scripts --no-audit --no-fund \
  && npm cache clean --force
 COPY ygg-submit.mjs /opt/ygg/bin/ygg-submit.mjs
 COPY schemas /opt/ygg/schemas

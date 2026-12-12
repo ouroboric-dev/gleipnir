@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -47,7 +49,8 @@ func TestTheFactoryLayerIsPinned(t *testing.T) {
 	if strings.Contains(containerfile, "@latest") || strings.Contains(containerfile, "ANTHROPIC_API_KEY") {
 		t.Error("the Containerfile uses a floating version or names an API key")
 	}
-	for _, want := range []string{"npm ci --prefix /opt/ygg/lib/ygg-submit", "COPY submit/ ", "/opt/ygg/bin/ygg-submit", "/opt/ygg/schemas"} {
+	// --ignore-scripts: no package of the pinned tree runs code of its own at install.
+	for _, want := range []string{"npm ci --prefix /opt/ygg/lib/ygg-submit --ignore-scripts ", "COPY submit/ ", "/opt/ygg/bin/ygg-submit", "/opt/ygg/schemas"} {
 		if !strings.Contains(containerfile, want) {
 			t.Errorf("the Containerfile lacks %q", want)
 		}
@@ -61,6 +64,43 @@ func TestTheLockFilePinsAjv(t *testing.T) {
 	for name, body := range map[string]string{"package.json": submitPackage, "package-lock.json": submitLock} {
 		if !strings.Contains(body, `"name": "ygg-submit-validator"`) || strings.Contains(body, "test-deps") {
 			t.Errorf("%s does not name the package ygg-submit-validator", name)
+		}
+	}
+}
+
+// ygg-submit's reader of an API contract's text is the yaml package at an exact version, with no dependency, so the
+// image's npm ci installs it and nothing under it, and nothing is fetched when the tool runs.
+func TestTheLockFilePinsYAML(t *testing.T) {
+	if !strings.Contains(submitPackage, `"yaml": "`+YAMLVersion+`"`) {
+		t.Errorf("package.json does not pin yaml %s exactly", YAMLVersion)
+	}
+	var lock struct {
+		Packages map[string]struct {
+			Version      string            `json:"version"`
+			Resolved     string            `json:"resolved"`
+			Integrity    string            `json:"integrity"`
+			License      string            `json:"license"`
+			Dependencies map[string]string `json:"dependencies"`
+		} `json:"packages"`
+	}
+	if err := json.Unmarshal([]byte(submitLock), &lock); err != nil {
+		t.Fatal(err)
+	}
+	y, ok := lock.Packages["node_modules/yaml"]
+	if !ok || y.Version != YAMLVersion || y.License != "ISC" || len(y.Dependencies) != 0 {
+		t.Errorf("the lock holds yaml %+v; want %s, ISC, with no dependency", y, YAMLVersion)
+	}
+	// The tree is ajv with its four dependencies, and yaml: a package more is a change to review, not a refresh.
+	want := []string{"node_modules/ajv", "node_modules/fast-deep-equal", "node_modules/fast-uri", "node_modules/json-schema-traverse", "node_modules/require-from-string", "node_modules/yaml"}
+	if got := slices.Sorted(maps.Keys(lock.Packages)); !slices.Equal(got, append([]string{""}, want...)) {
+		t.Errorf("the lock holds the packages %q; want the root and %q", got, want)
+	}
+	for name, p := range lock.Packages {
+		if name == "" {
+			continue
+		}
+		if !strings.HasPrefix(p.Resolved, "https://registry.npmjs.org/") || !strings.HasPrefix(p.Integrity, "sha512-") {
+			t.Errorf("%s is not pinned to the registry with a sha512 integrity: %+v", name, p)
 		}
 	}
 }

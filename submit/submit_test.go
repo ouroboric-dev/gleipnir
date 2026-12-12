@@ -86,6 +86,39 @@ func TestADocumentIsTheOutputWholeOrTheDraftFile(t *testing.T) {
 	}
 }
 
+// An openapi_file is the text of an API contract (ygg.contract/v1): the document is {"openapi": the file's bytes},
+// read under the rules of a draft, which must be UTF-8 and are kept as they are, a byte-order mark too.
+func TestAnOpenAPIFileIsTheTextOfTheContract(t *testing.T) {
+	const text = "\ufeffopenapi: 3.1.0\ninfo: {title: \"A \\\\ API\", version: 0.1.0}\npaths: {}\n"
+	r := &reader{out: text}
+	doc, err := Document(context.Background(), r, json.RawMessage(`{"openapi_file":"./out/openapi.yaml"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]string
+	if err := json.Unmarshal(doc, &got); err != nil || len(got) != 1 || got["openapi"] != text {
+		t.Errorf("the document = %s, %v; want {\"openapi\": the file's text}", doc, err)
+	}
+	if len(r.got) != 1 || !isGuardedRead(r.got[0].Argv, "out/openapi.yaml") {
+		t.Errorf("the read = %+v", r.got)
+	}
+	for name, c := range map[string]struct {
+		r     *reader
+		input string
+	}{
+		"not UTF-8":      {&reader{out: "openapi: caf\xe9\n"}, `{"openapi_file":"out/openapi.yaml"}`},
+		"outside out/":   {&reader{out: text}, `{"openapi_file":"../openapi.yaml"}`},
+		"with a file":    {&reader{out: text}, `{"openapi_file":"out/openapi.yaml","file":"out/c.json"}`},
+		"not a string":   {&reader{out: text}, `{"openapi_file":["out/openapi.yaml"]}`},
+		"an empty file":  {&reader{}, `{"openapi_file":"out/openapi.yaml"}`},
+		"over the limit": {&reader{out: strings.Repeat("x", MaxFile+1)}, `{"openapi_file":"out/openapi.yaml"}`},
+	} {
+		if doc, err := Document(context.Background(), c.r, json.RawMessage(c.input)); err == nil {
+			t.Errorf("%s: %s; want an error", name, doc)
+		}
+	}
+}
+
 func TestADraftPathFollowsTheServersRules(t *testing.T) {
 	for _, file := range []string{"", "/out/a.json", "../out/a.json", "out/../a.json", "out/a/../../b", "a.json", "out", "out/", "outer/a.json", "out/a\x00.json", "-c/out/a"} {
 		r := &reader{out: "{}"}
