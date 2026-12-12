@@ -250,11 +250,12 @@ func TestSubmitAnswersTheProtocol(t *testing.T) {
 			t.Errorf("%s's input schema = %v; want a closed object", name, sch)
 		}
 	}
-	if props, _ := byName["submit"]["properties"].(map[string]any); props["output"] == nil || props["file"] == nil || byName["submit"]["required"] != nil {
-		t.Errorf("submit's input schema = %v; want optional output and file", byName["submit"])
+	if props, _ := byName["submit"]["properties"].(map[string]any); props["output"] == nil || props["file"] == nil || props["openapi_file"] == nil || byName["submit"]["required"] != nil {
+		t.Errorf("submit's input schema = %v; want optional output, file and openapi_file", byName["submit"])
 	}
-	if props, _ := byName["check"]["properties"].(map[string]any); props["file"] == nil || byName["check"]["required"] == nil {
-		t.Errorf("check's input schema = %v; want a required file", byName["check"])
+	// check takes one of file and openapi_file, which the server holds it to (TestSubmitTakesTheContractAsAYAMLFile).
+	if props, _ := byName["check"]["properties"].(map[string]any); props["file"] == nil || props["openapi_file"] == nil || len(props) != 2 {
+		t.Errorf("check's input schema = %v; want file and openapi_file", byName["check"])
 	}
 	if got[3].Error != nil || string(got[3].Result) != "{}" {
 		t.Errorf("ping = %+v", got[3])
@@ -721,6 +722,8 @@ func goVerdict(kind, name string, data []byte, d parityDesign) (err error, via s
 			return schema.Validate(schema.ContractUIReview, data), "Validate"
 		}
 		_, err = schema.Decode[schema.UIReview](schema.ContractUIReview, data)
+	case "contract":
+		_, err = schema.Decode[schema.APIContract](schema.ContractAPI, data)
 	case "run-record":
 		// No Go type yet.
 		return schema.Validate(schema.ContractRecord, data), "Validate"
@@ -755,7 +758,7 @@ var kindContracts = map[string]schema.Contract{
 	"check": schema.ContractCheck, "decisions": schema.ContractDecisions, "judgement": schema.ContractJudgement,
 	"retro": schema.ContractRetro, "run-record": schema.ContractRecord, "ui": schema.ContractUI,
 	"ui-outline": schema.ContractUIOutline, "ui-recipes": schema.ContractUIRecipes, "ui-screen": schema.ContractUIScreen,
-	"ui-review": schema.ContractUIReview,
+	"ui-review": schema.ContractUIReview, "contract": schema.ContractAPI,
 }
 
 func kindOf(base string) string {
@@ -797,14 +800,17 @@ var wordedApart = map[string]bool{
 	"ui-bad-function": true, "ui-recipes-bad-function": true,
 }
 
-var notWellFormed = regexp.MustCompile(`(: the markup is not well-formed XHTML)\b.*$`)
+var (
+	notWellFormed = regexp.MustCompile(`(: the markup is not well-formed XHTML)\b.*$`)
+	notYAML       = regexp.MustCompile(`(: the document does not parse as YAML): .*$`)
+)
 
-// sameWords removes from a reason what the two readers word apart, on purpose: markup that is not well formed is
-// refused by each with the words of its own reader.
+// sameWords removes from a reason what the two readers word apart, on purpose: markup that is not well formed, and an
+// API contract's text that is not YAML, are refused by each with the words of its own parser.
 func sameWords(reasons []string) []string {
 	out := make([]string, len(reasons))
 	for i, r := range reasons {
-		out[i] = notWellFormed.ReplaceAllString(r, "$1")
+		out[i] = notYAML.ReplaceAllString(notWellFormed.ReplaceAllString(r, "$1"), "$1")
 	}
 	slices.Sort(out)
 	return slices.Compact(out)
@@ -908,6 +914,166 @@ func TestSubmitAgreesWithGungnir(t *testing.T) {
 		}
 	}
 	t.Logf("compared %d fixtures of gungnir and %d parity cases", counts[dirs[0]], counts[dirs[1]])
+}
+
+// contractWith is a valid API contract whose one error answer gives its reason code the values of enum, each a line
+// of a YAML list, followed by a comment of pad.
+func contractWith(enum []string, pad string) string {
+	var b strings.Builder
+	b.WriteString("openapi: 3.1.0\ninfo: {title: Example Studio API, version: 0.1.0}\npaths:\n  /api/healthz:\n    get:\n" +
+		"      operationId: getHealth\n      responses:\n        \"200\": {description: The server is up.}\n" +
+		"        \"503\":\n          description: Down.\n          content:\n            application/json:\n              schema:\n" +
+		"                type: object\n                required: [code]\n                properties:\n                  code:\n" +
+		"                    type: string\n                    enum:\n")
+	for _, v := range enum {
+		b.WriteString("                      - " + v + "\n")
+	}
+	if pad != "" {
+		b.WriteString("# " + pad + "\n")
+	}
+	return b.String()
+}
+
+// What the parity cases cannot hold as files, read by both readers: which values of an enum are strings, as go-yaml
+// resolves a plain scalar (each case beside a string value, so the one value decides), and the limit of the text in
+// bytes, which a text of two-byte characters passes in characters and not in bytes.
+func TestSubmitReadsAContractAsGungnirDoes(t *testing.T) {
+	submitLayout(t)
+	limit := schema.MaxAPIContractBytes
+	base := contractWith([]string{"refused"}, "")
+	cases := map[string]string{
+		"at the limit of bytes":    contractWith([]string{"refused"}, strings.Repeat("e", limit-len(base)-3)),
+		"one byte over the limit":  contractWith([]string{"refused"}, strings.Repeat("e", limit-len(base)-2)),
+		"over in bytes, not chars": contractWith([]string{"refused"}, strings.Repeat("é", limit/2)),
+	}
+	for _, v := range []string{
+		"yes", "no", "on", "off", "y", "~", "null", "Null", "NULL", "nULL", "true", "True", "tRUE", "false",
+		"0", "-0", "+1", "08", "017", "0x1F", "0x", "1_000", "_1", "1__0", "0x_1F", ".5", "._5", ".5_5", ".5e3", "1.", "+.5",
+		"1e400", "-1e400", "1e-400", ".inf", ".iNf", "+.inf", "-.Inf", ".nan", "-", "+", "+-1",
+		"9223372036854775807", "9223372036854775808", "-9223372036854775809", "18446744073709551615", "18446744073709551616",
+		"0b101", "-0b101", "0o17", "0o+00", "0o_-24", "-0o+1", "0b" + strings.Repeat("1", 64), "0b" + strings.Repeat("1", 65),
+		"2026-12-12", "2024-2-29", "2026-2-29", "2026-13-01", "2026-12-12T10:00:00Z", "2026-12-12t10:00:00Z",
+		"2026-12-12 10:00:00", "2026-12-12 10:00:00Z", "2026-12-12T10:00:00", "2026-12-12T10:00:00.5+01:00", "20261-12-12",
+		"1:20", "190:20:30", "!!str 08", "!!str yes", "!!int 1", "!!float 1", "\"08\"", "'yes'", "<<",
+	} {
+		cases["the value "+v] = contractWith([]string{"refused", v}, "")
+	}
+	names := slices.Sorted(maps.Keys(cases))
+	var requests []map[string]any
+	for i, name := range names {
+		requests = append(requests, call(i, "submit", map[string]any{"output": map[string]any{"openapi": cases[name]}}))
+	}
+	got := serve(t, t.TempDir(), string(schema.ContractAPI), requests...)
+	for i, name := range names {
+		data, err := json.Marshal(schema.APIContract{OpenAPI: cases[name]})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, want := schema.Decode[schema.APIContract](schema.ContractAPI, data)
+		r := toolOf(t, got[i])
+		if (want == nil) == r.IsError {
+			t.Errorf("%s: gungnir says %v; ygg-submit says %s", name, want, r.text())
+			continue
+		}
+		// The schema's own errors are worded by each validator, so only a rule's reasons are compared.
+		var ve *schema.ValidationError
+		if want == nil || !errors.As(want, &ve) || schema.Validate(schema.ContractAPI, data) != nil {
+			continue
+		}
+		if theirs, ours := sameWords(ve.Errors), sameWords(reasonsOf(r.text())); !slices.Equal(theirs, ours) {
+			t.Errorf("%s: the reasons differ.\ngungnir:    %q\nygg-submit: %q", name, theirs, ours)
+		}
+	}
+	for _, name := range []string{"at the limit of bytes", "the value refused"} {
+		if _, ok := cases[name]; ok && toolOf(t, got[slices.Index(names, name)]).IsError {
+			t.Errorf("%s: refused; the case is valid", name)
+		}
+	}
+}
+
+// The contract step writes its document as out/openapi.yaml and hands it in as it is, so no character of it is retyped
+// into a JSON string: check and submit take openapi_file and read the file as the text of {"openapi": ...}. The text is
+// the file's bytes, a byte-order mark kept, and must be UTF-8. Odin's adapters read it the same way (submit.Document).
+func TestSubmitTakesTheContractAsAYAMLFile(t *testing.T) {
+	submitLayout(t)
+	read := func(name string) string {
+		data, err := os.ReadFile(filepath.Join(gungnirTestdata(t), name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var c schema.APIContract
+		if err := json.Unmarshal(data, &c); err != nil {
+			t.Fatal(err)
+		}
+		return c.OpenAPI
+	}
+	good, bad := read("contract-ok-content-smoke.json"), read("contract-bad-check-409.json")
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "out", "api"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string]string{"openapi.yaml": good, "api/bad.yaml": bad, "bom.yaml": "\ufeff" + good, "latin1.yaml": good + "# caf\xe9\n"} {
+		if err := os.WriteFile(filepath.Join(dir, "out", name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const contract = string(schema.ContractAPI)
+	got := serve(t, dir, contract,
+		call(1, "check", map[string]any{"openapi_file": "out/openapi.yaml"}),
+		call(2, "submit", map[string]any{"openapi_file": "out/openapi.yaml"}),
+		call(3, "check", map[string]any{"openapi_file": "out/api/bad.yaml"}),
+		call(4, "submit", map[string]any{"openapi_file": "out/bom.yaml"}),
+		call(5, "check", map[string]any{"openapi_file": "out/latin1.yaml"}),
+		call(6, "check", map[string]any{"openapi_file": "../openapi.yaml"}),
+		call(7, "submit", map[string]any{"openapi_file": "out/openapi.yaml", "output": map[string]any{}}),
+		call(8, "check", map[string]any{"openapi_file": "out/openapi.yaml", "file": "out/openapi.yaml"}),
+		call(9, "check", map[string]any{}),
+	)
+	for id := 1; id <= 2; id++ {
+		if r := toolOf(t, got[id]); r.IsError || r.text() != "accepted: the document is a valid "+contract {
+			t.Errorf("call %d: %+v; want accepted", id, r)
+		}
+	}
+	// The file's refusal is gungnir's, of the same text.
+	_, want := schema.Decode[schema.APIContract](schema.ContractAPI, mustJSON(t, schema.APIContract{OpenAPI: bad}))
+	var ve *schema.ValidationError
+	if !errors.As(want, &ve) {
+		t.Fatalf("gungnir accepts the bad case: %v", want)
+	}
+	if r := toolOf(t, got[3]); !r.IsError || !slices.Equal(reasonsOf(r.text()), ve.Errors) {
+		t.Errorf("the bad file: %q; want gungnir's %q", r.text(), ve.Errors)
+	}
+	// A byte-order mark is kept, as Odin keeps the bytes: the text then does not start with openapi:, and both refuse it
+	// or take it alike.
+	_, bom := schema.Decode[schema.APIContract](schema.ContractAPI, mustJSON(t, schema.APIContract{OpenAPI: "\ufeff" + good}))
+	if r := toolOf(t, got[4]); r.IsError != (bom != nil) {
+		t.Errorf("a file with a byte-order mark: %q; gungnir says %v", r.text(), bom)
+	}
+	for id, want := range map[int]string{
+		5: "out/latin1.yaml is not UTF-8 text",
+		6: "may not hold a .. segment",
+		7: "submit takes one of output, file and openapi_file",
+		8: "check takes one of file and openapi_file",
+		9: "check takes one of file and openapi_file",
+	} {
+		if r := toolOf(t, got[id]); !r.IsError || !strings.Contains(r.text(), want) {
+			t.Errorf("call %d: %q; want a refusal that says %q", id, r.text(), want)
+		}
+	}
+	// Another contract has no openapi field to put the text in.
+	other := serve(t, dir, "ygg.plan/v1", call(1, "submit", map[string]any{"openapi_file": "out/openapi.yaml"}))
+	if r := toolOf(t, other[1]); !r.IsError || !strings.Contains(r.text(), "openapi_file is for ygg.contract/v1") {
+		t.Errorf("openapi_file in a plan session: %q; want a refusal", r.text())
+	}
+}
+
+func mustJSON(t *testing.T, v any) []byte {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
 }
 
 // ygg-submit knows exactly gungnir's contracts, each by its own id: a version it does not know, or a schema that is

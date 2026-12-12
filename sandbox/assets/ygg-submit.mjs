@@ -2,15 +2,19 @@
 // ygg-submit: the stdio MCP server through which a session hands back its typed output (change typed-boundaries,
 // design section 3). The agent CLI starts it as a child process inside the work container, with the agent's own
 // rights and no network. It offers two tools:
-//   submit  {output: object (or a string holding one)} | {file: string}  checks the output against $YGG_OUTPUT_CONTRACT: "accepted", or the errors
-//   check   {file: string}                     checks a draft under out/ the same way
+//   submit  {output: object (or a string holding one)} | {file: string} | {openapi_file: string}  checks the output against
+//           $YGG_OUTPUT_CONTRACT: "accepted", or the errors
+//   check   {file: string} | {openapi_file: string}  checks a draft under out/ the same way
+// openapi_file is for ygg.contract/v1: a file under out/ (out/openapi.yaml) whose bytes are the OpenAPI text, checked as
+// {"openapi": <its text>}, so a model hands in its document as it wrote it and retypes none of it into a JSON string.
 // It writes nothing, ever: Odin takes the document from the session's tool call and validates it again, so this
 // tool only helps the model repair in-session and is never trusted. The file form reads a regular file under the
 // session's working directory's out/. For a UI design it also reads two files of the copy of the design input that
 // Odin puts in a design session's workspace, where they are there: design/reference/components.css (the classes and
 // the steps of data-gap) and design/tokens.json (the button variant). It reads nothing else.
 //
-// Layout in the image: /opt/ygg/bin/ygg-submit (this file), /opt/ygg/lib/ygg-submit/node_modules/ajv, /opt/ygg/schemas
+// Layout in the image: /opt/ygg/bin/ygg-submit (this file), /opt/ygg/lib/ygg-submit/node_modules (ajv, and yaml, which
+// reads the text of an API contract), /opt/ygg/schemas
 // (the contracts' schemas, and prototype-vocabulary.json: gungnir's lists and limits of a UI design, generated from its
 // schema package).
 import fs from 'node:fs';
@@ -49,29 +53,39 @@ const CONTRACTS = {
   'ygg.run-view/v1': 'run-view.schema.json',
   'ygg.run-list/v1': 'run-list.schema.json',
   'ygg.process/v1': 'process.schema.json',
+  'ygg.contract/v1': 'contract.schema.json',
 };
+
+const CONTRACT_API = 'ygg.contract/v1';
+const OPENAPI_FILE = `For ${CONTRACT_API} only: the OpenAPI document as a file under out/ (out/openapi.yaml, at most 4 MiB, UTF-8), ` +
+  'checked as {"openapi": <its text>}. Use it rather than copying the document into a JSON string.';
 
 const TOOLS = [
   {
     name: 'submit',
-    description: 'Hand back your output. Give exactly one of output (the object itself) or file (a draft file under out/). ' +
+    description: 'Hand back your output. Give exactly one of output (the object itself), file (a draft file under out/) or, for ' +
+      'ygg.contract/v1, openapi_file (the OpenAPI document as a file under out/). ' +
       'It answers "accepted", or the errors to fix and submit again. It writes nothing.',
     inputSchema: {
       type: 'object',
       properties: {
         output: { type: 'object', description: 'The output document, inline.' },
         file: { type: 'string', description: 'A draft under out/, relative to the working directory (at most 4 MiB).' },
+        openapi_file: { type: 'string', description: OPENAPI_FILE },
       },
       additionalProperties: false,
     },
   },
   {
     name: 'check',
-    description: 'Check a draft of your output, a file under out/, without handing it back. It answers "accepted" or the errors. It writes nothing.',
+    description: 'Check a draft of your output, a file under out/, without handing it back. Give exactly one of file or openapi_file. ' +
+      'It answers "accepted" or the errors. It writes nothing.',
     inputSchema: {
       type: 'object',
-      properties: { file: { type: 'string', description: 'A draft under out/, relative to the working directory (at most 4 MiB).' } },
-      required: ['file'],
+      properties: {
+        file: { type: 'string', description: 'A draft under out/, relative to the working directory (at most 4 MiB).' },
+        openapi_file: { type: 'string', description: OPENAPI_FILE },
+      },
       additionalProperties: false,
     },
   },
@@ -1038,7 +1052,561 @@ function markupNote(ctx) {
   return notes.length === 0 ? '' : `${NOTE}: ${notes.join('; ')}`;
 }
 
+// ---- ygg.contract/v1: gungnir's APIContract.Operations (schema/api_contract.go), the rules its schema cannot say ----
+// The text is read with yaml (eemeli/yaml, pinned in submit/package-lock.json) into a tree shaped as go-yaml's Node
+// (goNode), and every rule below is gungnir's, read for read: the same pointers, the same reasons. What the two parsers
+// word apart is a text that does not parse: each says why in its own words, after the same prefix.
+
+const MAX_API_CONTRACT_BYTES = 1 << 20; // gungnir's MaxAPIContractBytes
+const HEALTH_PATH = '/api/healthz';     // and HealthPath
+const MAX_OPERATION_ID = 200;           // MaxOperationID: the most characters (runes) of an operationId, as a plan task lists it
+const MAX_REF_HOPS = 16;                // maxRefHops: the most $refs one reference is followed through, and the deepest allOf merged
+const OPENAPI_METHODS = ['get', 'put', 'post', 'delete', 'options', 'head', 'patch', 'trace'];
+const OPENAPI_VERSION_31 = /^3\.1\.[0-9]+$/;
+const OPENAPI_ERROR_STATUS = /^[45]([0-9][0-9]|[xX][xX])$/;
+// The characters go-yaml's reader takes; any other is "control characters are not allowed".
+const YAML_PRINTABLE = /^[\t\n\r\x20-\x7E\x85\xA0-\uD7FF\uE000-\uFFFD\u{10000}-\u{10FFFF}]*$/u;
+
+let yamlLib; // the yaml package, which verdict loads before it runs the rules of ygg.contract/v1
+function yamlParser() { return yamlLib; }
+
+class YAMLRefusal extends Error {} // go-yaml refuses the text; the message says why
+
+// goNode is a node as go-yaml's parser makes it: kind (scalar, mapping, sequence, alias), tag in its short form (a plain
+// scalar's resolved, as goResolve resolves it), value (a scalar's text, an alias's anchor, '' for a collection),
+// content (a mapping's keys and values in turn, a sequence's items) and, of an alias, its target.
+function goNode(kind, tag, value, content = []) { return { kind, tag, value, content, alias: null }; }
+
+const LONG_TAG = 'tag:yaml.org,2002:';
+function goShortTag(tag) { return tag.startsWith(LONG_TAG) ? `!!${tag.slice(LONG_TAG.length)}` : tag; }
+
+// An anchor's name as go-yaml's scanner reads it: letters, digits, - and _.
+const GO_ANCHOR = /^[0-9A-Za-z_-]+$/;
+
+// goTree turns the document of the yaml package, parsed from text, into goNodes, with each alias's target the node of
+// the last anchor of its name before it, as go-yaml's parser finds it. It refuses what go-yaml's parser refuses and
+// the yaml package takes: an alias to no anchor before it, an anchor's name of other characters than GO_ANCHOR's, and
+// a flow collection that is the value of a key and is followed on its line by a colon (a: [x]: y), which the yaml
+// package reads as a key with no name after the collection.
+function goTree(doc, text) {
+  const Y = yamlParser();
+  const anchors = new Map();
+  const explicit = (n) => (n.tag && n.tag !== '!' ? goShortTag(n.tag) : '');
+  const named = (name) => {
+    if (!GO_ANCHOR.test(name)) throw new YAMLRefusal(`the anchor or alias ${name} is named with other characters than letters, digits, - and _`);
+    return name;
+  };
+  const colonAfter = (v) => {
+    if (!(Y.isMap(v) || Y.isSeq(v)) || !v.flow || !v.range) return false;
+    for (let i = v.range[1]; i < text.length; i++) {
+      if (text[i] === ':') return true;
+      if (text[i] !== ' ' && text[i] !== '\t') return false;
+    }
+    return false;
+  };
+  const build = (n) => {
+    let g;
+    if (n?.anchor) named(n.anchor);
+    if (n === null || n === undefined) g = goNode('scalar', '!!null', '');
+    else if (Y.isAlias(n)) {
+      g = goNode('alias', '', named(n.source));
+      g.alias = anchors.get(n.source) ?? null;
+      if (g.alias === null) throw new YAMLRefusal(`unknown anchor '${n.source}' referenced`);
+      return g;
+    } else if (Y.isScalar(n)) {
+      const value = n.source ?? (n.value === null || n.value === undefined ? '' : String(n.value));
+      const plain = n.type === undefined || n.type === 'PLAIN';
+      g = goNode('scalar', explicit(n) || (!plain ? '!!str' : value === '<<' ? '!!merge' : goResolve('', value).tag), value);
+    } else if (Y.isMap(n) || Y.isPair(n)) {
+      g = goNode('mapping', explicit(n) || '!!map', '');
+      if (n.anchor) anchors.set(n.anchor, g);
+      for (const p of Y.isPair(n) ? [n] : n.items) {
+        if (colonAfter(p.value)) throw new YAMLRefusal('mapping values are not allowed in this context');
+        g.content.push(build(p.key), build(p.value));
+      }
+      return g;
+    } else if (Y.isSeq(n)) {
+      g = goNode('sequence', explicit(n) || '!!seq', '');
+      if (n.anchor) anchors.set(n.anchor, g);
+      for (const item of n.items) g.content.push(build(item));
+      return g;
+    } else throw new YAMLRefusal('a node of an unknown kind');
+    if (n?.anchor) anchors.set(n.anchor, g);
+    return g;
+  };
+  return build(doc.contents);
+}
+
+// goDeref is yamlDeref: the node an alias stands for.
+function goDeref(n) {
+  while (n && n.kind === 'alias') n = n.alias;
+  return n ?? null;
+}
+
+// goGet is yamlGet: the value of key in the mapping m, its aliases followed, or null. A key is matched by its value
+// as go-yaml holds it, an alias's by its anchor's name.
+function goGet(m, key) {
+  m = goDeref(m);
+  if (!m || m.kind !== 'mapping') return null;
+  for (let i = 0; i + 1 < m.content.length; i += 2) {
+    if (m.content[i].value === key) return goDeref(m.content[i + 1]);
+  }
+  return null;
+}
+
+function goIsString(n) { return n !== null && n.kind === 'scalar' && n.tag === '!!str'; }
+
+// goResolve is go-yaml's resolve(tag, in): the tag a plain scalar resolves to, or, for an explicit tag, a failure when
+// the text is not of that tag (fail set). Only the tag is kept: the readers above ask whether a value is a string.
+const RESOLVE_MAP = new Map([
+  ...['true', 'True', 'TRUE', 'false', 'False', 'FALSE'].map((s) => [s, '!!bool']),
+  ...['', '~', 'null', 'Null', 'NULL'].map((s) => [s, '!!null']),
+  ...['.nan', '.NaN', '.NAN', '.inf', '.Inf', '.INF', '+.inf', '+.Inf', '+.INF', '-.inf', '-.Inf', '-.INF'].map((s) => [s, '!!float']),
+  ['<<', '!!merge'],
+]);
+const RESOLVABLE = ['', '!!str', '!!bool', '!!int', '!!float', '!!null', '!!timestamp'];
+const YAML_STYLE_FLOAT = /^[-+]?(\.[0-9]+|[0-9]+(\.[0-9]*)?)([eE][-+]?[0-9]+)?$/;
+
+function goResolve(tag, text) {
+  if (!RESOLVABLE.includes(tag)) return { tag };
+  const rtag = goResolveTag(tag, text);
+  const ok = tag === '' || tag === rtag || tag === '!!str' || (tag === '!!float' && rtag === '!!int');
+  return { tag: rtag, fail: !ok };
+}
+
+function goResolveTag(tag, text) {
+  const c = text === '' ? 'N' : text[0];
+  const hint = c === 'N' ? 'N' : '+-'.includes(c) ? 'S' : c >= '0' && c <= '9' ? 'D' : 'yYnNtTfFoO~'.includes(c) ? 'M' : c === '.' ? '.' : '';
+  if (hint === '' || tag === '!!str') return '!!str';
+  if (RESOLVE_MAP.has(text)) return RESOLVE_MAP.get(text);
+  if (hint === '.') return goParseFloat(text) ? '!!float' : '!!str';
+  if (hint === 'D' || hint === 'S') {
+    if ((tag === '' || tag === '!!timestamp') && goTimestamp(text)) return '!!timestamp';
+    const plain = text.replaceAll('_', '');
+    if (goParseInt(plain)) return '!!int';
+    if (YAML_STYLE_FLOAT.test(plain) && goParseFloat(plain)) return '!!float';
+    for (const [prefix, base] of [['0b', 2], ['0o', 8]]) {
+      if (plain.startsWith(prefix) && goParseBase(plain.slice(2), base, false)) return '!!int';
+      if (plain.startsWith(`-${prefix}`) && goParseBase(plain.slice(3), base, true)) return '!!int';
+    }
+  }
+  return '!!str';
+}
+
+// goParseBase is go-yaml's last reading of a 0b or 0o text, rest being what follows the prefix: Go's
+// strconv.ParseInt(rest, base, 64), which takes a sign, then ParseUint(rest, base, 64); or, after a minus before the
+// prefix (negative), ParseInt("-" + rest, base, 64).
+function goParseBase(rest, base, negative) {
+  let sign = '';
+  if (!negative && (rest[0] === '+' || rest[0] === '-')) {
+    sign = rest[0];
+    rest = rest.slice(1);
+  }
+  if (!(base === 2 ? /^[01]+$/ : /^[0-7]+$/).test(rest)) return false;
+  const v = BigInt(`${base === 2 ? '0b' : '0o'}${rest}`);
+  if (negative || sign === '-') return v <= 2n ** 63n;
+  return v < 2n ** 63n || (sign === '' && v < 2n ** 64n);
+}
+
+// goParseInt is whether Go's strconv.ParseInt(s, 0, 64) or ParseUint(s, 0, 64) reads s: a sign (ParseInt only), a base
+// prefix (0x, 0b, 0o, or a 0 for octal), its digits, and a value in range. Underscores are already taken out.
+function goParseInt(s) {
+  const m = /^([+-]?)(0[xX][0-9a-fA-F]+|0[bB][01]+|0[oO][0-7]+|0[0-7]*|[1-9][0-9]*)$/.exec(s);
+  if (!m) return false;
+  let digits = m[2];
+  if (/^0[0-7]+$/.test(digits)) digits = `0o${digits.slice(1)}`;
+  const v = BigInt(digits.toLowerCase().replace(/^0([xbo])/, '0$1'));
+  if (m[1] === '-') return v <= 2n ** 63n;
+  return m[1] === '+' ? v < 2n ** 63n : v < 2n ** 64n;
+}
+
+// goParseFloat is whether Go's strconv.ParseFloat(s, 64) reads s, for the texts goResolveTag gives it: a decimal float
+// (one that starts with a dot, or that matches YAML_STYLE_FLOAT), underscores only between digits, and no overflow.
+function goParseFloat(s) {
+  if (!/^[+-]?([0-9_]+\.?[0-9_]*|\.[0-9_]+)([eE][+-]?[0-9_]+)?$/.test(s)) return false;
+  if (s.includes('_') && !goUnderscoreOK(s)) return false;
+  return Number.isFinite(Number(s.replaceAll('_', '')));
+}
+
+// goUnderscoreOK is Go's strconv underscoreOK: an underscore only between digits, or after a base prefix.
+function goUnderscoreOK(s) {
+  let saw = '^';
+  let i = 0;
+  if (s[0] === '-' || s[0] === '+') s = s.slice(1);
+  let hex = false;
+  if (s.length >= 2 && s[0] === '0' && 'bBoOxX'.includes(s[1])) {
+    i = 2;
+    saw = '0';
+    hex = 'xX'.includes(s[1]);
+  }
+  for (; i < s.length; i++) {
+    const ch = s[i];
+    if ((ch >= '0' && ch <= '9') || (hex && /[a-fA-F]/.test(ch))) { saw = '0'; continue; }
+    if (ch === '_') {
+      if (saw !== '0') return false;
+      saw = '_';
+      continue;
+    }
+    if (saw === '_') return false;
+    saw = '!';
+  }
+  return saw !== '_';
+}
+
+// goTimestamp is go-yaml's parseTimestamp: four digits and a dash, then one of its layouts, as Go's time.Parse reads
+// them: 2006-1-2T15:4:5.999999999Z07:00 (a T or a t), 2006-1-2 15:4:5.999999999, or 2006-1-2.
+function goTimestamp(s) {
+  const m = /^([0-9]{4})-([0-9]{1,2})-([0-9]{1,2})(?:([Tt ])([0-9]{1,2}):([0-9]{1,2}):([0-9]{1,2})(?:[.,][0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})?)?$/.exec(s);
+  if (!m) return false;
+  const [, y, mo, d, sep, h, mi, se, zone] = m;
+  if (sep === ' ' && zone !== undefined) return false;
+  if ((sep === 'T' || sep === 't') && zone === undefined) return false;
+  const year = Number(y);
+  const month = Number(mo);
+  const day = Number(d);
+  const days = [31, year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0) ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+  if (month < 1 || month > 12 || day < 1 || day > days[month - 1]) return false;
+  if (sep !== undefined && (Number(h) > 23 || Number(mi) > 59 || Number(se) > 59)) return false;
+  if (zone !== undefined && zone !== 'Z' && (Number(zone.slice(1, 3)) > 24 || Number(zone.slice(4)) > 60)) return false;
+  return true;
+}
+
+// goDecode is what gungnir's doc.Decode(&plain) refuses as go-yaml decodes the tree into a plain value: a key used
+// twice in one mapping (the same kind and value), a key that is a mapping or a sequence, a merge of what is no
+// mapping, an alias inside its own anchor, a scalar that is not of its explicit tag, a !!binary that is no base64,
+// and too much aliasing (go-yaml's counts of decodes and of decodes under an alias).
+function goDecode(root) {
+  let decodes = 0;
+  let aliased = 0;
+  let depth = 0;
+  const open = new Set();
+  const duplicates = [];
+  let mergedFields = null;
+  const fail = (why) => { throw new YAMLRefusal(why); };
+  const ratio = (n) => (n <= 400000 ? 0.99 : n >= 4000000 ? 0.10 : 0.99 - 0.89 * ((n - 400000) / 3600000));
+  const keyOf = (n) => { n = goDeref(n); return n.kind === 'scalar' ? `${n.tag}\0${n.value}` : n; };
+  const unmarshal = (n) => {
+    decodes++;
+    if (depth > 0) aliased++;
+    if (aliased > 100 && decodes > 1000 && aliased / decodes > ratio(decodes)) fail('document contains excessive aliasing');
+    switch (n.kind) {
+      case 'alias': {
+        if (open.has(n)) fail(`anchor '${n.value}' value contains itself`);
+        open.add(n);
+        depth++;
+        const good = unmarshal(n.alias);
+        depth--;
+        open.delete(n);
+        return good;
+      }
+      case 'scalar': {
+        if (n.tag === '!!binary') {
+          const b64 = n.value.replace(/[\r\n]/g, '');
+          if (!/^([A-Za-z0-9+/]{4})*([A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(b64)) fail('!!binary value contains invalid base64 data');
+        } else if (goResolve(n.tag, n.value).fail) fail(`cannot decode ${goResolve(n.tag, n.value).tag} \`${n.value}\` as a ${n.tag}`);
+        return true;
+      }
+      case 'sequence':
+        for (const item of n.content) unmarshal(item);
+        return true;
+      default:
+        return mapping(n);
+    }
+  };
+  const mapping = (n) => {
+    const l = n.content.length;
+    let dup = false;
+    for (let i = 0; i < l; i += 2) {
+      for (let j = i + 2; j < l; j += 2) {
+        const a = n.content[i];
+        const b = n.content[j];
+        if (a.kind === b.kind && a.value === b.value) {
+          duplicates.push(`mapping key ${JSON.stringify(b.value)} already defined`);
+          dup = true;
+        }
+      }
+    }
+    if (dup) return false;
+    const fields = mergedFields;
+    mergedFields = null;
+    let merge = null;
+    for (let i = 0; i < l; i += 2) {
+      const k = n.content[i];
+      if (k.kind === 'scalar' && k.value === '<<' && k.tag === '!!merge') {
+        merge = n.content[i + 1];
+        continue;
+      }
+      if (!unmarshal(k)) continue;
+      if (fields !== null) {
+        if (fields.has(keyOf(k))) continue;
+        fields.add(keyOf(k));
+      }
+      const kd = goDeref(k);
+      if (kd.kind === 'mapping' || kd.kind === 'sequence') fail('invalid map key');
+      unmarshal(n.content[i + 1]);
+    }
+    mergedFields = fields;
+    if (merge !== null) {
+      if (mergedFields === null) {
+        mergedFields = new Set();
+        for (let i = 0; i < l; i += 2) {
+          if (unmarshal(n.content[i])) mergedFields.add(keyOf(n.content[i]));
+        }
+      }
+      const wantMap = () => fail('map merge requires map or sequence of maps as the value');
+      if (merge.kind === 'mapping') unmarshal(merge);
+      else if (merge.kind === 'alias') {
+        if (merge.alias.kind !== 'mapping') wantMap();
+        unmarshal(merge);
+      } else if (merge.kind === 'sequence') {
+        for (const m of merge.content) {
+          if (m.kind === 'alias' ? m.alias.kind !== 'mapping' : m.kind !== 'mapping') wantMap();
+          unmarshal(m);
+        }
+      } else wantMap();
+      mergedFields = fields;
+    }
+    return true;
+  };
+  unmarshal(root);
+  if (duplicates.length > 0) fail(`unmarshal errors: ${duplicates.join('; ')}`);
+}
+
+// readYAML reads the text as go-yaml does in gungnir's read: one document, or the problem, worded as gungnir words it.
+function readYAML(text, fail) {
+  if (!YAML_PRINTABLE.test(text)) {
+    fail('/openapi', 'the document does not parse as YAML: control characters are not allowed');
+    return null;
+  }
+  let docs;
+  try {
+    docs = yamlParser().parseAllDocuments(text, { uniqueKeys: false, merge: false, strict: true });
+  } catch (e) {
+    fail('/openapi', `the document does not parse as YAML: ${oneLine(e.message)}`);
+    return null;
+  }
+  if (docs.length === 0) {
+    fail('/openapi', 'the document is empty');
+    return null;
+  }
+  if (docs[0].errors.length > 0) {
+    fail('/openapi', `the document does not parse as YAML: ${oneLine(docs[0].errors[0].message.split('\n')[0].replace(/:$/, ''))}`);
+    return null;
+  }
+  let root;
+  try {
+    root = goTree(docs[0], text);
+    if (docs.length > 1) {
+      fail('/openapi', 'the text holds more than one YAML document');
+      return null;
+    }
+    goDecode(root);
+  } catch (e) {
+    if (!(e instanceof YAMLRefusal) && !(e instanceof RangeError)) throw e;
+    fail('/openapi', `the document does not parse as YAML: ${oneLine(e instanceof RangeError ? 'it is nested too deep' : e.message)}`);
+    return null;
+  }
+  return goDeref(root);
+}
+
+function oneLine(s) { return fields(s).join(' '); }
+
+// contractRules is APIContract.Check: a blocked answer is not read; the text is read as gungnir's Operations reads it.
+function contractRules(d) {
+  if (d.blocked !== undefined) return [];
+  const problems = [];
+  const fail = (at, why) => problems.push(`${at}: ${why}`);
+  readContract((d.openapi ?? '').replace(HALF_PAIR, '\uFFFD'), fail); // as Go's JSON decoder reads half a pair
+  return problems;
+}
+
+function readContract(text, fail) {
+  const at = '/openapi';
+  const bytes = Buffer.byteLength(text, 'utf8');
+  if (bytes > MAX_API_CONTRACT_BYTES) {
+    fail(at, `the text is ${bytes} bytes; the most is ${MAX_API_CONTRACT_BYTES}`);
+    return;
+  }
+  const root = readYAML(text, fail);
+  if (root === null) return;
+  if (root.kind !== 'mapping') {
+    fail(at, 'the document is not a mapping of OpenAPI fields');
+    return;
+  }
+  const version = goGet(root, 'openapi');
+  if (version === null) fail(at, 'the document has no openapi; write openapi: 3.1.0');
+  else if (version.kind !== 'scalar' || !OPENAPI_VERSION_31.test(version.value)) {
+    fail(`${at}/openapi`, `the version is ${version.kind === 'scalar' ? version.value : 'not a scalar'}; the contract is OpenAPI 3.1 (3.1.x)`);
+  }
+  const info = goGet(root, 'info');
+  if (info === null) fail(at, 'the document has no info');
+  else if (info.kind !== 'mapping') fail(`${at}/info`, 'is not a mapping');
+  const paths = goGet(root, 'paths');
+  if (paths === null) {
+    fail(at, 'the document has no paths');
+    return;
+  }
+  if (paths.kind !== 'mapping') {
+    fail(`${at}/paths`, 'is not a mapping of paths');
+    return;
+  }
+  const ref = refReader(root);
+  const owner = new Map();
+  let health = false;
+  for (let i = 0; i + 1 < paths.content.length; i += 2) {
+    const p = paths.content[i].value;
+    const pat = `${at}/paths/${esc(p)}`;
+    if (!p.startsWith('/api/')) fail(pat, `the path ${p} is outside /api/; every path of the contract starts with /api/`);
+    const [item, why] = ref.follow(paths.content[i + 1]);
+    if (why !== '') {
+      fail(pat, `the path item cannot be read: ${why}`);
+      continue;
+    }
+    if (item === null || item.kind !== 'mapping') {
+      fail(pat, 'the path item is not a mapping');
+      continue;
+    }
+    for (let j = 0; j + 1 < item.content.length; j += 2) {
+      const key = item.content[j].value;
+      if (!OPENAPI_METHODS.includes(key)) continue;
+      const op = goDeref(item.content[j + 1]);
+      const oat = `${pat}/${key}`;
+      const method = key.toUpperCase();
+      if (op === null || op.kind !== 'mapping') {
+        fail(oat, `the operation ${method} ${p} is not a mapping`);
+        continue;
+      }
+      if (key === 'get' && p === HEALTH_PATH) health = true;
+      const id = goGet(op, 'operationId');
+      if (id === null || id.kind !== 'scalar' || blank(id.value)) fail(oat, `the operation ${method} ${p} has no operationId`);
+      else if (id.value.replace(GO_TRIM, '') !== id.value) fail(`${oat}/operationId`, `the operationId ${goQuote(id.value)} has spaces around it`);
+      else if ([...id.value].length > MAX_OPERATION_ID) fail(`${oat}/operationId`, `the operationId is ${[...id.value].length} characters; the most is ${MAX_OPERATION_ID}, as a plan task lists it`);
+      else if (owner.has(id.value)) {
+        const first = owner.get(id.value);
+        fail(`${oat}/operationId`, `the operationId ${id.value} is used twice: by ${first.method} ${first.path} and by ${method} ${p}`);
+      } else owner.set(id.value, { method, path: p });
+      errorAnswers(ref, op, oat, `${method} ${p}`, fail);
+    }
+  }
+  if (!health) fail(`${at}/paths`, `the operation GET ${HEALTH_PATH} is missing; the contract keeps the API template's health route`);
+}
+
+// errorAnswers checks that each error answer of the operation at oat has a reason code in its body: a 4xx or 5xx
+// answer, and a default answer that has content or cannot be read.
+function errorAnswers(ref, op, oat, name, fail) {
+  const responses = goGet(op, 'responses');
+  if (responses === null) return;
+  if (responses.kind !== 'mapping') {
+    fail(`${oat}/responses`, 'is not a mapping of answers');
+    return;
+  }
+  for (let i = 0; i + 1 < responses.content.length; i += 2) {
+    const status = responses.content[i].value;
+    const [answer, cannot] = ref.follow(responses.content[i + 1]);
+    if (!OPENAPI_ERROR_STATUS.test(status) && !(status === 'default' && (cannot !== '' || goGet(answer, 'content') !== null))) continue;
+    const why = cannot !== '' ? cannot : noReason(ref, answer);
+    if (why !== '') fail(`${oat}/responses/${esc(status)}`, `the error answer ${status} of ${name} has no reason code: ${why}`);
+  }
+}
+
+// noReason says why an error answer's body has no reason code, or '' when every body has one.
+function noReason(ref, answer) {
+  const content = goGet(answer, 'content');
+  if (content === null || content.kind !== 'mapping' || content.content.length === 0) return 'it has no content';
+  for (let i = 0; i + 1 < content.content.length; i += 2) {
+    const media = content.content[i].value;
+    const s = goGet(content.content[i + 1], 'schema');
+    if (s === null) return `${media} has no schema`;
+    const [schema, why] = ref.follow(s);
+    if (why !== '') return why;
+    const choices = { seen: false };
+    if (!hasReason(ref, schema, 0, choices)) {
+      return `the schema of ${media} has no required string property whose values are listed with enum or const` +
+        (choices.seen ? '; put the reason code in properties and required, not inside oneOf or anyOf' : '');
+    }
+  }
+  return '';
+}
+
+// hasReason tells whether the object schema s requires a reason code: a string property whose values are listed,
+// directly, or in a required object property when depth is 0. It sets choices.seen when it passes over a oneOf or anyOf.
+function hasReason(ref, s, depth, choices) {
+  const shape = { required: [], props: [], choices: false, merged: new Set() };
+  mergeShape(ref, s, shape, 0);
+  choices.seen ||= shape.choices;
+  for (const name of shape.required) {
+    for (const p of shape.props) {
+      const def = goGet(p, name);
+      if (def === null) continue;
+      const [schema, why] = ref.follow(def);
+      if (schema === null || why !== '') continue;
+      if (isReasonCode(schema) || (depth === 0 && hasReason(ref, schema, 1, choices))) return true;
+    }
+  }
+  return false;
+}
+
+// mergeShape adds the schema s to the shape: its required names, its properties, and each member of its allOf, through
+// its $ref. A schema already merged is skipped, so a cycle or a member listed many times costs one visit.
+function mergeShape(ref, s, shape, depth) {
+  if (s === null || depth > MAX_REF_HOPS || shape.merged.has(s)) return;
+  shape.merged.add(s);
+  const req = goGet(s, 'required');
+  if (req !== null && req.kind === 'sequence') for (const n of req.content) shape.required.push(goDeref(n).value);
+  const props = goGet(s, 'properties');
+  if (props !== null && props.kind === 'mapping') shape.props.push(props);
+  if (goGet(s, 'oneOf') !== null || goGet(s, 'anyOf') !== null) shape.choices = true;
+  const all = goGet(s, 'allOf');
+  if (all !== null && all.kind === 'sequence') {
+    for (const m of all.content) {
+      const [member, why] = ref.follow(m);
+      if (why === '') mergeShape(ref, member, shape, depth + 1);
+    }
+  }
+}
+
+// isReasonCode tells whether the schema p is a string whose values are listed: a string const, or an enum of strings.
+// Its type, if it says one, is string or a list that holds string.
+function isReasonCode(p) {
+  const t = goGet(p, 'type');
+  if (t !== null && !(t.kind === 'scalar' && t.value === 'string') &&
+    !(t.kind === 'sequence' && t.content.some((v) => goDeref(v).value === 'string'))) return false;
+  const c = goGet(p, 'const');
+  if (c !== null) return goIsString(c);
+  const e = goGet(p, 'enum');
+  return e !== null && e.kind === 'sequence' && e.content.length > 0 && e.content.every((v) => goIsString(goDeref(v)));
+}
+
+// refReader follows the local $refs of the document root: follow returns [node, ''] or [null, why].
+function refReader(root) {
+  const pointer = (p) => {
+    let n = root;
+    if (p === '') return n;
+    for (const seg of p.slice(1).split('/')) {
+      n = goGet(n, seg.replaceAll('~1', '/').replaceAll('~0', '~'));
+      if (n === null) return null;
+    }
+    return n;
+  };
+  const follow = (n) => {
+    n = goDeref(n);
+    let first = '';
+    for (let hop = 0; hop < MAX_REF_HOPS; hop++) {
+      const ref = goGet(n, '$ref');
+      if (ref === null) return [n, ''];
+      if (first === '') first = ref.value;
+      const target = ref.value.startsWith('#') ? ref.value.slice(1) : null;
+      if (target === null || (target !== '' && !target.startsWith('/'))) return [null, `the $ref ${ref.value} is not in this document`];
+      n = pointer(target);
+      if (n === null) return [null, `the $ref ${ref.value} is not in this document`];
+    }
+    return [null, `the $ref ${first} goes round in a circle`];
+  };
+  return { follow };
+}
+
 const RULES = {
+  [CONTRACT_API]: contractRules,
   'ygg.ui/v1': uiRules,
   'ygg.ui-outline/v1': outlineRules,
   'ygg.ui-recipes/v1': (d) => {
@@ -1070,6 +1638,7 @@ async function verdict(doc) {
   const contract = process.env.YGG_OUTPUT_CONTRACT ?? '';
   validators ??= await load();
   const validate = validators(contract);
+  if (contract === CONTRACT_API) yamlLib ??= (await import(pathToFileURL(path.join(here, '..', 'lib', 'ygg-submit', 'node_modules', 'yaml', 'dist', 'index.js')).href)).default;
   let errors;
   let note = ''; // a prototype or a shell was read: the rules that check did not read
   if (validate(doc)) {
@@ -1106,7 +1675,25 @@ function parseOutputString(s) {
 
 // readDraft reads a draft under out/ in the session's working directory: no absolute path, no .. segment, no
 // symlink on any segment, a regular file of at most 4 MiB.
-function readDraft(file) {
+function readDraft(file) { return readDraftBytes(file).toString('utf8'); }
+
+// openAPIDraft is the document of an openapi_file: {"openapi": the file's text}, its bytes as they are (a byte-order
+// mark kept), which must be UTF-8, as Odin's adapters read it (gleipnir submit.Document).
+function openAPIDraft(file) {
+  const contract = process.env.YGG_OUTPUT_CONTRACT ?? '';
+  if (contract !== CONTRACT_API) throw new Refusal(`openapi_file is for ${CONTRACT_API}; this session returns ${contract || '(unset)'}`);
+  let text;
+  try {
+    text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(readDraftBytes(file));
+  } catch (e) {
+    if (e instanceof Refusal) throw e;
+    throw new Refusal(`${file} is not UTF-8 text`);
+  }
+  return { openapi: text };
+}
+
+// readDraftBytes is readDraft's bytes.
+function readDraftBytes(file) {
   if (typeof file !== 'string' || file === '') throw new Refusal('file must be the path of a draft under out/');
   if (file.includes('\0') || path.isAbsolute(file)) throw new Refusal('file must be relative to the working directory');
   if (file.endsWith('/')) throw new Refusal('file must name a file');
@@ -1120,15 +1707,15 @@ function readDraft(file) {
 // returns null for one that is not there or that it may not read: a session with no design input has none.
 function readDesign(segs) {
   try {
-    return readRegular(segs, segs.join('/'));
+    return readRegular(segs, segs.join('/')).toString('utf8');
   } catch (e) {
     if (e instanceof Refusal) return null;
     throw e;
   }
 }
 
-// readRegular reads the file at segs, the segments of a path under the working directory that file names: no symlink on
-// any segment, a regular file of at most 4 MiB, inside the folder of the first segment.
+// readRegular reads the bytes of the file at segs, the segments of a path under the working directory that file names: no
+// symlink on any segment, a regular file of at most 4 MiB, inside the folder of the first segment.
 function readRegular(segs, file) {
   let p = process.cwd();
   for (const seg of segs) {
@@ -1155,7 +1742,7 @@ function readRegular(segs, file) {
       if (r === 0) break;
       n += r;
     }
-    return buf.subarray(0, n).toString('utf8');
+    return buf.subarray(0, n);
   } catch (e) {
     if (e instanceof Refusal) throw e;
     throw new Refusal(`${file} can't be read: ${e.code ?? e.message}`);
@@ -1171,14 +1758,16 @@ async function callTool(name, args) {
     if (extra.length) throw new Refusal(`unknown argument ${extra.join(', ')}`);
   };
   let doc;
+  const forms = (...names) => names.filter((n) => n in args).length;
   if (name === 'check') {
-    only('file');
-    if (!('file' in args)) throw new Refusal('check needs file');
-    doc = parseDocument(readDraft(args.file));
+    only('file', 'openapi_file');
+    if (forms('file', 'openapi_file') !== 1) throw new Refusal('check takes one of file and openapi_file');
+    doc = 'file' in args ? parseDocument(readDraft(args.file)) : openAPIDraft(args.openapi_file);
   } else {
-    only('output', 'file');
-    if (('output' in args) === ('file' in args)) throw new Refusal('submit takes output or file, one of them');
+    only('output', 'file', 'openapi_file');
+    if (forms('output', 'file', 'openapi_file') !== 1) throw new Refusal('submit takes one of output, file and openapi_file');
     if ('file' in args) doc = parseDocument(readDraft(args.file));
+    else if ('openapi_file' in args) doc = openAPIDraft(args.openapi_file);
     else {
       doc = args.output;
       // A model may pass the object as a JSON string (the probe saw Claude Code do it): exactly one JSON object.

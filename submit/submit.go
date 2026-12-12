@@ -12,6 +12,7 @@ import (
 	"path"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/ouroboric-dev/gleipnir/bounded"
 	"github.com/ouroboric-dev/gungnir"
@@ -75,8 +76,10 @@ func (t *Tracker) isAcceptance(text string) bool {
 func (t *Tracker) Last() json.RawMessage { return t.last }
 
 // Document is the output document of an accepted submit whose input was input: the value of its "output", byte for
-// byte as the stream printed it (or, when the output is a string, the one JSON object it holds), or the bytes of the draft file it named, read through r. A file is read under the
-// rules ygg-submit applies (relative, under out/, no .. segment, no NUL) and at most MaxFile bytes of it.
+// byte as the stream printed it (or, when the output is a string, the one JSON object it holds), or the bytes of the
+// draft file it named, read through r, or, for an "openapi_file" (ygg.contract/v1), {"openapi": the file's text}, its
+// bytes as they are, which must be UTF-8. A file is read under the rules ygg-submit applies (relative, under out/, no
+// .. segment, no NUL) and at most MaxFile bytes of it.
 func Document(ctx context.Context, r gungnir.Runner, input json.RawMessage) ([]byte, error) {
 	var in map[string]json.RawMessage
 	if err := json.Unmarshal(input, &in); err != nil {
@@ -84,9 +87,19 @@ func Document(ctx context.Context, r gungnir.Runner, input json.RawMessage) ([]b
 	}
 	out, hasOut := in["output"]
 	file, hasFile := in["file"]
+	openapi, hasOpenAPI := in["openapi_file"]
 	switch {
-	case hasOut == hasFile || len(in) != 1:
-		return nil, errors.New("the accepted submit's input does not hold exactly one of output and file")
+	case len(in) != 1 || !hasOut && !hasFile && !hasOpenAPI:
+		return nil, errors.New("the accepted submit's input does not hold exactly one of output, file and openapi_file")
+	case hasOpenAPI:
+		text, err := readNamed(ctx, r, openapi)
+		if err != nil {
+			return nil, err
+		}
+		if !utf8.Valid(text) {
+			return nil, errors.New("the submitted OpenAPI file is not UTF-8 text")
+		}
+		return json.Marshal(map[string]string{"openapi": string(text)})
 	case hasOut:
 		// A model may pass the object as a JSON string; the document is then the object the string holds.
 		if s := bytes.TrimSpace(out); len(s) > 0 && s[0] == '"' {
@@ -105,11 +118,16 @@ func Document(ctx context.Context, r gungnir.Runner, input json.RawMessage) ([]b
 		}
 		return out, nil
 	}
-	var name string
-	if err := json.Unmarshal(file, &name); err != nil {
+	return readNamed(ctx, r, file)
+}
+
+// readNamed reads the draft that the JSON string name names.
+func readNamed(ctx context.Context, r gungnir.Runner, name json.RawMessage) ([]byte, error) {
+	var file string
+	if err := json.Unmarshal(name, &file); err != nil {
 		return nil, fmt.Errorf("the accepted submit's file is not a string: %w", err)
 	}
-	p, err := Path(name)
+	p, err := Path(file)
 	if err != nil {
 		return nil, err
 	}

@@ -65,6 +65,38 @@ func TestTheLockFilePinsAjv(t *testing.T) {
 	}
 }
 
+// ygg-submit's reader of an API contract's text is the yaml package at an exact version, with no dependency, so the
+// image's npm ci installs it and nothing under it, and nothing is fetched when the tool runs.
+func TestTheLockFilePinsYAML(t *testing.T) {
+	if !strings.Contains(submitPackage, `"yaml": "`+YAMLVersion+`"`) {
+		t.Errorf("package.json does not pin yaml %s exactly", YAMLVersion)
+	}
+	var lock struct {
+		Packages map[string]struct {
+			Version      string            `json:"version"`
+			Resolved     string            `json:"resolved"`
+			Integrity    string            `json:"integrity"`
+			License      string            `json:"license"`
+			Dependencies map[string]string `json:"dependencies"`
+		} `json:"packages"`
+	}
+	if err := json.Unmarshal([]byte(submitLock), &lock); err != nil {
+		t.Fatal(err)
+	}
+	y, ok := lock.Packages["node_modules/yaml"]
+	if !ok || y.Version != YAMLVersion || y.License != "ISC" || len(y.Dependencies) != 0 {
+		t.Errorf("the lock holds yaml %+v; want %s, ISC, with no dependency", y, YAMLVersion)
+	}
+	for name, p := range lock.Packages {
+		if name == "" {
+			continue
+		}
+		if !strings.HasPrefix(p.Resolved, "https://registry.npmjs.org/") || !strings.HasPrefix(p.Integrity, "sha512-") {
+			t.Errorf("%s is not pinned to the registry with a sha512 integrity: %+v", name, p)
+		}
+	}
+}
+
 func TestTheImageAllowsOnlyOdinsServer(t *testing.T) {
 	var ms struct {
 		HooksOnly   bool `json:"allowManagedHooksOnly"`

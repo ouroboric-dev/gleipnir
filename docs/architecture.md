@@ -91,14 +91,21 @@ The harness: agent adapters, the devcontainer sandbox driver, policies and the c
   image once.
 - Carries `ygg-submit` in the work image: a stdio MCP server (`ygg`, protocol 2025-06-18) through which a session
   hands back its typed output. Its `submit` tool takes the output or a draft file under `out/` and its `check` tool
-  takes a draft; both validate against the contract in `$YGG_OUTPUT_CONTRACT` (one of gungnir's `schema.Contracts()`,
+  takes a draft; for `ygg.contract/v1` both also take `openapi_file` (`submit {"openapi_file": "out/openapi.yaml"}`), a
+  file whose bytes, UTF-8, are the OpenAPI text, checked as `{"openapi": <text>}` and read the same way by
+  `submit.Document`, so a session hands in its document as written rather than retyped into a JSON string; both validate against the contract in `$YGG_OUTPUT_CONTRACT` (one of gungnir's `schema.Contracts()`,
   by its exact id; any other is refused) with ajv 8.17.1 and the schemas of gungnir's `schema.SchemaFS()`, answer
   `accepted` or the errors, and write nothing. The managed settings allow
   exactly that one MCP server, by command (`serverCommand: ["/opt/ygg/bin/ygg-submit"]`), because a name would admit any
   command a leaf's `.mcp.json` gave it. An adapter must start exactly `/opt/ygg/bin/ygg-submit` with no arguments and
-  pass the contract in `YGG_OUTPUT_CONTRACT`. The ajv tree comes from a lock file (`npm ci`), and the image tag hashes
-  the script, the ajv pin, both package files and every schema, and the prototype
-  vocabulary. For `ygg.ui-screen/v1` (and the screens of `ygg.ui/v1`) it also reads each prototype's markup with the rules of gungnir's
+  pass the contract in `YGG_OUTPUT_CONTRACT`. The ajv tree, and yaml 2.9.1 (no dependency, ISC), come from a lock file
+  (`npm ci` at image build, never at run time), and the image tag hashes the script, the ajv pin, both package files and
+  every schema, and the prototype vocabulary. For `ygg.contract/v1` it reads the OpenAPI text with yaml into go-yaml's
+  shape of nodes and runs every rule of gungnir's `APIContract.Check`, in gungnir's words: one OpenAPI 3.1 document of at
+  most `MaxAPIContractBytes`, what go-yaml refuses as it decodes (a key used twice, an alias inside its anchor, too much
+  aliasing), paths under `/api/` and `GET /api/healthz`, an operationId on each operation (no spaces around it, at most
+  `MaxOperationID` characters, used once), and a reason code in each error answer through local `$ref`s (at most 16 hops)
+  and merged `allOf`s. A text that does not parse is refused by each reader in its own parser's words. For `ygg.ui-screen/v1` (and the screens of `ygg.ui/v1`) it also reads each prototype's markup with the rules of gungnir's
   `CheckPrototype`, in gungnir's words: the lists, one `main` in one page frame (`ds-page`), no navigation, `data-width` and
   `data-gap`, a logo named by its file of light mode, and the static rules (a paragraph of at most 30 words and a prototype of at
   most 90, one primary button in a `section`, a link beside a button in a row or a stack). For `ygg.ui-outline/v1` and

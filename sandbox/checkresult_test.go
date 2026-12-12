@@ -501,14 +501,24 @@ func TestTheSandboxToolsLoadNothingElse(t *testing.T) {
 				t.Errorf("%s imports %s", name, mod)
 			}
 		}
-		dynamic := regexp.MustCompile(`\bimport\s*\(([^\n]*)`).FindAllStringSubmatch(src, -1)
-		for _, d := range dynamic {
-			if name != "ygg-submit.mjs" || !strings.HasPrefix(d[1], `pathToFileURL(path.join(here, '..', 'lib', 'ygg-submit', 'node_modules', 'ajv', 'dist', '2020.js'))`) {
-				t.Errorf("%s imports %s", name, d[0])
-			}
+		// ygg-submit loads two packages of its own pinned tree, each by its exact file: ajv, and yaml, which reads the
+		// text of an API contract (ygg.contract/v1).
+		packages := []string{
+			`pathToFileURL(path.join(here, '..', 'lib', 'ygg-submit', 'node_modules', 'ajv', 'dist', '2020.js'))`,
+			`pathToFileURL(path.join(here, '..', 'lib', 'ygg-submit', 'node_modules', 'yaml', 'dist', 'index.js'))`,
 		}
-		if name == "ygg-submit.mjs" && len(dynamic) != 1 {
-			t.Errorf("%s has %d dynamic imports; want the one of ajv", name, len(dynamic))
+		dynamic := regexp.MustCompile(`\bimport\s*\(([^\n]*)`).FindAllStringSubmatch(src, -1)
+		var loaded []string
+		for _, d := range dynamic {
+			i := slices.IndexFunc(packages, func(p string) bool { return strings.HasPrefix(d[1], p) })
+			if name != "ygg-submit.mjs" || i < 0 {
+				t.Errorf("%s imports %s", name, d[0])
+				continue
+			}
+			loaded = append(loaded, packages[i])
+		}
+		if name == "ygg-submit.mjs" && !slices.Equal(loaded, packages) {
+			t.Errorf("%s has %d dynamic imports; want the one of ajv, then the one of yaml", name, len(dynamic))
 		}
 		for _, bad := range []string{"fetch", "child_process", "node:net", "node:http", "node:https", "node:dgram", "node:dns", "WebSocket", "require("} {
 			if strings.Contains(src, bad) {
