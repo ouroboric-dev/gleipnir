@@ -272,6 +272,7 @@ func moreScenarioCases() [][]string {
 		{"Feature: A\n  @api @S01\n  Scenario: A carriage return inside\n    When I call \"x\"\r\r\n"},
 		{"Feature: A\n  @api @S01\n  Scenario: Nel\n    When I wave\u0085\n"},
 		{"Feature: A\n  @api @S01\n  Scenario: Ideographic\n    When I wave\u3000\n"},
+		{"Feature: A\n  @api @S01\n  Scenario: Ogham\n    When I wave\u1680\n"},
 		{"\ufeffFeature: A\n"},
 		{"Feature: A\n  @api @S01\n  Scenario: Tab\n\tWhen\tI wave\n"},
 		{"Feature: A\n  @api @S01\n  Scenario: Upper\n    WHEN I wave\n"},

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -303,5 +304,57 @@ func TestAFeaturesDirIsTheFeatureFilesOfTheFolder(t *testing.T) {
 	write("out/home.feature/home.feature", b)
 	if doc, err := read(`{"features_dir":"out/home.feature"}`); err != nil || !strings.Contains(string(doc), `"name":"home.feature"`) {
 		t.Errorf("a feature file named as its folder: %s, %v; want it read", doc, err)
+	}
+}
+
+// A features_dir is read within two bounds: at most maxFeatureFiles files (the schema's maxItems), and MaxFile bytes
+// in all. Each bound takes what is at it and refuses what is one over it.
+func TestAFeaturesDirIsBounded(t *testing.T) {
+	root := t.TempDir()
+	write := func(rel string, body []byte) {
+		t.Helper()
+		p := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, body, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := range 51 {
+		name := fmt.Sprintf("f%02d.feature", i)
+		write("out/many/"+name, []byte("Feature: A\n"))
+		if i < 50 {
+			write("out/fifty/"+name, []byte("Feature: A\n"))
+		}
+	}
+	half := bytes.Repeat([]byte("#"), MaxFile/2)
+	write("out/full/a.feature", half)
+	write("out/full/b.feature", half)
+	write("out/over/a.feature", half)
+	write("out/over/b.feature", append(half, '#'))
+	r := local{dir: root}
+	read := func(dir string) ([]byte, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		return Document(ctx, r, mustJSON(map[string]string{"features_dir": dir}))
+	}
+	for dir, n := range map[string]int{"out/fifty": 50, "out/full": 2} {
+		var got struct{ Files []struct{ Name, Text string } }
+		doc, err := read(dir)
+		if err == nil {
+			err = json.Unmarshal(doc, &got)
+		}
+		if err != nil || len(got.Files) != n {
+			t.Errorf("%s: %d files, %v; want its %d files read", dir, len(got.Files), err, n)
+		}
+	}
+	for dir, want := range map[string]string{
+		"out/many": "out/many holds 51 .feature files; the most is 50",
+		"out/over": "the .feature files of out/over are over the limit of 4194304 bytes in all",
+	} {
+		if doc, err := read(dir); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %.80s, %v; want an error that says %q", dir, doc, err, want)
+		}
 	}
 }
