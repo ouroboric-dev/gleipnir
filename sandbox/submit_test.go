@@ -1833,6 +1833,10 @@ func TestTrackerSeesTheAcceptanceOfEveryContract(t *testing.T) {
 	// The process record of a run built from library parts (PL-T04): the same, no case file, and no session returns it.
 	docs["ygg.process/v1"] = []byte(`{"schema":"ygg.process/v1","graph":"lib/software","version":"1","local":false,"parts":[],"params":[],` +
 		`"sources":{},"flat_sha256":"0000000000000000000000000000000000000000000000000000000000000000","skills_sha256":"0000000000000000000000000000000000000000000000000000000000000000","fingerprint":"0000000000000000000000000000000000000000000000000000000000000000"}`)
+	// The change graph's contracts (CG-T04): their valid cases are in gungnir's corpus of changes, not of contracts.
+	for kind, c := range map[string]schema.Contract{"proposal": schema.ContractProposal, "delta": schema.ContractDelta} {
+		docs[string(c)] = []byte(readText(t, filepath.Join(filepath.Dir(gungnirTestdata(t)), "changes", "ok", kind+".full.json")))
+	}
 	for _, c := range schema.Contracts() {
 		contract := string(c)
 		data, ok := docs[contract]

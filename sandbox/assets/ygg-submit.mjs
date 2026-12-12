@@ -58,6 +58,8 @@ const CONTRACTS = {
   'ygg.process/v1': 'process.schema.json',
   'ygg.contract/v1': 'contract.schema.json',
   'ygg.scenarios/v1': 'scenarios.schema.json',
+  'ygg.proposal/v1': 'proposal.schema.json',
+  'ygg.delta/v1': 'delta.schema.json',
 };
 
 const CONTRACT_API = 'ygg.contract/v1';
@@ -2618,9 +2620,45 @@ function workspaceInput(segs) {
   }
 }
 
+// ---- ygg.proposal/v1 and ygg.delta/v1: gungnir's rules of the change graph (schema/proposal.go, schema/delta.go) ----
+const CONTRACT_PROPOSAL = 'ygg.proposal/v1';
+const CONTRACT_DELTA = 'ygg.delta/v1';
+
+// leafRules is gungnir's uniqueLeaves: a leaf given twice.
+function leafRules(leaves, errors) {
+  const seen = new Set();
+  (leaves ?? []).forEach((l, i) => {
+    if (seen.has(l)) errors.push(`/leaves/${i}: the leaf ${l} is used twice`);
+    seen.add(l);
+  });
+}
+
+// proposalRules is Proposal.Check: an open question id given twice, a leaf given twice.
+function proposalRules(d) {
+  const errors = dupIds(d.open_questions, '/open_questions', 'the open question id');
+  leafRules(d.leaves, errors);
+  return errors;
+}
+
+// deltaRules is Delta.Check: a requirement id given twice, a leaf given twice, a leaf that is not a clean relative path
+// (not absolute, not "." or "..", with no ".." segment).
+function deltaRules(d) {
+  const errors = dupIds(d.requirements, '/requirements', 'the requirement id');
+  leafRules(d.leaves, errors);
+  (d.leaves ?? []).forEach((l, i) => {
+    if (l.startsWith('/') || l === '.' || l === '..' || l.startsWith('../') || l.includes('/../') || l.endsWith('/..')) {
+      errors.push(`/leaves/${i}: the leaf ${l} must be a relative path with no "..", and not "."`);
+    }
+  });
+  return errors;
+}
+// ---- end of the change graph's rules ----
+
 const RULES = {
   [CONTRACT_API]: contractRules,
   [CONTRACT_SCENARIOS]: scenariosRules,
+  [CONTRACT_PROPOSAL]: proposalRules,
+  [CONTRACT_DELTA]: deltaRules,
   'ygg.ui/v1': uiRules,
   'ygg.ui-outline/v1': outlineRules,
   'ygg.ui-recipes/v1': (d) => {
