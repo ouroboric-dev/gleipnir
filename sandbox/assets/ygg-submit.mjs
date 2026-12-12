@@ -2,16 +2,20 @@
 // ygg-submit: the stdio MCP server through which a session hands back its typed output (change typed-boundaries,
 // design section 3). The agent CLI starts it as a child process inside the work container, with the agent's own
 // rights and no network. It offers two tools:
-//   submit  {output: object (or a string holding one)} | {file: string} | {openapi_file: string}  checks the output against
-//           $YGG_OUTPUT_CONTRACT: "accepted", or the errors
-//   check   {file: string} | {openapi_file: string}  checks a draft under out/ the same way
+//   submit  {output: object (or a string holding one)} | {file: string} | {openapi_file: string} | {features_dir: string}
+//           checks the output against $YGG_OUTPUT_CONTRACT: "accepted", or the errors
+//   check   {file: string} | {openapi_file: string} | {features_dir: string}  checks a draft under out/ the same way
 // openapi_file is for ygg.contract/v1: a file under out/ (out/openapi.yaml) whose bytes are the OpenAPI text, checked as
 // {"openapi": <its text>}, so a model hands in its document as it wrote it and retypes none of it into a JSON string.
+// features_dir is for ygg.scenarios/v1: a folder under out/ (out/scenarios) whose regular .feature files, in the order
+// of their names, are the answer's files, checked as {"files": [{"name": <file name>, "text": <its text>}, ...]}.
 // It writes nothing, ever: Odin takes the document from the session's tool call and validates it again, so this
 // tool only helps the model repair in-session and is never trusted. The file form reads a regular file under the
 // session's working directory's out/. For a UI design it also reads two files of the copy of the design input that
 // Odin puts in a design session's workspace, where they are there: design/reference/components.css (the classes and
-// the steps of data-gap) and design/tokens.json (the button variant). It reads nothing else.
+// the steps of data-gap) and design/tokens.json (the button variant). For the scenarios it also reads two files that
+// the scenarios step's inputs put in its workspace, where they are there: inputs/scenario_steps.txt (the step patterns)
+// and inputs/contract.yaml (the binding contract). It reads nothing else.
 //
 // Layout in the image: /opt/ygg/bin/ygg-submit (this file), /opt/ygg/lib/ygg-submit/node_modules (ajv, and yaml, which
 // reads the text of an API contract), /opt/ygg/schemas
@@ -53,54 +57,49 @@ const CONTRACTS = {
   'ygg.run-list/v1': 'run-list.schema.json',
   'ygg.process/v1': 'process.schema.json',
   'ygg.contract/v1': 'contract.schema.json',
+  'ygg.scenarios/v1': 'scenarios.schema.json',
 };
 
 const CONTRACT_API = 'ygg.contract/v1';
+const CONTRACT_SCENARIOS = 'ygg.scenarios/v1';
 const OPENAPI_FILE = `For ${CONTRACT_API} only: the OpenAPI document as a file under out/ (out/openapi.yaml, at most 4 MiB, UTF-8), ` +
   'checked as {"openapi": <its text>}. Use it rather than copying the document into a JSON string.';
+const FEATURES_DIR = `For ${CONTRACT_SCENARIOS} only: the folder of your feature files under out/ (out/scenarios). Every .feature ` +
+  'file in it, in the order of their names, is a file of the answer, named by its file name; the folder holds nothing else ' +
+  '(at most 4 MiB in all, UTF-8). Use it rather than copying the files into a JSON string.';
 
-const TOOLS = [
-  {
-    name: 'submit',
-    description: 'Hand back your output. Give exactly one of output (the object itself), file (a draft file under out/) or, for ' +
-      'ygg.contract/v1, openapi_file (the OpenAPI document as a file under out/). ' +
-      'It answers "accepted", or the errors to fix and submit again. It writes nothing.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        output: { type: 'object', description: 'The output document, inline.' },
-        file: { type: 'string', description: 'A draft under out/, relative to the working directory (at most 4 MiB).' },
-        openapi_file: { type: 'string', description: OPENAPI_FILE },
-      },
-      additionalProperties: false,
-    },
-  },
-  {
-    name: 'check',
-    description: 'Check a draft of your output, a file under out/, without handing it back. Give exactly one of file or openapi_file. ' +
-      'It answers "accepted" or the errors. It writes nothing.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        file: { type: 'string', description: 'A draft under out/, relative to the working directory (at most 4 MiB).' },
-        openapi_file: { type: 'string', description: OPENAPI_FILE },
-      },
-      additionalProperties: false,
-    },
-  },
-];
+// DRAFT_FORMS are the forms of a draft that one contract alone takes, beside file: by its argument, the contract, its
+// description and a short one for the tools' own descriptions.
+const DRAFT_FORMS = {
+  openapi_file: { contract: CONTRACT_API, description: OPENAPI_FILE, short: 'the OpenAPI document as a file under out/' },
+  features_dir: { contract: CONTRACT_SCENARIOS, description: FEATURES_DIR, short: 'the folder of your feature files under out/' },
+};
 
-// PLAIN_TOOLS are the tools a session of another contract sees: no openapi_file, which only ygg.contract/v1 takes.
-const PLAIN_TOOLS = TOOLS.map((t) => ({
-  ...t,
-  description: {
-    submit: 'Hand back your output. Give exactly one of output (the object itself) or file (a draft file under out/). ' +
-      'It answers "accepted", or the errors to fix and submit again. It writes nothing.',
-    check: 'Check a draft of your output, a file under out/, without handing it back. ' +
-      'It answers "accepted" or the errors. It writes nothing.',
-  }[t.name],
-  inputSchema: { ...t.inputSchema, properties: Object.fromEntries(Object.entries(t.inputSchema.properties).filter(([k]) => k !== 'openapi_file')) },
-}));
+// toolsFor returns the tools a session of the contract sees: a form of DRAFT_FORMS only to a session of its contract,
+// so a model never tries a form its contract does not take.
+function toolsFor(contract) {
+  const [form, f] = Object.entries(DRAFT_FORMS).find(([, v]) => v.contract === contract) ?? [];
+  const drafts = { file: { type: 'string', description: 'A draft under out/, relative to the working directory (at most 4 MiB).' } };
+  if (form) drafts[form] = { type: 'string', description: f.description };
+  return [
+    {
+      name: 'submit',
+      description: (form
+        ? `Hand back your output. Give exactly one of output (the object itself), file (a draft file under out/) or ${form} (${f.short}). `
+        : 'Hand back your output. Give exactly one of output (the object itself) or file (a draft file under out/). ') +
+        'It answers "accepted", or the errors to fix and submit again. It writes nothing.',
+      inputSchema: { type: 'object', properties: { output: { type: 'object', description: 'The output document, inline.' }, ...drafts }, additionalProperties: false },
+    },
+    {
+      name: 'check',
+      description: (form
+        ? `Check a draft of your output, under out/, without handing it back. Give exactly one of file or ${form}. `
+        : 'Check a draft of your output, a file under out/, without handing it back. ') +
+        'It answers "accepted" or the errors. It writes nothing.',
+      inputSchema: { type: 'object', properties: drafts, additionalProperties: false },
+    },
+  ];
+}
 
 // A refusal the model can act on: it goes back as the tool's result with isError set.
 class Refusal extends Error {}
@@ -1931,15 +1930,18 @@ function contractRules(d) {
   return problems;
 }
 
+// readContract reads the text as gungnir's APIContract.Operations does, says each problem to fail, and returns the
+// operation ids it read, in the document's order: the ids of a contract it finds no problem in.
 function readContract(text, fail) {
   const at = '/openapi';
+  const ids = [];
   const bytes = Buffer.byteLength(text, 'utf8');
   if (bytes > MAX_API_CONTRACT_BYTES) {
     fail(at, `the text is ${bytes} bytes; the most is ${MAX_API_CONTRACT_BYTES}`);
-    return;
+    return ids;
   }
   const root = readYAML(text, fail);
-  if (root === null) return;
+  if (root === null) return ids;
   // A merge key is refused before any rule reads the document: a rule would read the mapping without what the merge
   // brings in, and the realms' checks may read it otherwise.
   let merges = false;
@@ -1947,10 +1949,10 @@ function readContract(text, fail) {
     merges = true;
     fail(where, why);
   });
-  if (merges) return;
+  if (merges) return ids;
   if (root.kind !== 'mapping') {
     fail(at, 'the document is not a mapping of OpenAPI fields');
-    return;
+    return ids;
   }
   const version = goGet(root, 'openapi');
   if (version === null) fail(at, 'the document has no openapi; write openapi: 3.1.0');
@@ -1963,11 +1965,11 @@ function readContract(text, fail) {
   const paths = goGet(root, 'paths');
   if (paths === null) {
     fail(at, 'the document has no paths');
-    return;
+    return ids;
   }
   if (paths.kind !== 'mapping') {
     fail(`${at}/paths`, 'is not a mapping of paths');
-    return;
+    return ids;
   }
   const ref = refReader(root);
   const owner = new Map();
@@ -2013,11 +2015,13 @@ function readContract(text, fail) {
       } else {
         owner.set(id.value, { method, path: p });
         byTestName.set(testName(id.value), { id: id.value, method, path: p });
+        ids.push(id.value);
       }
       errorAnswers(ref, op, oat, `${method} ${p}`, fail);
     }
   }
   if (!health) fail(`${at}/paths`, `the operation GET ${HEALTH_PATH} is missing; the contract keeps the API template's health route`);
+  return ids;
 }
 
 // mergeKeys refuses each mapping under n, n included, that holds a YAML merge key (<<): at, the JSON pointer of n, and
@@ -2172,8 +2176,451 @@ function refReader(root) {
   return { follow };
 }
 
+// ---- ygg.scenarios/v1: gungnir's subset reader (schema/scenarios.go, schema/scenario_steps.go) ----
+// A port of gungnir's reader of the subset of Gherkin the factory's steps use, and of its step patterns, a subset of
+// Cucumber Expressions, read for read: the same problems, worded the same, in the same order, and the same scenarios
+// (each the pickle @cucumber/gherkin compiles). It keeps which problems end the reading of a file (stop) and which do
+// not (fail), so both readers give the same list. It uses node's standard library only. Everything from here to the
+// end of the section is self-contained: a test of gleipnir runs this section alone against gungnir's reader.
+
+const MAX_FEATURE_FILE_BYTES = 64 << 10; // gungnir's MaxFeatureFileBytes
+const MAX_SCENARIO_PROBLEMS = 50;        // and maxErrors, the most problems a refusal lists
+const MAX_LISTED_OPERATIONS = 30;        // and maxListedOperations, the most operation ids a problem lists
+const GHERKIN_LANGUAGE = /^#[ \t]*language[ \t]*:[ \t]*[a-zA-Z_-]+[ \t]*$/; // @cucumber/gherkin's LANGUAGE_PATTERN
+const GHERKIN_TAG = /^@[A-Za-z0-9_-]+$/;
+const SCENARIO_ID_TAG = /^@S[0-9]+$/;
+const SCENARIO_LEVELS = ['@api', '@browser'];
+// The keyword lines outside the subset, by the start of a line with its indentation taken away, and what to say.
+const GHERKIN_REFUSED = [
+  ['Scenario Outline:', 'Scenario Outline is outside the subset: write one Scenario for each case'],
+  ['Scenario Template:', 'Scenario Template is outside the subset: write one Scenario for each case'],
+  ['Examples:', 'Examples is outside the subset: write one Scenario for each case'],
+  ['Scenarios:', 'Scenarios is outside the subset: write one Scenario for each case'],
+  ['Example:', 'Example is outside the subset: write Scenario:'],
+  ['Rule:', 'Rule is outside the subset'],
+  ['Ability:', 'Ability is outside the subset: write Feature:'],
+  ['Business Need:', 'Business Need is outside the subset: write Feature:'],
+  ['|', 'a data table is outside the subset: put the step\'s JSON in a doc string'],
+  ['```', 'a doc string fenced with ``` is outside the subset: fence it with """'],
+  ['* ', '* as a step keyword is outside the subset: use Given, When, Then, And or But'],
+];
+const GHERKIN_STEP_KEYWORDS = ['Given', 'When', 'Then', 'And', 'But']; // each with the one space Gherkin needs after it
+const ESCAPED_DELIMITER = '\\"\\"\\"';
+
+// The regular expressions of the parameter types, as gungnir copied them from @cucumber/cucumber-expressions 19.0.0:
+// STRING_REGEXP and INTEGER_REGEXPS. JavaScript's own, with u, as the library runs them.
+const STEP_STRING_REGEXP = String.raw`("([^"\\]*(\\[^\n\r  ][^"\\]*)*)"|'([^'\\]*(\\[^\n\r  ][^'\\]*)*)')`;
+const STEP_INT_REGEXP = String.raw`((?:-?\d+)|(?:\d+))`;
+
+// trimSet and trimLeftSet are Go's strings.Trim and strings.TrimLeft with a set of characters: a walk, never a pattern
+// that backtracks over a long run.
+function trimLeftSet(s, set) {
+  let a = 0;
+  while (a < s.length && set.includes(s[a])) a++;
+  return s.slice(a);
+}
+function trimSet(s, set) {
+  let b = s.length;
+  while (b > 0 && set.includes(s[b - 1])) b--;
+  return trimLeftSet(s.slice(0, b), set);
+}
+
+// newStepPattern is gungnir's NewStepPattern: [the pattern, ''], or [null, why it is outside the subset].
+function newStepPattern(expr) {
+  if (expr === '') return [null, 'the pattern is empty'];
+  let src = '^';
+  const kinds = [];
+  for (let rest = expr; rest !== '';) {
+    let i = rest.search(/[\\()/{}]/);
+    if (i < 0) i = rest.length;
+    src += rest.slice(0, i).replace(/[\\^$.*+?()[\]{}|/]/g, '\\$&');
+    rest = rest.slice(i);
+    if (rest === '') break;
+    let problem = '';
+    switch (rest[0]) {
+      case '\\':
+        problem = '\\ an escape is outside the step pattern subset';
+        break;
+      case '(':
+      case ')':
+        problem = '( ) optional text is outside the step pattern subset';
+        break;
+      case '/':
+        problem = '/ alternation is outside the step pattern subset';
+        break;
+      case '}':
+        problem = 'a } with no { before it';
+        break;
+      default: { // {
+        const end = rest.indexOf('}');
+        if (end < 0) {
+          problem = 'a { with no } after it';
+          break;
+        }
+        const kind = rest.slice(1, end);
+        if (kind === 'string') src += STEP_STRING_REGEXP;
+        else if (kind === 'int') src += STEP_INT_REGEXP;
+        else problem = `the parameter type {${kind}} is outside the step pattern subset: use {string} or {int}`;
+        if (!problem) kinds.push(kind);
+        rest = rest.slice(end + 1);
+      }
+    }
+    if (problem) return [null, problem];
+  }
+  return [{ source: expr, re: new RegExp(`${src}$`, 'u'), kinds }, ''];
+}
+
+// stepMatch is gungnir's StepPattern.Match: the arguments, in order, or null when the text does not match. A {string}
+// is given without its quotes, an escaped quote of either kind unescaped, and an {int} as written.
+function stepMatch(p, text) {
+  const m = p.re.exec(text);
+  if (m === null) return null;
+  const args = [];
+  let g = 1; // the group of the next parameter
+  for (const kind of p.kinds) {
+    if (kind === 'string') { // the parameter, its double-quoted text and repeat, its single-quoted text and repeat
+      const s = m[g + 1] !== undefined ? m[g + 1] : (m[g + 3] ?? '');
+      args.push(s.replace(/\\(["'])/g, '$1'));
+      g += 5;
+    } else {
+      args.push(m[g]);
+      g++;
+    }
+  }
+  return args;
+}
+
+// parseStepPatterns is gungnir's ParseStepPatterns, of the realm's file: [the patterns, ''], or [null, the problem].
+// One pattern per line, its spaces and tabs around it taken away; blank lines and lines that start with # are skipped. A
+// file with no pattern is refused.
+function parseStepPatterns(text) {
+  const out = [];
+  const lines = text.split('\n');
+  for (let i = 0; i < lines.length; i++) {
+    const line = trimSet(lines[i], ' \t\r');
+    if (line === '' || line.startsWith('#')) continue;
+    const [p, problem] = newStepPattern(line);
+    if (problem) return [null, `line ${i + 1}: the step pattern ${line}: ${problem}`];
+    out.push(p);
+  }
+  if (out.length === 0) return [null, 'the file holds no step pattern'];
+  return [out, ''];
+}
+
+// The factory's generic step "I call <operation>", with a body or without: the operation is the argument.
+const CALL_STEPS = [newStepPattern('I call {string}')[0], newStepPattern('I call {string} with:')[0]];
+
+// listIDs is gungnir's: the ids, at most MAX_LISTED_OPERATIONS of them, and then how many more.
+function listIDs(ids) {
+  let s = ids.slice(0, MAX_LISTED_OPERATIONS).join(', ');
+  if (ids.length > MAX_LISTED_OPERATIONS) s += ` and ${ids.length - MAX_LISTED_OPERATIONS} more`;
+  return s;
+}
+
+// gherkinRefusedChar is the rule of gungnir's reader on a character other than a tab: a control character, a space of
+// Unicode other than the space, and U+FEFF.
+function gherkinRefusedChar(c) {
+  return c <= 0x1f || (c >= 0x7f && c <= 0x9f) || c === 0xa0 || c === 0x1680 || (c >= 0x2000 && c <= 0x200a) ||
+    c === 0x2028 || c === 0x2029 || c === 0x202f || c === 0x205f || c === 0x3000 || c === 0xfeff;
+}
+
+// GherkinStop ends the reading of a file at its first problem of structure: what follows cannot be read.
+class GherkinStop extends Error {}
+
+// readScenarios is gungnir's Scenarios.ReadAgainst: it reads files, a list of {name, text}, in order, and returns
+// {scenarios, problems}: the scenarios, or null and the problems, at most MAX_SCENARIO_PROBLEMS of them. steps are the
+// step patterns, which every step's text must match, and operations the binding contract's operation ids, which every
+// "I call" must name; null or an empty list is not given, and its rule is skipped.
+function readScenarios(files, steps, operations) {
+  if (steps !== null && steps.length === 0) steps = null;
+  if (operations !== null && operations.length === 0) operations = null;
+  const out = [];
+  const problems = [];
+  const names = new Set();
+  const ids = new Set();
+  files.forEach((f, i) => {
+    if (names.has(f.name)) problems.push(`/files/${i}/name: the file name ${f.name} is used twice: give each file its own name`);
+    names.add(f.name);
+    const r = readFeature(`/files/${i}/text`, f.name, f.text, steps, operations, ids);
+    out.push(...r.scenarios);
+    problems.push(...r.problems);
+  });
+  if (problems.length > 0) return { scenarios: null, problems: problems.slice(0, MAX_SCENARIO_PROBLEMS) };
+  return { scenarios: out, problems: [] };
+}
+
+// readFeature is gungnir's gherkinReader of one file: its scenarios, or none when a problem of structure stopped the
+// reading, and its problems. ids are the scenario ids of the files read before, and of this one.
+function readFeature(at, file, text, steps, operations, ids) {
+  const problems = [];
+  const scenarios = [];
+  const background = [];
+  let openAt = 0; // the line of the scenario read last, until it is closed
+  const fail = (line, why) => problems.push(`${at}: ${line > 0 ? `line ${line}: ` : ''}${why}`);
+  const stop = (line, why) => {
+    fail(line, why);
+    throw new GherkinStop();
+  };
+  // A JavaScript string is always text; gungnir's reader also refuses one that is not UTF-8, which a JSON document
+  // cannot hold.
+  const bytes = Buffer.byteLength(text, 'utf8');
+  if (bytes > MAX_FEATURE_FILE_BYTES) {
+    fail(0, `the text is ${bytes} bytes; the most is ${MAX_FEATURE_FILE_BYTES}`);
+    return { scenarios: [], problems };
+  }
+  const lines = text.split('\n');
+
+  // matchStep refuses a step whose text matches none of the step patterns, and, given the contract's operations, a
+  // step that calls an operation not among them.
+  const matchStep = (n, step) => {
+    if (operations !== null) {
+      for (const p of CALL_STEPS) {
+        const args = stepMatch(p, step);
+        if (args !== null && !operations.includes(args[0])) {
+          fail(n, `the step calls the operation ${args[0]}, which is not in the binding contract: call one of ${listIDs(operations)}`);
+        }
+      }
+    }
+    if (steps === null || steps.some((p) => stepMatch(p, step) !== null)) return;
+    fail(n, `the step "${step}" matches no step pattern`);
+  };
+
+  // startScenario opens a scenario at line n and checks its tags: one id that no scenario read before has, and one
+  // level.
+  const startScenario = (n, name, tags) => {
+    const sc = { file, id: '', level: '', operations: [], name, tags: [...tags], steps: [] };
+    const idTags = tags.filter((t) => SCENARIO_ID_TAG.test(t));
+    const levels = tags.filter((t) => !SCENARIO_ID_TAG.test(t) && SCENARIO_LEVELS.includes(t));
+    if (idTags.length === 0) fail(n, 'the scenario has no id tag, such as @S01');
+    else if (idTags.length === 1) {
+      sc.id = idTags[0].slice(1);
+      if (ids.has(sc.id)) fail(n, `the scenario id ${sc.id} is used twice: give each scenario its own id`);
+      ids.add(sc.id);
+    } else fail(n, `the scenario has two id tags, ${idTags[0]} and ${idTags[1]}: give it one`);
+    if (levels.length === 0) fail(n, 'the scenario has no level tag: @api or @browser');
+    else if (levels.length === 1) sc.level = levels[0].slice(1);
+    else fail(n, `the scenario has two level tags, ${levels[0]} and ${levels[1]}: give it one`);
+    scenarios.push(sc);
+    openAt = n;
+  };
+
+  // endScenario closes the scenario read last: as Gherkin compiles it, its steps are the Background's, then its own,
+  // and a scenario with no step of its own gets none of the Background's, so it is refused.
+  const endScenario = () => {
+    if (openAt === 0) return;
+    const sc = scenarios[scenarios.length - 1];
+    if (sc.steps.length === 0) fail(openAt, 'the scenario has no step');
+    openAt = 0;
+    sc.steps = [...background.map((s) => ({ ...s })), ...sc.steps];
+    for (const s of sc.steps) {
+      for (const p of CALL_STEPS) {
+        const args = stepMatch(p, s.text);
+        if (args !== null && !sc.operations.includes(args[0])) sc.operations.push(args[0]);
+      }
+    }
+  };
+
+  // docString reads the doc string that opens at line i and gives its content to the step read last. It returns the
+  // index of the closing line.
+  const docString = (i) => {
+    const open = lines[i];
+    const trimmed = trimLeftSet(open, ' \t');
+    if (trimSet(trimmed.slice(3), ' \t') !== '') stop(i + 1, 'a doc string with a content type is outside the subset: write """ alone');
+    const indent = open.length - trimmed.length;
+    const content = [];
+    for (let j = i + 1; j < lines.length; j++) {
+      let line = lines[j];
+      const lt = trimLeftSet(line, ' \t');
+      if (lt.startsWith('"""')) {
+        if (trimSet(lt.slice(3), ' \t') !== '') stop(j + 1, 'text after the closing """ is outside the subset');
+        const list = scenarios.length > 0 ? scenarios[scenarios.length - 1].steps : background;
+        list[list.length - 1].doc_string = content.join('\n');
+        return j;
+      }
+      line = line.length - lt.length < indent ? lt : line.slice(indent);
+      if (line.split(ESCAPED_DELIMITER).length > 2) {
+        stop(j + 1, `the line holds the escaped delimiter ${ESCAPED_DELIMITER} twice: Gherkin unescapes only the first`);
+      }
+      content.push(line.replace(ESCAPED_DELIMITER, '"""'));
+    }
+    return stop(i + 1, 'the doc string is not closed');
+  };
+
+  // otherLine refuses a line under a Scenario or a Background that is not a step. Gherkin reads one before the first
+  // step as a description, so each kind is refused by name: a step keyword in another case or followed by a tab, and a
+  // description. Gherkin refuses one after a step.
+  const otherLine = (n, trimmed, beforeSteps) => {
+    const space = trimmed.indexOf(' ');
+    const word = space < 0 ? trimmed : trimmed.slice(0, space);
+    const rest = space < 0 ? '' : trimmed.slice(space + 1);
+    const tab = word.indexOf('\t');
+    const kw = tab < 0 ? word : word.slice(0, tab);
+    for (const k of GHERKIN_STEP_KEYWORDS) {
+      // Go's strings.EqualFold: no character outside ASCII folds to a letter of a step keyword.
+      if (/^[\x00-\x7f]*$/.test(kw) && kw.toLowerCase() === k.toLowerCase()) {
+        if (kw !== k) stop(n, `the step keyword ${kw} is outside the subset: write ${k}`);
+        else if (tab >= 0) stop(n, `a tab after the step keyword ${k} is outside the subset: write one space`);
+        else if (rest === '') stop(n, 'the step has no text');
+      }
+    }
+    if (beforeSteps) stop(n, 'a description under a Scenario or a Background is outside the subset: write steps only');
+    stop(n, 'the line is not a step, a tag, a comment or a keyword of the subset');
+  };
+
+  // walk reads the lines in order. state is where the reader is: before the Feature, in its description, in the
+  // Background, or in a scenario.
+  const walk = () => {
+    const START = 0;
+    const DESCRIPTION = 1;
+    const BACKGROUND = 2;
+    const SCENARIO = 3;
+    let state = START;
+    let tags = [];
+    let tagsAt = 0;
+    let withAt = 0; // the line of a step that ends in with:, whose doc string must come next
+    for (let i = 0; i < lines.length; i++) {
+      const n = i + 1;
+      const trimmed = trimLeftSet(lines[i], ' \t');
+      const fence = trimmed.startsWith('"""');
+      if (GHERKIN_LANGUAGE.test(trimmed)) stop(n, '# language: is outside the subset: the steps are English');
+      for (const [prefix, problem] of GHERKIN_REFUSED) {
+        if (trimmed.startsWith(prefix)) stop(n, problem);
+      }
+      if (withAt > 0 && !fence) stop(withAt, 'the step ends in with: but no doc string follows it on the next line');
+      if (tagsAt > 0 && !trimmed.startsWith('@') && !trimmed.startsWith('Scenario:')) {
+        if (trimmed.startsWith('Feature:')) stop(n, 'tags on the Feature are outside the subset: put the tags on each Scenario');
+        else if (trimmed.startsWith('Background:')) stop(n, 'tags on a Background are outside the subset: put the tags on each Scenario');
+        else stop(n, 'the tags are not right above a Scenario');
+      }
+      const keyword = GHERKIN_STEP_KEYWORDS.find((k) => trimmed.startsWith(`${k} `));
+      const step = keyword === undefined ? '' : trimSet(trimmed.slice(keyword.length + 1), ' \t');
+      if (fence) {
+        if (withAt === 0) stop(n, 'a doc string after a step that does not end in with: is outside the subset');
+        withAt = 0;
+        i = docString(i);
+      } else if (trimmed === '' || trimmed.startsWith('#')) {
+        // a blank line or a comment
+      } else if (trimmed.startsWith('@')) {
+        for (const t of trimmed.split(/[ \t]/)) {
+          if (t === '') continue;
+          if (!GHERKIN_TAG.test(t)) stop(n, `the tag ${t} is outside the subset: a tag is @ then letters, digits, _ and -`);
+          tags.push(t);
+        }
+        if (tagsAt === 0) tagsAt = n;
+      } else if (state === START && !trimmed.startsWith('Feature:')) {
+        stop(n, 'the file must start with Feature:, after comments and blank lines');
+      } else if (trimmed.startsWith('Feature:')) {
+        if (state !== START) stop(n, 'a second Feature: a file holds one');
+        state = DESCRIPTION;
+      } else if (trimmed.startsWith('Background:')) {
+        if (state === SCENARIO) stop(n, 'a Background after a Scenario: put it before the first Scenario');
+        if (state === BACKGROUND) stop(n, 'a second Background: a file holds at most one');
+        state = BACKGROUND;
+      } else if (trimmed.startsWith('Scenario:')) {
+        endScenario();
+        startScenario(n, trimSet(trimmed.slice('Scenario:'.length), ' \t'), tags);
+        tags = [];
+        tagsAt = 0;
+        state = SCENARIO;
+      } else if (keyword !== undefined) {
+        if (state === DESCRIPTION) stop(n, 'a step before any Background or Scenario');
+        if (step === '') stop(n, 'the step has no text');
+        matchStep(n, step);
+        if (state === BACKGROUND) background.push({ text: step });
+        else scenarios[scenarios.length - 1].steps.push({ text: step });
+        if (step.endsWith('with:')) withAt = n;
+      } else if (state !== DESCRIPTION) {
+        otherLine(n, trimmed, state === BACKGROUND ? background.length === 0 : scenarios[scenarios.length - 1].steps.length === 0);
+      }
+    }
+    if (withAt > 0) stop(withAt, 'the step ends in with: but no doc string follows it on the next line');
+    if (tagsAt > 0) stop(tagsAt, 'the tags are not right above a Scenario');
+    endScenario();
+  };
+
+  try {
+    for (let i = 0; i < lines.length; i++) {
+      if (lines[i].endsWith('\r')) lines[i] = lines[i].slice(0, -1);
+      for (const c of lines[i]) {
+        const cp = c.codePointAt(0);
+        if (cp !== 0x09 && gherkinRefusedChar(cp)) {
+          stop(i + 1, `the character U+${cp.toString(16).toUpperCase().padStart(4, '0')} is outside the subset: use spaces and tabs`);
+        }
+      }
+    }
+    walk();
+  } catch (e) {
+    if (!(e instanceof GherkinStop)) throw e;
+    return { scenarios: [], problems };
+  }
+  if (scenarios.length === 0) fail(0, 'the file holds no Scenario');
+  return { scenarios, problems };
+}
+// ---- end of ygg.scenarios/v1's reader ----
+
+// The scenarios step's inputs scenario_steps and contract, where its workspace holds them (gleipnir's
+// submit.ScenarioStepsFile and submit.BoundContractFile): the step patterns of the web realm, and the binding
+// contract's OpenAPI text. Odin's own check of the answer, given both, is the authority; this one reads what is there.
+const SCENARIO_STEPS = ['inputs', 'scenario_steps.txt'];
+const BOUND_CONTRACT = ['inputs', 'contract.yaml'];
+const SCENARIOS_NOTE = 'this check reads the scenarios with what the workspace holds';
+
+// scenariosRules is gungnir's Scenarios.ReadAgainst, given the lists the workspace holds: the step patterns and the
+// binding contract's operation ids. A file that is not there skips its rule, and ctx.note names it. A blocked answer is
+// not read.
+function scenariosRules(d, ctx) {
+  if (d.blocked !== undefined) return [];
+  const notes = [];
+  let steps = null;
+  const stepsText = workspaceInput(SCENARIO_STEPS);
+  if (stepsText === null) notes.push(`it found no ${SCENARIO_STEPS.join('/')}, so it did not match each step to a step pattern`);
+  else {
+    const [patterns, problem] = parseStepPatterns(stepsText);
+    if (problem) throw new Refusal(inputRefusal(SCENARIO_STEPS, problem));
+    steps = patterns;
+  }
+  let operations = null;
+  const contractText = workspaceInput(BOUND_CONTRACT);
+  if (contractText === null) notes.push(`it found no ${BOUND_CONTRACT.join('/')}, so it did not check the operation each "I call" names`);
+  else {
+    const problems = [];
+    operations = readContract(contractText, (at, why) => problems.push(`${at}: ${why}`));
+    if (problems.length > 0) throw new Refusal(inputRefusal(BOUND_CONTRACT, sortedDistinct(problems).join('; ')));
+  }
+  if (notes.length > 0) ctx.note = `${SCENARIOS_NOTE}: ${notes.join('; ')}`;
+  // As Go's JSON decoder reads half a surrogate pair.
+  const files = d.files.map((f) => ({ name: f.name.replace(HALF_PAIR, '\uFFFD'), text: f.text.replace(HALF_PAIR, '\uFFFD') }));
+  return readScenarios(files, steps, operations).problems;
+}
+
+// inputRefusal says that a file of the step's inputs is there and does not hold: the check cannot be what Odin's is.
+function inputRefusal(segs, problem) {
+  const file = segs.join('/');
+  return `the scenarios can't be checked: ${file}, a file of the step's inputs, does not hold. ${file}: ${problem}`;
+}
+
+// workspaceInput reads a file of the step's inputs in the session's working directory, as readDraft reads a draft: its
+// text, or null when it is not there. One that is there and can't be read (through a link, not a regular file, not
+// UTF-8) is refused, never skipped.
+function workspaceInput(segs) {
+  const file = segs.join('/');
+  try {
+    fs.lstatSync(path.join(process.cwd(), ...segs));
+  } catch (e) {
+    if (e.code === 'ENOENT' || e.code === 'ENOTDIR') return null;
+    throw new Refusal(`${file} can't be read: ${e.code ?? e.message}`);
+  }
+  try {
+    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(readRegular(segs, file));
+  } catch (e) {
+    if (e instanceof Refusal) throw e;
+    throw new Refusal(`${file} is not UTF-8 text`);
+  }
+}
+
 const RULES = {
   [CONTRACT_API]: contractRules,
+  [CONTRACT_SCENARIOS]: scenariosRules,
   'ygg.ui/v1': uiRules,
   'ygg.ui-outline/v1': outlineRules,
   'ygg.ui-recipes/v1': (d) => {
@@ -2205,18 +2652,21 @@ async function verdict(doc) {
   const contract = process.env.YGG_OUTPUT_CONTRACT ?? '';
   validators ??= await load();
   const validate = validators(contract);
-  if (contract === CONTRACT_API) yamlLib ??= (await import(pathToFileURL(path.join(here, '..', 'lib', 'ygg-submit', 'node_modules', 'yaml', 'dist', 'index.js')).href)).default;
+  if (contract === CONTRACT_API || contract === CONTRACT_SCENARIOS) yamlLib ??= (await import(pathToFileURL(path.join(here, '..', 'lib', 'ygg-submit', 'node_modules', 'yaml', 'dist', 'index.js')).href)).default;
   let errors;
-  let note = ''; // a prototype or a shell was read: the rules that check did not read
+  let note = ''; // what the rules did not read: of a prototype or a shell, or the scenarios' lists the workspace lacks
+  let ordered = false;
   if (validate(doc)) {
     // What a rule reads beside the document, and what it read: the design input, once, and whether it read markup.
     let design;
-    const ctx = { markup: false, unjoined: false, design: () => (design ??= designInput()) };
+    const ctx = { markup: false, unjoined: false, design: () => (design ??= designInput()), note: '' };
     errors = (RULES[contract]?.(doc, ctx)) ?? [];
-    note = markupNote(ctx);
+    note = markupNote(ctx) || ctx.note;
+    // The scenarios' problems are listed in the order the reader meets them, as gungnir lists them: not sorted.
+    ordered = contract === CONTRACT_SCENARIOS;
   } else errors = (validate.errors ?? []).filter((e) => e.keyword !== 'if').map(sentence);
   if (errors.length === 0) return { text: `accepted: the document is a valid ${contract}${note ? ` (${note})` : ''}` };
-  errors = sortedDistinct(errors);
+  errors = ordered ? errors.slice(0, MAX_ERRORS) : sortedDistinct(errors);
   if (note) errors.push(`(document): ${note}`);
   return { error: true, text: `${contract}: the document breaks its contract.\n${errors.join('\n')}` };
 }
@@ -2262,12 +2712,70 @@ function openAPIDraft(file) {
 // readDraftBytes is readDraft's bytes.
 function readDraftBytes(file) {
   if (typeof file !== 'string' || file === '') throw new Refusal('file must be the path of a draft under out/');
-  if (file.includes('\0') || path.isAbsolute(file)) throw new Refusal('file must be relative to the working directory');
   if (file.endsWith('/')) throw new Refusal('file must name a file');
-  const segs = file.split('/').filter((s) => s !== '' && s !== '.');
-  if (segs.includes('..')) throw new Refusal('file may not hold a .. segment');
-  if (segs.length < 2 || segs[0] !== 'out') throw new Refusal('file must be a draft under out/');
-  return readRegular(segs, file);
+  return readRegular(draftSegments('file', file, 'a draft'), file);
+}
+
+// draftSegments are the segments of a draft's path p, given as the argument arg: relative to the working directory, no
+// .. segment, and under out/.
+function draftSegments(arg, p, what) {
+  if (p.includes('\0') || path.isAbsolute(p)) throw new Refusal(`${arg} must be relative to the working directory`);
+  const segs = p.split('/').filter((s) => s !== '' && s !== '.');
+  if (segs.includes('..')) throw new Refusal(`${arg} may not hold a .. segment`);
+  if (segs.length < 2 || segs[0] !== 'out') throw new Refusal(`${arg} must be ${what} under out/`);
+  return segs;
+}
+
+// featuresDraft is the document of a features_dir (ygg.scenarios/v1): {"files": [...]}, each regular .feature file of
+// the folder, in the order of the bytes of their names, named by its file name, its text its bytes as they are (a
+// byte-order mark kept), which must be UTF-8, as Odin's adapters read it (gleipnir submit.Document). The folder is
+// under out/, reached through no symbolic link, and holds those files alone: every other entry is refused by name,
+// never skipped, and so is a folder with no file.
+const FEATURE = '.feature';
+
+function featuresDraft(dir) {
+  const contract = process.env.YGG_OUTPUT_CONTRACT ?? '';
+  if (contract !== CONTRACT_SCENARIOS) throw new Refusal(`features_dir is for ${CONTRACT_SCENARIOS}; this session returns ${contract || '(unset)'}`);
+  if (typeof dir !== 'string' || dir === '') throw new Refusal('features_dir must be the path of a folder under out/');
+  const segs = draftSegments('features_dir', dir, 'a folder');
+  const shown = segs.join('/');
+  let p = process.cwd();
+  for (const seg of segs) {
+    p = path.join(p, seg);
+    let st;
+    try { st = fs.lstatSync(p); } catch { throw new Refusal(`${shown} does not exist`); }
+    if (st.isSymbolicLink()) throw new Refusal(`${shown} goes through a symbolic link, which is refused`);
+    if (seg === segs[segs.length - 1] && !st.isDirectory()) throw new Refusal(`${shown} is not a folder`);
+  }
+  const names = fs.readdirSync(p).sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b)));
+  if (names.length === 0) throw new Refusal(`${shown} holds no .feature file: write each feature file in it`);
+  const wrong = [];
+  let bytes = 0;
+  for (const name of names) {
+    let st;
+    try { st = fs.lstatSync(path.join(p, name)); } catch { throw new Refusal(`${shown}/${name} can't be read`); }
+    if (st.isSymbolicLink()) wrong.push(`${shown}/${name} is a symbolic link`);
+    else if (st.isDirectory()) wrong.push(`${shown}/${name} is a folder`);
+    else if (!name.endsWith(FEATURE)) {
+      wrong.push(name.toLowerCase().endsWith(FEATURE) ? `${shown}/${name} does not end in ${FEATURE}, in lower case` : `${shown}/${name} is not a ${FEATURE} file`);
+    } else if (!st.isFile()) wrong.push(`${shown}/${name} is not a regular file`);
+    else bytes += st.size;
+  }
+  if (wrong.length > 0) {
+    throw new Refusal(`${shown} must hold its regular ${FEATURE} files and nothing else; take these out of it:\n${wrong.join('\n')}`);
+  }
+  if (bytes > MAX_FILE) throw new Refusal(`the ${FEATURE} files of ${shown} are ${bytes} bytes in all, over the limit of ${MAX_FILE}`);
+  return {
+    files: names.map((name) => {
+      const file = `${shown}/${name}`;
+      try {
+        return { name, text: new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(readRegular([...segs, name], file)) };
+      } catch (e) {
+        if (e instanceof Refusal) throw e;
+        throw new Refusal(`${file} is not UTF-8 text`);
+      }
+    }),
+  };
 }
 
 // readDesign reads a file of the design input's copy in the session's working directory, as readDraft reads a draft, or
@@ -2319,28 +2827,23 @@ function readRegular(segs, file) {
 }
 
 async function callTool(name, args) {
-  const keys = Object.keys(args);
-  const only = (...allowed) => {
-    const extra = keys.filter((k) => !allowed.includes(k));
-    if (extra.length) throw new Refusal(`unknown argument ${extra.join(', ')}`);
-  };
+  const contract = process.env.YGG_OUTPUT_CONTRACT ?? '';
+  const keys = [...(name === 'submit' ? ['output'] : []), 'file', ...Object.keys(DRAFT_FORMS)];
+  const extra = Object.keys(args).filter((k) => !keys.includes(k));
+  if (extra.length) throw new Refusal(`unknown argument ${extra.join(', ')}`);
+  if (keys.filter((k) => k in args).length !== 1) {
+    const shown = keys.filter((k) => DRAFT_FORMS[k]?.contract === undefined || DRAFT_FORMS[k].contract === contract);
+    throw new Refusal(shown.length === 1 ? `${name} takes ${shown[0]}` : `${name} takes one of ${shown.slice(0, -1).join(', ')} and ${shown.at(-1)}`);
+  }
   let doc;
-  const forms = (...names) => names.filter((n) => n in args).length;
-  if (name === 'check') {
-    only('file', 'openapi_file');
-    if (forms('file', 'openapi_file') !== 1) throw new Refusal('check takes one of file and openapi_file');
-    doc = 'file' in args ? parseDocument(readDraft(args.file)) : openAPIDraft(args.openapi_file);
-  } else {
-    only('output', 'file', 'openapi_file');
-    if (forms('output', 'file', 'openapi_file') !== 1) throw new Refusal('submit takes one of output, file and openapi_file');
-    if ('file' in args) doc = parseDocument(readDraft(args.file));
-    else if ('openapi_file' in args) doc = openAPIDraft(args.openapi_file);
-    else {
-      doc = args.output;
-      // A model may pass the object as a JSON string (the probe saw Claude Code do it): exactly one JSON object.
-      if (typeof doc === 'string') doc = parseOutputString(doc);
-      if (doc === null || typeof doc !== 'object' || Array.isArray(doc)) throw new Refusal('output must be a JSON object');
-    }
+  if ('file' in args) doc = parseDocument(readDraft(args.file));
+  else if ('openapi_file' in args) doc = openAPIDraft(args.openapi_file);
+  else if ('features_dir' in args) doc = featuresDraft(args.features_dir);
+  else {
+    doc = args.output;
+    // A model may pass the object as a JSON string (the probe saw Claude Code do it): exactly one JSON object.
+    if (typeof doc === 'string') doc = parseOutputString(doc);
+    if (doc === null || typeof doc !== 'object' || Array.isArray(doc)) throw new Refusal('output must be a JSON object');
   }
   return verdict(doc);
 }
@@ -2360,10 +2863,10 @@ async function handle(line) {
     case 'ping':
       return reply(id, { result: {} });
     case 'tools/list':
-      return reply(id, { result: { tools: process.env.YGG_OUTPUT_CONTRACT === CONTRACT_API ? TOOLS : PLAIN_TOOLS } });
+      return reply(id, { result: { tools: toolsFor(process.env.YGG_OUTPUT_CONTRACT ?? '') } });
     case 'tools/call': {
       const p = req.params;
-      const tool = p && TOOLS.find((t) => t.name === p.name);
+      const tool = p && toolsFor('').find((t) => t.name === p.name);
       if (!tool) return fail(id, -32602, `unknown tool ${JSON.stringify(p?.name)}`);
       const args = p.arguments ?? {};
       if (typeof args !== 'object' || Array.isArray(args) || args === null) return fail(id, -32602, 'arguments must be an object');
