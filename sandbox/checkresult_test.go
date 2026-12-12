@@ -503,30 +503,35 @@ func TestTheSandboxToolsLoadNothingElse(t *testing.T) {
 		}
 		// ygg-submit loads two packages of its own pinned tree, each by its exact file: ajv, and yaml, which reads the
 		// text of an API contract (ygg.contract/v1). Each import is written out whole, and every import token of the
-		// code is one of the static imports, import.meta.url, or one of these two: no other import can hide.
+		// text is one of the static imports, import.meta.url, one of these two, or in a comment line listed here by its
+		// exact text: no other import can hide, not even in a comment line that a template literal holds.
 		packages := []string{
 			`import(pathToFileURL(path.join(here, '..', 'lib', 'ygg-submit', 'node_modules', 'ajv', 'dist', '2020.js')).href)`,
 			`import(pathToFileURL(path.join(here, '..', 'lib', 'ygg-submit', 'node_modules', 'yaml', 'dist', 'index.js')).href)`,
 		}
-		var code strings.Builder
+		comments := []string{
+			"// passed_tests holds the assertions with status passed. A file that failed with no failed test of its own (an import",
+			"// config or import failure) are failures with no test id.",
+		}
+		token := regexp.MustCompile(`\bimport\b`)
+		known := len(ms) + strings.Count(src, "path.dirname(fileURLToPath(import.meta.url))")
 		for _, l := range strings.Split(src, "\n") {
-			if !strings.HasPrefix(strings.TrimSpace(l), "//") {
-				code.WriteString(l + "\n")
+			if slices.Contains(comments, l) {
+				known += len(token.FindAllString(l, -1))
 			}
 		}
-		known := len(ms) + strings.Count(code.String(), "path.dirname(fileURLToPath(import.meta.url))")
 		if name == "ygg-submit.mjs" {
 			at := -1
 			for _, p := range packages {
-				i := strings.Index(code.String(), p)
-				if i <= at || strings.Count(code.String(), p) != 1 {
+				i := strings.Index(src, p)
+				if i <= at || strings.Count(src, p) != 1 {
 					t.Errorf("%s: want one %s, after the one before it", name, p)
 				}
 				at = i
 				known++
 			}
 		}
-		if tokens := len(regexp.MustCompile(`\bimport\b`).FindAllString(code.String(), -1)); tokens != known {
+		if tokens := len(token.FindAllString(src, -1)); tokens != known {
 			t.Errorf("%s has %d import tokens; want %d, each a known import", name, tokens, known)
 		}
 		for _, bad := range []string{"fetch", "child_process", "node:net", "node:http", "node:https", "node:dgram", "node:dns", "WebSocket", "require("} {
