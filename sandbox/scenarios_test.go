@@ -9,6 +9,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -271,6 +272,7 @@ func moreScenarioCases() [][]string {
 		{"Feature: A\n  @api @S01\n  Scenario: A carriage return inside\n    When I call \"x\"\r\r\n"},
 		{"Feature: A\n  @api @S01\n  Scenario: Nel\n    When I wave\u0085\n"},
 		{"Feature: A\n  @api @S01\n  Scenario: Ideographic\n    When I wave\u3000\n"},
+		{"Feature: A\n  @api @S01\n  Scenario: Ogham\n    When I wave\u1680\n"},
 		{"\ufeffFeature: A\n"},
 		{"Feature: A\n  @api @S01\n  Scenario: Tab\n\tWhen\tI wave\n"},
 		{"Feature: A\n  @api @S01\n  Scenario: Upper\n    WHEN I wave\n"},
@@ -580,6 +582,86 @@ func TestSubmitReadsTheScenariosAsGungnirDoes(t *testing.T) {
 		len(fixtures), len(moreScenarioCases()), len(generated), len(want), accepted, len(patterns), len(expressions))
 }
 
+// maxListedOperations is gungnir's maxListedOperations, and ygg-submit's MAX_LISTED_OPERATIONS: the most operation ids
+// a problem lists before "and N more".
+const maxListedOperations = 30
+
+// corpusReasons reads a reasons.json of the corpus: for each bad fixture, by its label, the problem its error holds.
+func corpusReasons(t *testing.T, name string) map[string]string {
+	t.Helper()
+	var reasons map[string]string
+	if err := json.Unmarshal([]byte(readText(t, name)), &reasons); err != nil || len(reasons) == 0 {
+		t.Fatalf("%s: %v, %d reasons", name, err, len(reasons))
+	}
+	return reasons
+}
+
+// TestTheScenarioFixturesGiveTheirReasons holds scenarioFixtures to the corpus's own reasons, as gungnir's tests read
+// them, so that the fixtures the other tests compare are the corpus's: each answer/bad fixture, read with the step
+// patterns and the operations of its contract, its own contract.yaml or answer/contract.yaml, gives exactly its reason
+// of answer/reasons.json, and each bad fixture, read with the step patterns, gives its reason of reasons.json, in
+// gungnir and in the port alike. Both readers read the same fixture, so only the corpus's reasons tell a wrong
+// contract. unknown-operation-of-many's own contract has more operations than a problem lists, so its reason holds
+// the "and N more" of the list.
+func TestTheScenarioFixturesGiveTheirReasons(t *testing.T) {
+	stepsText, steps := corpusSteps(t)
+	corpus := scenariosCorpus(t)
+	answerReasons := corpusReasons(t, filepath.Join(corpus, "answer", "reasons.json"))
+	readerReasons := corpusReasons(t, filepath.Join(corpus, "reasons.json"))
+	type expected struct {
+		label, reason string
+		exact         bool // the reason is the only problem, not one of them
+	}
+	var cases []readerCase
+	var want []expected
+	seen := map[string]bool{}
+	for _, f := range scenarioFixtures(t) {
+		group, name := path.Split(f.label)
+		var w expected
+		var ops []string
+		switch group {
+		case "answer/bad/":
+			w = expected{f.label, answerReasons[name], true}
+			ops = operationIDs(t, f.contract)
+			if name == "unknown-operation-of-many" && len(ops) <= maxListedOperations {
+				t.Errorf("%s is read with a contract of %d operations; its own has more than %d", f.label, len(ops), maxListedOperations)
+			}
+		case "bad/":
+			w = expected{f.label, readerReasons[name], false}
+		default:
+			continue
+		}
+		if w.reason == "" {
+			t.Errorf("%s: the corpus gives no reason for the fixture", f.label)
+			continue
+		}
+		seen[f.label] = true
+		_, problems := gungnirReads(t, f.doc(), steps, ops)
+		if w.exact && !slices.Equal(problems, []string{w.reason}) || !w.exact && !slices.Contains(problems, w.reason) {
+			t.Errorf("%s: gungnir's problems are %q; want the reason %q (only it: %v)", f.label, problems, w.reason, w.exact)
+		}
+		cases = append(cases, readerCase{Files: f.files, Steps: &stepsText, Operations: ops})
+		want = append(want, w)
+	}
+	for group, reasons := range map[string]map[string]string{"answer/bad/": answerReasons, "bad/": readerReasons} {
+		for name := range reasons {
+			if !seen[group+name] {
+				t.Errorf("the corpus gives a reason for %s%s, which is no fixture read", group, name)
+			}
+		}
+	}
+	got := runReader(t, cases, []string{}, []expressionCase{})
+	for i, w := range want {
+		g := got.Reads[i]
+		if g.PatternError != "" {
+			t.Fatalf("%s: the port refuses steps.txt: %s", w.label, g.PatternError)
+		}
+		if w.exact && !slices.Equal(g.Problems, []string{w.reason}) || !w.exact && !slices.Contains(g.Problems, w.reason) {
+			t.Errorf("%s: the port's problems are %q; want the reason %q (only it: %v)", w.label, g.Problems, w.reason, w.exact)
+		}
+	}
+}
+
 // scenarioWorkspace makes a scenarios session's workspace: the step patterns and the binding contract where the
 // step's inputs put them, each when it is not nil, and out/.
 func scenarioWorkspace(t *testing.T, steps, contract *string) string {
@@ -782,6 +864,37 @@ func TestSubmitFeaturesDirTakesOnlyRegularFeatureFiles(t *testing.T) {
 	other := serve(t, dir, "ygg.plan/v1", call(1, "submit", map[string]any{"features_dir": "out/ok"}))
 	if r := toolOf(t, other[1]); !r.IsError || !strings.Contains(r.text(), "features_dir is for ygg.scenarios/v1") {
 		t.Errorf("features_dir in a plan session: %q; want a refusal", r.text())
+	}
+}
+
+// TestSubmitTellsAPathsLastSegmentByItsPlace: the walk of a path tells its last segment by its place, not its name, so a
+// feature file named as its folder is read, as submit.Features reads it, and so is a draft named as its folder; a file
+// on the way to the last segment makes a path that does not exist.
+func TestSubmitTellsAPathsLastSegmentByItsPlace(t *testing.T) {
+	submitLayout(t)
+	dir := scenarioWorkspace(t, nil, nil)
+	home := []schema.FeatureFile{{Name: "home.feature", Text: goodFeature}}
+	writeFeatures(t, dir, "out/home.feature", home)
+	if err := os.Mkdir(filepath.Join(dir, "out", "d.json"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "out", "d.json", "d.json"), mustJSON(t, schema.Scenarios{Files: home}), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	const contract = string(schema.ContractScenarios)
+	got := serve(t, dir, contract,
+		call(1, "check", map[string]any{"features_dir": "out/home.feature"}),
+		call(2, "check", map[string]any{"file": "out/d.json/d.json"}),
+		call(3, "check", map[string]any{"features_dir": "out/home.feature/home.feature/home.feature"}),
+	)
+	for id, what := range map[int]string{1: "a feature file named as its folder", 2: "a draft named as its folder"} {
+		if r := toolOf(t, got[id]); r.IsError || !strings.HasPrefix(r.text(), "accepted: the document is a valid "+contract) {
+			t.Errorf("%s: %q; want accepted", what, r.text())
+		}
+	}
+	const gone = "out/home.feature/home.feature/home.feature does not exist"
+	if r := toolOf(t, got[3]); !r.IsError || !strings.Contains(r.text(), gone) {
+		t.Errorf("a file on the way to the folder: %q; want a refusal that says %q", r.text(), gone)
 	}
 }
 

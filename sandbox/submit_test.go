@@ -846,6 +846,14 @@ func sameWords(reasons []string) []string {
 	return slices.Compact(out)
 }
 
+// placedApart are the labelled parity cases whose reason gungnir's schema validator words, and ajv otherwise: both
+// refuse a blocked answer's contract field (/blocked/contract, gungnir#92). Their reason is checked by its place
+// (refusedAt); every other labelled case's reason is in ygg-submit's refusal word for word.
+var placedApart = map[string]bool{
+	"conformance-bad.blocked-contract":      true,
+	"implement-bad.blocked-contract-string": true,
+}
+
 // refusedAt tells whether a refusal of ygg-submit names the place of reason, a reason of gungnir's validator (a JSON
 // pointer, a space, and its words), or a place under it.
 func refusedAt(text, reason string) bool {
@@ -926,13 +934,20 @@ func TestSubmitAgreesWithGungnir(t *testing.T) {
 					return
 				}
 				// A labelled case's reason is in gungnir's reasons.json; ygg-submit gives it too, in go-yaml's words
-				// where the text is no YAML that go-yaml reads. A reason of the case's schema is in the words of gungnir's
-				// validator, which ajv words otherwise: ygg-submit then refuses the case at that place, or under it.
+				// where the text is no YAML that go-yaml reads. A case of placedApart is refused by the case's schema, in
+				// the words of gungnir's validator, which ajv words otherwise: ygg-submit then refuses it at that place,
+				// or under it.
 				if reason, ok := reasons[base]; ok {
-					if schema.Validate(contract, data) == nil && !strings.Contains(r.text(), reason) {
-						t.Errorf("gungnir refuses the case for %q; ygg-submit says %q", reason, r.text())
-					}
-					if schema.Validate(contract, data) != nil && !refusedAt(r.text(), reason) {
+					switch {
+					case !placedApart[base]:
+						if !strings.Contains(r.text(), reason) {
+							t.Errorf("gungnir refuses the case for %q; ygg-submit says %q", reason, r.text())
+						}
+					case schema.Validate(contract, data) == nil:
+						t.Errorf("the case is in placedApart, and its schema takes it: gungnir refuses it for %q", reason)
+					case strings.Contains(r.text(), reason):
+						t.Errorf("the case is in placedApart, and ygg-submit gives gungnir's reason %q: take it off the list", reason)
+					case !refusedAt(r.text(), reason):
 						t.Errorf("gungnir's schema refuses the case for %q; ygg-submit refuses it at no place under it: %q", reason, r.text())
 					}
 				}
