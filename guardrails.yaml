@@ -1,0 +1,8 @@
+version: 1
+guarded:
+  - path: sandbox/**
+    why: the sandbox itself
+  - path: checks/**
+    why: how checks run and report
+  - path: scan/**
+    why: the secret scan
