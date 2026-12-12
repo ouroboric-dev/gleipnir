@@ -750,6 +750,10 @@ func goVerdict(kind, name string, data []byte, d parityDesign) (err error, via s
 		_, err = schema.Decode[schema.UIReview](schema.ContractUIReview, data)
 	case "contract":
 		_, err = schema.Decode[schema.APIContract](schema.ContractAPI, data)
+	case "scenarios":
+		// The workspace of the case holds no step patterns and no binding contract, so ygg-submit reads the scenarios
+		// as Decode does, with neither (Scenarios.Check).
+		_, err = schema.Decode[schema.Scenarios](schema.ContractScenarios, data)
 	case "run-record":
 		// No Go type yet.
 		return schema.Validate(schema.ContractRecord, data), "Validate"
@@ -784,7 +788,7 @@ var kindContracts = map[string]schema.Contract{
 	"check": schema.ContractCheck, "decisions": schema.ContractDecisions, "judgement": schema.ContractJudgement,
 	"retro": schema.ContractRetro, "run-record": schema.ContractRecord, "ui": schema.ContractUI,
 	"ui-outline": schema.ContractUIOutline, "ui-recipes": schema.ContractUIRecipes, "ui-screen": schema.ContractUIScreen,
-	"ui-review": schema.ContractUIReview, "contract": schema.ContractAPI,
+	"ui-review": schema.ContractUIReview, "contract": schema.ContractAPI, "scenarios": schema.ContractScenarios,
 }
 
 func kindOf(base string) string {
@@ -840,6 +844,19 @@ func sameWords(reasons []string) []string {
 	}
 	slices.Sort(out)
 	return slices.Compact(out)
+}
+
+// refusedAt tells whether a refusal of ygg-submit names the place of reason, a reason of gungnir's validator (a JSON
+// pointer, a space, and its words), or a place under it.
+func refusedAt(text, reason string) bool {
+	place, _, _ := strings.Cut(reason, " ")
+	for _, l := range strings.Split(text, "\n")[1:] {
+		at, _, _ := strings.Cut(l, ": ")
+		if at == place || strings.HasPrefix(at, place+"/") {
+			return true
+		}
+	}
+	return false
 }
 
 // reasonsOf returns the reasons of a refusal of ygg-submit: its lines, without the first, which names the contract, and
@@ -909,9 +926,15 @@ func TestSubmitAgreesWithGungnir(t *testing.T) {
 					return
 				}
 				// A labelled case's reason is in gungnir's reasons.json; ygg-submit gives it too, in go-yaml's words
-				// where the text is no YAML that go-yaml reads.
-				if reason, ok := reasons[base]; ok && !strings.Contains(r.text(), reason) {
-					t.Errorf("gungnir refuses the case for %q; ygg-submit says %q", reason, r.text())
+				// where the text is no YAML that go-yaml reads. A reason of the case's schema is in the words of gungnir's
+				// validator, which ajv words otherwise: ygg-submit then refuses the case at that place, or under it.
+				if reason, ok := reasons[base]; ok {
+					if schema.Validate(contract, data) == nil && !strings.Contains(r.text(), reason) {
+						t.Errorf("gungnir refuses the case for %q; ygg-submit says %q", reason, r.text())
+					}
+					if schema.Validate(contract, data) != nil && !refusedAt(r.text(), reason) {
+						t.Errorf("gungnir's schema refuses the case for %q; ygg-submit refuses it at no place under it: %q", reason, r.text())
+					}
 				}
 				lines := strings.Split(r.text(), "\n")
 				for _, l := range lines[1:] {

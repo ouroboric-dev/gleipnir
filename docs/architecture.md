@@ -141,6 +141,26 @@ The harness: agent adapters, the devcontainer sandbox driver, policies and the c
   part of it and whether a link goes to a screen of the outline, which the tool's answer says, and what Odin's join holds
   the answer to in the outline (its state ids, the components the outline gives the screen); for every design, a mark of
   a company that has none and a recipe's token that `tokens.css` does not set.
+  For `ygg.scenarios/v1` (change binding-contract-and-scenarios, CS-T09) `check` and `submit` also take `features_dir`
+  (`check {"features_dir": "out/scenarios"}`; a session of another contract is not shown it): every regular `.feature`
+  file of the folder, in the order of their names, each named by its file name, its bytes UTF-8 and at most 4 MiB in
+  all, is a file of `{"files": [...]}`, and `submit.Document` reads it the same way (`submit.Features`). A folder, a
+  link, a name that ends in `.feature` in another case, any other entry and an empty folder are each refused by name,
+  never skipped. The tool reads the files with its own port of gungnir's reader (`Scenarios.ReadAgainst`, with
+  `ParseStepPatterns`, `NewStepPattern` and `Match`), node's standard library only: the subset of Gherkin, compiled as
+  `@cucumber/gherkin` compiles it (the Background's steps first, a doc string's indentation stripped, an escaped
+  delimiter unescaped and a line that holds two refused), and the step patterns, a subset of Cucumber Expressions
+  matched with the regular expressions gungnir copied from `@cucumber/cucumber-expressions` 19.0.0. It keeps which
+  problems end the reading of a file and which do not, and lists them in gungnir's words and order. It reads the step
+  patterns and the binding contract where the scenarios step's inputs `scenario_steps` and `contract` put them, in a
+  scratch session's `inputs/` (`submit.ScenarioStepsFile`, `inputs/scenario_steps.txt`, and
+  `submit.BoundContractFile`, `inputs/contract.yaml`, its OpenAPI text, read as the contract's rules read it), and
+  refuses a step no pattern matches and an "I call" of an operation the contract lacks. A file that is not there skips
+  its rule, and the answer's note names it: Odin's own check of the answer is the authority. A patterns file that holds
+  no pattern, and a contract that does not hold, are refused. Its agreement tests run gungnir's corpus
+  (`schema/testdata/scenarios`, read through the module, with each fixture's own `contract.yaml` in place of
+  `answer/contract.yaml`) through both readers with and without each list, and many generated files through the port's
+  section of the script alone, which must give the same scenarios and the same list of problems.
 - Tears a sandbox down with `Down`: it removes the compose pod (`pod_` plus the project, which compose leaves
   behind and `podman pod prune` keeps while it is Created; no pod is no error) by force, with its containers
   and their anonymous volumes, then the containers left by label, then the networks. The pod goes first

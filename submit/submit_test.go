@@ -226,3 +226,77 @@ func TestAnOutputGivenAsAJSONStringIsTheObjectItHolds(t *testing.T) {
 		}
 	}
 }
+
+// A features_dir is the scenarios step's folder of feature files (ygg.scenarios/v1): the document is {"files": [...]},
+// every regular .feature file of the folder, in the order of their names, each named by its file name, its bytes as
+// they are, which must be UTF-8. Any other entry, and an empty folder, is refused by name, as ygg-submit refuses it.
+func TestAFeaturesDirIsTheFeatureFilesOfTheFolder(t *testing.T) {
+	root := t.TempDir()
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	write := func(rel, body string) {
+		t.Helper()
+		p := filepath.Join(root, filepath.FromSlash(rel))
+		must(os.MkdirAll(filepath.Dir(p), 0o755))
+		must(os.WriteFile(p, []byte(body), 0o644))
+	}
+	const a, b = "\ufeffFeature: A\r\n", "Feature: B\n  @api @S01\n"
+	write("out/scenarios/b-version.feature", b)
+	write("out/scenarios/a-home.feature", a)
+	write("out/folder/a.feature", a)
+	must(os.Mkdir(filepath.Join(root, "out", "folder", "sub.feature"), 0o755))
+	write("out/link/a.feature", a)
+	must(os.Symlink("a.feature", filepath.Join(root, "out", "link", "b.feature")))
+	write("out/case/a.feature", a)
+	write("out/case/Notes.Feature", a)
+	write("out/other/a.feature", a)
+	write("out/other/notes.txt", a)
+	write("out/hidden/.notes", a)
+	write("out/fifo/a.feature", a)
+	must(syscall.Mkfifo(filepath.Join(root, "out", "fifo", "pipe.feature"), 0o644))
+	write("out/latin1/a.feature", "Feature: caf\xe9\n")
+	must(os.MkdirAll(filepath.Join(root, "out", "empty"), 0o755))
+	r := local{dir: root}
+	read := func(input string) ([]byte, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		return Document(ctx, r, json.RawMessage(input))
+	}
+	doc, err := read(`{"features_dir":"./out//scenarios/"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		Files []struct{ Name, Text string }
+	}
+	if err := json.Unmarshal(doc, &got); err != nil || len(got.Files) != 2 ||
+		got.Files[0].Name != "a-home.feature" || got.Files[0].Text != a || got.Files[1].Name != "b-version.feature" || got.Files[1].Text != b {
+		t.Errorf("the document = %s, %v; want the two files in the order of their names", doc, err)
+	}
+	for input, want := range map[string]string{
+		`{"features_dir":"out/folder"}`:                        "out/folder/sub.feature is a folder",
+		`{"features_dir":"out/link"}`:                          "out/link/b.feature is a symbolic link",
+		`{"features_dir":"out/case"}`:                          "out/case/Notes.Feature does not end in .feature",
+		`{"features_dir":"out/other"}`:                         "out/other/notes.txt is not a .feature file",
+		`{"features_dir":"out/hidden"}`:                        "out/hidden/.notes is not a .feature file",
+		`{"features_dir":"out/fifo"}`:                          "out/fifo/pipe.feature is not a regular file",
+		`{"features_dir":"out/latin1"}`:                        "out/latin1/a.feature is not UTF-8 text",
+		`{"features_dir":"out/empty"}`:                         "out/empty holds no .feature file",
+		`{"features_dir":"out/missing"}`:                       "out/missing",
+		`{"features_dir":"../out/scenarios"}`:                  ".. segment",
+		`{"features_dir":"out"}`:                               "not a folder under out/",
+		`{"features_dir":["out/scenarios"]}`:                   "not a string",
+		`{"features_dir":"out/scenarios","file":"out/a.json"}`: "exactly one of",
+	} {
+		if doc, err := read(input); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %s, %v; want an error that says %q", input, doc, err, want)
+		}
+	}
+	if doc, err := read(`{"features_dir":"out/case"}`); err == nil || strings.Contains(err.Error(), "out/case/a.feature") {
+		t.Errorf("a good file is named among the wrong ones: %s, %v", doc, err)
+	}
+}
