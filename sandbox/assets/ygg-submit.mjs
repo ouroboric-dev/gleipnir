@@ -1481,9 +1481,14 @@ function goScan(original) {
   const tagged = goTags(original);
   if (tagged.error !== undefined) return { text: original, error: tagged.error };
   let text = tagged.text;
-  for (let round = 0; round < MAX_REINDENTS; round++) {
+  let scanned = 0;
+  for (let reindents = 0; ; reindents++) {
+    scanned += text.length;
     const r = goScanOnce(text);
     if (r.reindent === undefined) return r;
+    if (reindents === MAX_REINDENTS || scanned + text.length > MAX_RESCANNED) {
+      return { text, error: 'too many lines of flow collections or quoted scalars are continued at column 0; indent them' };
+    }
     const start = text.lastIndexOf('\n', r.reindent - 1) + 1;
     const blanks = /^[ \t]*/.exec(text.slice(start))[0];
     // The line's blanks go: go-yaml reads past them in a flow collection and a quoted scalar, and a tab among them
@@ -1493,28 +1498,67 @@ function goScan(original) {
     }
     text = text.slice(0, start) + ' '.repeat(r.spaces) + text.slice(start + blanks.length);
   }
-  return { text, error: `more than ${MAX_REINDENTS} lines of flow collections or quoted scalars are continued at column 0` };
 }
 
-// The most lines continued at column 0 that goScan indents before it gives up.
+// The most lines continued at column 0 that goScan indents before it gives up, and the most text it scans in all: each
+// line indented is a scan of the whole text again, so a large text gets fewer (a text of 1 MiB, 3).
 const MAX_REINDENTS = 100;
+const MAX_RESCANNED = 4 << 20;
 
 // goScanOnce is one scan of goScan. It returns { reindent, spaces, least } when the yaml package's lexer ends a flow
 // collection or a quoted scalar at a line too little indented, which go-yaml reads on: an offset on that line, the
 // spaces to put at its start, and, when the line continues a plain scalar, that scalar's least indentation.
 function goScanOnce(text) {
   const Y = yamlParser();
-  // An insertion goes before a deletion at the same offset.
-  const edited = () => [...edits].sort((a, b) => a.at - b.at || (a.end - a.at) - (b.end - b.at))
-    .reduceRight((out, e) => out.slice(0, e.at) + e.text + out.slice(e.end), text);
+  // Each look at the text is linear in what it reads, or a lookup: a document of 4 MiB has as many tokens, edits and
+  // blanks, and a scan from each back to its line's start, or a rebuild of the text for each edit, is quadratic.
+  // edited applies the edits in one pass; an insertion goes before a deletion at the same offset.
+  const edited = () => {
+    const pieces = [];
+    let from = 0;
+    for (const e of [...edits].sort((a, b) => a.at - b.at || (a.end - a.at) - (b.end - b.at))) {
+      pieces.push(text.slice(from, e.at), e.text);
+      from = e.end;
+    }
+    pieces.push(text.slice(from));
+    return pieces.join('');
+  };
+  // closed says whether a quoted token ends with its quote: one that no backslash escapes ("), one not doubled (').
   const closed = (tok) => {
     if (tok.length < 2 || tok.at(-1) !== tok[0]) return false;
-    const run = tok[0] === '"' ? /\\*(?="$)/.exec(tok.slice(1, -1) + '"')[0].length : /'*$/.exec(tok.slice(1))[0].length - 1;
-    return run % 2 === 0;
+    let i = tok.length - 2;
+    if (tok[0] === '"') {
+      while (i > 0 && tok[i] === '\\') i--;
+      return (tok.length - 2 - i) % 2 === 0;
+    }
+    while (i > 0 && tok[i] === "'") i--;
+    return (tok.length - 2 - i) % 2 === 0;
   };
-  const refuse = (error, at) => ({ error: `line ${text.slice(0, at).split('\n').length}: ${error}`, text: edited() });
-  const col = (at) => at - (text.lastIndexOf('\n', at - 1) + 1);
-  const runes = (a, b) => [...text.slice(a, b)].length;
+  // breaks: the offset of each \n; pairs[i]: the surrogate pairs before offset i, so that runes(a, b) is a lookup.
+  const breaks = [];
+  const pairs = new Int32Array(text.length + 1);
+  for (let i = 0; i < text.length; i++) {
+    if (text.charCodeAt(i) === 10) breaks.push(i);
+    const low = i > 0 && (text.charCodeAt(i) & 0xFC00) === 0xDC00 && (text.charCodeAt(i - 1) & 0xFC00) === 0xD800;
+    pairs[i + 1] = pairs[i] + (low ? 1 : 0);
+  }
+  const lineOf = (at) => { // the breaks before at: the line of at, from 0
+    let lo = 0;
+    let hi = breaks.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (breaks[mid] < at) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
+  };
+  const col = (at) => {
+    const l = lineOf(at);
+    return at - (l === 0 ? 0 : breaks[l - 1] + 1);
+  };
+  const sameLine = (a, b) => lineOf(a) === lineOf(b);
+  const runes = (a, b) => b - a - (pairs[b] - pairs[a]);
+  const refuse = (error, at) => ({ error: `line ${lineOf(at) + 1}: ${error}`, text: edited() });
   const edits = [];
   let pos = 0;
   let flow = 0;
@@ -1542,7 +1586,7 @@ function goScanOnce(text) {
       indents.pop();
       blocks.pop();
     }
-    questions = questions.filter((q) => q <= c);
+    while (questions.length > 0 && questions.at(-1) > c) questions.pop(); // questions run in column order
     if (indentless > indents.at(-1)) indentless = null;
   };
   const roll = (c, kind) => {
@@ -1585,7 +1629,7 @@ function goScanOnce(text) {
     unroll(col(at));
     if (emptyKey) return "did not find expected ',' or ']'";
     const k = keys.at(-1);
-    const key = k !== null && prev !== null && NODE_ENDS.has(prev.type) && !text.slice(k, at).includes('\n') && runes(k, at) <= 1024;
+    const key = k !== null && prev !== null && NODE_ENDS.has(prev.type) && sameLine(k, at) && runes(k, at) <= 1024;
     drop();
     if (flow > 0 && !key && !explicit.at(-1)) {
       // After a node that is no key (on another line, or 1024 characters back) go-yaml's parser wants the entry to end.
@@ -1598,7 +1642,14 @@ function goScanOnce(text) {
     }
     if (key) {
       roll(col(k), 'map');
-      if (flow === 0) questions = questions.filter((q) => q !== col(k));
+      if (flow === 0) {
+        const c = col(k);
+        let i = questions.length;
+        while (i > 0 && questions[i - 1] > c) i--;
+        let j = i;
+        while (j > 0 && questions[j - 1] === c) j--;
+        if (j < i) questions.splice(j, i - j);
+      }
       allowed = false;
     } else {
       roll(col(at), 'map');
@@ -1627,7 +1678,7 @@ function goScanOnce(text) {
       if (type === null) type = 'plain';
     }
     if (type === 'map-value-ind' && start === glued) continue;
-    if (required !== null && type !== 'space' && type !== 'newline' && type !== 'comment' && (text.slice(required, start).includes('\n') || runes(required, start) > 1024)) {
+    if (required !== null && type !== 'space' && type !== 'newline' && type !== 'comment' && (!sameLine(required, start) || runes(required, start) > 1024)) {
       return refuse("could not find expected ':'", required);
     }
     if (emptyKey && type !== 'space' && type !== 'newline' && type !== 'comment') {
@@ -1644,8 +1695,9 @@ function goScanOnce(text) {
     switch (type) {
       case 'space':
         if (tail) {
+          const c = col(start); // a space token holds no line break
           for (let i = 0; i < tok.length; i++) {
-            if (tok[i] === '\t' && tail.broken && col(start + i) < tail.indent) return refuse('found a tab character that violates indentation', start);
+            if (tok[i] === '\t' && tail.broken && c + i < tail.indent) return refuse('found a tab character that violates indentation', start);
           }
         } else if (flow === 0 && allowed && tok.includes('\t')) return refuse('found character that cannot start any token', start);
         continue;
@@ -1713,7 +1765,7 @@ function goScanOnce(text) {
         const least = indents.at(-1) + 1;
         for (let i = value.indexOf('\n'); i >= 0; i = value.indexOf('\n', i + 1)) {
           for (let j = i + 1; j < value.length && (value[j] === ' ' || value[j] === '\t'); j++) {
-            if (value[j] === '\t' && col(at + j) < least) return refuse('found a tab character that violates indentation', at + j);
+            if (value[j] === '\t' && j - i - 1 < least) return refuse('found a tab character that violates indentation', at + j);
           }
         }
         save(at);
@@ -1728,7 +1780,7 @@ function goScanOnce(text) {
           const n = GO_HEX[c];
           if (n !== undefined) {
             const hex = tok.slice(i + 2, i + 2 + n);
-            if (!new RegExp(`^[0-9A-Fa-f]{${n}}$`).test(hex)) return refuse('did not find expected hexdecimal number', start);
+            if (hex.length !== n || !/^[0-9A-Fa-f]*$/.test(hex)) return refuse('did not find expected hexdecimal number', start);
             const v = parseInt(hex, 16);
             if ((v >= 0xD800 && v <= 0xDFFF) || v > 0x10FFFF) return refuse('found invalid Unicode character escape code', start);
             i += 1 + n;
@@ -2352,9 +2404,14 @@ const take = (line) => {
 };
 let pending = '';
 process.stdin.setEncoding('utf8');
-process.stdin.on('data', (chunk) => {
-  const lines = (pending + chunk).split('\n');
-  pending = lines.pop();
-  lines.forEach(take);
+process.stdin.on('data', (chunk) => { // a chunk is split alone, so a long request is not read again at each chunk
+  const lines = chunk.split('\n');
+  if (lines.length === 1) {
+    pending += chunk;
+    return;
+  }
+  take(pending + lines[0]);
+  lines.slice(1, -1).forEach(take);
+  pending = lines.at(-1);
 });
 process.stdin.on('end', () => take(pending));

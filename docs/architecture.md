@@ -113,7 +113,8 @@ The harness: agent adapters, the devcontainer sandbox driver, policies and the c
   reads the text as go-yaml does and refuses in go-yaml's words. Its parity test holds it to gungnir's corpus
   (`schema/testdata/contracts` in the gungnir module, read through the module): the same verdict on each case, and on
   each labelled invalid one the reason in gungnir's `schema/testdata/reasons.json`. What it still refuses and gungnir
-  reads (nesting past the yaml package's stack, a tag with a `%`-escape, a flow scalar of two lines run into a colon) is
+  reads (nesting past the yaml package's stack, a tag with a `%`-escape, a flow scalar of two lines run into a colon, and
+  more lines of a flow collection or a quoted scalar at column 0 than it indents: 100, fewer in a large text) is
   listed in a test; none is a false pass. Its requests are lines ended by `\n` alone, so a JSON string may hold U+2028
   and U+2029 as they are. For `ygg.ui-screen/v1` (and the screens of `ygg.ui/v1`) it also reads each prototype's markup with the rules of gungnir's
   `CheckPrototype`, in gungnir's words: the lists, one `main` in one page frame (`ds-page`), no navigation, `data-width` and

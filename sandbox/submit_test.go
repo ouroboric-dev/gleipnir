@@ -1096,6 +1096,8 @@ func TestSubmitRefusesSomeYAMLThatGungnirReads(t *testing.T) {
 		"nesting 2000 deep, past the yaml package's stack": base + "x-deep: " + strings.Repeat("[", 2000) + strings.Repeat("]", 2000) + "\n",
 		"a tag with a %-escape":                            base + "x-a: !!st%72 studio\n",
 		"a flow scalar of two lines run into a colon":      base + "x-a: [studio\n  and:, clients]\n",
+		"101 lines of a flow collection at column 0":       base + "x-r: [a,\n" + strings.Repeat("b,\n", 100) + "c]\n",
+		"lines at column 0 in a large text":                base + "x-f: \"" + strings.Repeat("f", 100_000) + "\"\nx-r: [a,\n" + strings.Repeat("b,\n", 49) + "c]\n",
 	}
 	names := slices.Sorted(maps.Keys(cases))
 	var requests []map[string]any
@@ -1130,6 +1132,76 @@ func TestSubmitReadsALongOperationIdInLinearTime(t *testing.T) {
 	}
 	if r := toolOf(t, got[1]); !r.IsError || !strings.Contains(r.text(), "the operationId is 300002 characters") {
 		t.Errorf("ygg-submit says %s", r.text())
+	}
+}
+
+// TestSubmitReadsALargeContractInLinearTime: ygg-submit reads a contract of up to MaxAPIContractBytes in time linear in
+// its size, whatever it holds most of. Each case once took a quadratic time to read: an edit for each comment glued to
+// a flow collection rebuilt the text (1 MiB of - [a]#c in 69 seconds), a scan from each tab or token back to its line's
+// start (500 000 tabs in 29 seconds, one flow line of 500 000 entries in 64), and a rescan of the whole text for each
+// line continued at column 0 (100 of them after 1 MiB in 26 seconds). Each is sent alone, so that its time is its own.
+func TestSubmitReadsALargeContractInLinearTime(t *testing.T) {
+	base := contractWith([]string{"refused"}, "")
+	fill := func(head, unit, tail string) string { // head, unit as often as fits, then tail, within the limit
+		return head + strings.Repeat(unit, (schema.MaxAPIContractBytes-len(head)-len(tail))/len(unit)) + tail
+	}
+	continued := "x-r: [a,\n" + strings.Repeat("b,\n", 149) + "c]\n" // more lines at column 0 than are indented
+	// Each case is read as gungnir reads it, but for the lines at column 0, more than ygg-submit indents in a large text.
+	cases := []struct{ name, doc string }{
+		{"comments glued to flow sequences", fill(base+"x-a:\n", "- [a]#c\n", "")},
+		{"tabs in a flow continuation", fill(base+"x-a: [a\n ", "\t", "b]\n")},
+		{"tabs after a line break", fill("a\n", "\t", "b")},
+		{"one flow line of many entries", fill(base+"x-a: [", "a,", "]\n")},
+		{"flow sequences as keys", fill(base+"x-a:\n", "  ["+strings.Repeat("a,", 500)+"]: b\n", "")},
+		{"block questions on one line", fill(base+"x-a:\n  ", "? ", "a\n")},
+		{"a run of escaped backslashes", fill(base+"x-a: \"", `\\`, "x\"\n")},
+		{"escaped apostrophes", fill(base+"x-a: \"", `\'`, "\"\n")},
+		{"colons glued to flow scalars", fill(base+"x-a: [", "a:,", "]\n")},
+		{"lines continued at column 0 after 1 MiB", fill(base+"x-f:\n", "  - a\n", continued)},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if len(c.doc) > schema.MaxAPIContractBytes {
+				t.Fatalf("the case is %d bytes, over the limit", len(c.doc))
+			}
+			start := time.Now()
+			got := serve(t, t.TempDir(), string(schema.ContractAPI), call(1, "submit", map[string]any{"output": map[string]any{"openapi": c.doc}}))
+			if d := time.Since(start); d > 10*time.Second {
+				t.Errorf("ygg-submit took %v", d)
+			}
+			data, err := json.Marshal(schema.APIContract{OpenAPI: c.doc})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, want := schema.Decode[schema.APIContract](schema.ContractAPI, data)
+			if strings.HasPrefix(c.name, "lines continued at column 0") {
+				want = errors.New("more lines at column 0 than ygg-submit indents")
+			}
+			if r := toolOf(t, got[1]); r.IsError != (want != nil) {
+				t.Errorf("gungnir says %v; ygg-submit says %.300s", want, r.text())
+			}
+		})
+	}
+}
+
+// TestSubmitIndentsAtMostAHundredLines: a line of a flow collection or a quoted scalar at column 0 is read as go-yaml
+// reads it by indenting it and scanning the text again; ygg-submit does that for up to 100 lines, and for fewer in a
+// large text, as each scan reads all of it. Past that it refuses the text, which gungnir reads
+// (TestSubmitRefusesSomeYAMLThatGungnirReads).
+func TestSubmitIndentsAtMostAHundredLines(t *testing.T) {
+	base := contractWith([]string{"refused"}, "")
+	continued := func(lines int) string {
+		return base + "x-r: [a,\n" + strings.Repeat("b,\n", lines-1) + "c]\n"
+	}
+	got := serve(t, t.TempDir(), string(schema.ContractAPI),
+		call(1, "submit", map[string]any{"output": map[string]any{"openapi": continued(100)}}),
+		call(2, "submit", map[string]any{"output": map[string]any{"openapi": continued(101)}}),
+	)
+	if r := toolOf(t, got[1]); r.IsError {
+		t.Errorf("100 lines at column 0: %s", r.text())
+	}
+	if r := toolOf(t, got[2]); !r.IsError || !strings.Contains(r.text(), "too many lines of flow collections or quoted scalars are continued at column 0") {
+		t.Errorf("101 lines at column 0: %s", r.text())
 	}
 }
 
