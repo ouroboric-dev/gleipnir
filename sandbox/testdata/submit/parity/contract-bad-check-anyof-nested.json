@@ -1,3 +1,0 @@
-{
-  "openapi": "openapi: 3.1.0\ninfo: {title: Example Studio API, version: 0.1.0}\npaths:\n  /api/healthz:\n    get:\n      operationId: getHealth\n      responses:\n        \"200\": {description: The server is up.}\n  /api/x:\n    get:\n      operationId: getX\n      responses:\n        \"409\":\n          description: Refused.\n          content:\n            application/json:\n              schema:\n                type: object\n                required: [error]\n                properties:\n                  error:\n                    anyOf:\n                      - type: object\n                        required: [code]\n                        properties:\n                          code: {type: string, enum: [taken]}\n"
-}

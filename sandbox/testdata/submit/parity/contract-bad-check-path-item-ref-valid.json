@@ -1,3 +1,0 @@
-{
-  "openapi": "openapi: 3.1.0\ninfo: {title: Example Studio API, version: 0.1.0}\npaths:\n  /api/healthz:\n    get:\n      operationId: getHealth\n      responses:\n        \"200\": {description: The server is up.}\n  /api/x: {$ref: \"#/components/pathItems/X\"}\ncomponents:\n  pathItems:\n    X:\n      post:\n        operationId: makeX\n        responses:\n          \"201\": {description: Made.}\n"
-}

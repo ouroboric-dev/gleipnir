@@ -135,14 +135,25 @@ func serve(t *testing.T, dir, contract string, requests ...map[string]any) map[i
 // serveAt is serve with the image layout at root.
 func serveAt(t *testing.T, root, dir, contract string, requests ...map[string]any) map[int]rpc {
 	t.Helper()
-	var in bytes.Buffer
+	var lines [][]byte
 	for _, r := range requests {
 		r["jsonrpc"] = "2.0"
 		b, err := json.Marshal(r)
 		if err != nil {
 			t.Fatal(err)
 		}
-		in.Write(b)
+		lines = append(lines, b)
+	}
+	return serveLines(t, root, dir, contract, lines...)
+}
+
+// serveLines is serveAt with each request's line as it is written: Go's encoder escapes some characters that another
+// client writes as they are.
+func serveLines(t *testing.T, root, dir, contract string, lines ...[]byte) map[int]rpc {
+	t.Helper()
+	var in bytes.Buffer
+	for _, l := range lines {
+		in.Write(l)
 		in.WriteByte('\n')
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second) // a server that hangs fails the test
@@ -250,12 +261,12 @@ func TestSubmitAnswersTheProtocol(t *testing.T) {
 			t.Errorf("%s's input schema = %v; want a closed object", name, sch)
 		}
 	}
-	if props, _ := byName["submit"]["properties"].(map[string]any); props["output"] == nil || props["file"] == nil || props["openapi_file"] == nil || byName["submit"]["required"] != nil {
-		t.Errorf("submit's input schema = %v; want optional output, file and openapi_file", byName["submit"])
+	// A review session's tools take no openapi_file; a contract session's do (TestSubmitShowsOpenAPIFileOnlyToAContractSession).
+	if props, _ := byName["submit"]["properties"].(map[string]any); props["output"] == nil || props["file"] == nil || len(props) != 2 || byName["submit"]["required"] != nil {
+		t.Errorf("submit's input schema = %v; want optional output and file", byName["submit"])
 	}
-	// check takes one of file and openapi_file, which the server holds it to (TestSubmitTakesTheContractAsAYAMLFile).
-	if props, _ := byName["check"]["properties"].(map[string]any); props["file"] == nil || props["openapi_file"] == nil || len(props) != 2 {
-		t.Errorf("check's input schema = %v; want file and openapi_file", byName["check"])
+	if props, _ := byName["check"]["properties"].(map[string]any); props["file"] == nil || len(props) != 1 {
+		t.Errorf("check's input schema = %v; want file", byName["check"])
 	}
 	if got[3].Error != nil || string(got[3].Result) != "{}" {
 		t.Errorf("ping = %+v", got[3])
@@ -468,6 +479,21 @@ func gungnirTestdata(t *testing.T) string {
 		t.Fatalf("go list: %v", err)
 	}
 	return filepath.Join(strings.TrimSpace(string(out)), "schema", "testdata", "contracts")
+}
+
+// gungnirReasons returns gungnir's schema/testdata/reasons.json: for each labelled invalid fixture
+// (contract-bad.keyless-flow-map-pair), the reason gungnir's error holds, and ygg-submit's must hold too.
+func gungnirReasons(t *testing.T) map[string]string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(filepath.Dir(gungnirTestdata(t)), "reasons.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reasons map[string]string
+	if err := json.Unmarshal(data, &reasons); err != nil {
+		t.Fatalf("reasons.json: %v", err)
+	}
+	return reasons
 }
 
 // parityDesign is the part of a design input that the cases are read with: the reference stylesheet and tokens.json,
@@ -829,6 +855,7 @@ func reasonsOf(text string) []string {
 func TestSubmitAgreesWithGungnir(t *testing.T) {
 	submitLayout(t)
 	dirs := []string{gungnirTestdata(t), filepath.Join("testdata", "submit", "parity")}
+	reasons := gungnirReasons(t)
 	counts := map[string]int{}
 	for _, d := range dirs {
 		names, err := filepath.Glob(filepath.Join(d, "*.json"))
@@ -851,11 +878,13 @@ func TestSubmitAgreesWithGungnir(t *testing.T) {
 			t.Run(base, func(t *testing.T) {
 				design := designOf(base)
 				want, via := goVerdict(kind, base, data, design)
-				// A case says in its name what it is: one that both readers refuse for the wrong reason is no case.
-				if via == "Decode" && strings.Contains(base, "-ok") && want != nil {
+				// A case says in its name what it is: one that both readers refuse for the wrong reason is no case. A
+				// label (contract-bad.keyless-flow-map-pair) follows the verdict after a dot.
+				stem, _, _ := strings.Cut(base, ".")
+				if via == "Decode" && strings.Contains(stem, "-ok") && want != nil {
 					t.Fatalf("the case is named ok, and gungnir (%s) refuses it: %v", via, want)
 				}
-				if via == "Decode" && strings.Contains(base, "-bad-") && want == nil {
+				if via == "Decode" && (strings.Contains(stem, "-bad-") || strings.HasSuffix(stem, "-bad")) && want == nil {
 					t.Fatalf("the case is named bad, and gungnir (%s) accepts it", via)
 				}
 				// The document goes in as a draft file, so its bytes (1.0, a null, a vertical tab) reach the
@@ -878,6 +907,11 @@ func TestSubmitAgreesWithGungnir(t *testing.T) {
 				}
 				if want == nil {
 					return
+				}
+				// A labelled case's reason is in gungnir's reasons.json; ygg-submit gives it too, in go-yaml's words
+				// where the text is no YAML that go-yaml reads.
+				if reason, ok := reasons[base]; ok && !strings.Contains(r.text(), reason) {
+					t.Errorf("gungnir refuses the case for %q; ygg-submit says %q", reason, r.text())
 				}
 				lines := strings.Split(r.text(), "\n")
 				for _, l := range lines[1:] {
@@ -958,6 +992,41 @@ func TestSubmitReadsAContractAsGungnirDoes(t *testing.T) {
 	} {
 		cases["the value "+v] = contractWith([]string{"refused", v}, "")
 	}
+	// Where go-yaml v3 reads YAML otherwise than the yaml package, which ygg-submit parses with, ygg-submit reads it as
+	// go-yaml does. Gungnir's corpus holds a case of each rule; these are more, from differential fuzzing.
+	for name, extra := range map[string]string{
+		"a flow map continued at column 0":              "x-a: {b: 1,\nc: 2}\n",
+		"a quoted scalar continued at column 0":         "x-a: \"b\nc\"\n",
+		"a comment glued to a flow end":                 "x-a: [b]# c\n",
+		"a dash alone in a flow sequence":               "x-a: [-]\n",
+		"a colon that opens a flow scalar after ?":      "x-a: {? :x}\n",
+		"a question mark that opens a flow scalar":      "x-a: {?b: c}\n",
+		"a question mark inside a flow scalar":          "x-a: {u: http://x?y}\n",
+		"a keyless pair after an entry":                 "x-a: [b, : c]\n",
+		"an empty explicit key in a flow sequence":      "x-a: [? : b]\n",
+		"a colon glued to a flow scalar":                "x-a: {type:, string}\n",
+		"a tag read on into the scalar":                 "x-a: !!str,studio\n",
+		"a tag ended by a flow end":                     "x-a: [!!str]\n",
+		"a colon at a line start":                       "x-a: b\n: c\n",
+		"an answered question":                          "x-a:\n  ? b\n  : c\n",
+		"a dash at a mapping's indentation":             "x-a:\n  b: c\n- d\n",
+		"an indentless sequence":                        "x-a:\n- b\n- c\nx-d: e\n",
+		"an anchor on an empty flow key":                "x-a: {&b: c}\n",
+		"an anchor before a block mapping":              "x-a: &b\n  c: d\nx-e: *b\n",
+		"a tab in a flow continuation":                  "x-a: [b,\n\tc]\n",
+		"a tab left of a plain continuation in a flow":  "x-a: [b\n\tc]\n",
+		"a tab only line":                               "x-a: b\n\t\n",
+		"a key with no colon on its line":               "x-a:\n  b: c\n  d\n",
+		"a next line in a block plain scalar":           "x-a:\n  b: c\u0085d\n",
+		"a line separator in a quoted scalar":           "x-a: \"b\u2028c\"\n",
+		"a paragraph separator in a comment":            "x-a: b # c\u2029d\n",
+		"a lone surrogate pair half in a single escape": "x-a: \"\\uDC00\"\n",
+	} {
+		cases["the YAML with "+name] = contractWith([]string{"refused"}, "") + extra
+	}
+	cases["the YAML with CR line ends"] = strings.ReplaceAll(contractWith([]string{"refused"}, ""), "\n", "\r")
+	cases["the YAML with a %TAG comment glued to its prefix"] = "%TAG !e! tag:e,2026#:\n---\n" + contractWith([]string{"refused"}, "")
+	cases["the YAML with a tab after a directive"] = "%TAG !e! tag:e,2026:\n\t\n---\n" + contractWith([]string{"refused"}, "")
 	names := slices.Sorted(maps.Keys(cases))
 	var requests []map[string]any
 	for i, name := range names {
@@ -987,6 +1056,105 @@ func TestSubmitReadsAContractAsGungnirDoes(t *testing.T) {
 	for _, name := range []string{"at the limit of bytes", "the value refused"} {
 		if _, ok := cases[name]; ok && toolOf(t, got[slices.Index(names, name)]).IsError {
 			t.Errorf("%s: refused; the case is valid", name)
+		}
+	}
+}
+
+// TestSubmitShowsOpenAPIFileOnlyToAContractSession: a session of another contract is not told of openapi_file, in a
+// tool's schema or its description, so its model does not try it.
+func TestSubmitShowsOpenAPIFileOnlyToAContractSession(t *testing.T) {
+	for _, c := range []schema.Contract{schema.ContractAPI, schema.ContractReview} {
+		got := serve(t, t.TempDir(), string(c), map[string]any{"id": 1, "method": "tools/list"})
+		var list struct {
+			Tools []struct {
+				Name        string `json:"name"`
+				Description string `json:"description"`
+				InputSchema struct {
+					Properties map[string]any `json:"properties"`
+				} `json:"inputSchema"`
+			} `json:"tools"`
+		}
+		if err := json.Unmarshal(got[1].Result, &list); err != nil || len(list.Tools) != 2 {
+			t.Fatalf("%s: tools/list = %s, %v", c, got[1].Result, err)
+		}
+		for _, tool := range list.Tools {
+			_, shown := tool.InputSchema.Properties["openapi_file"]
+			told := strings.Contains(tool.Description, "openapi_file")
+			if want := c == schema.ContractAPI; shown != want || told != want {
+				t.Errorf("%s: %s shows openapi_file in its schema %v and its description %v; want %v", c, tool.Name, shown, told, want)
+			}
+		}
+	}
+}
+
+// TestSubmitRefusesSomeYAMLThatGungnirReads lists what ygg-submit refuses and gungnir reads, for want of a cheap way to
+// read it as go-yaml does: each is a false refusal, which the agent mends by writing the YAML plainly, and none a false
+// pass. A case that one reader comes to read otherwise is no longer a difference, and leaves the list.
+func TestSubmitRefusesSomeYAMLThatGungnirReads(t *testing.T) {
+	base := contractWith([]string{"refused"}, "")
+	cases := map[string]string{
+		"nesting 2000 deep, past the yaml package's stack": base + "x-deep: " + strings.Repeat("[", 2000) + strings.Repeat("]", 2000) + "\n",
+		"a tag with a %-escape":                            base + "x-a: !!st%72 studio\n",
+		"a flow scalar of two lines run into a colon":      base + "x-a: [studio\n  and:, clients]\n",
+	}
+	names := slices.Sorted(maps.Keys(cases))
+	var requests []map[string]any
+	for i, name := range names {
+		requests = append(requests, call(i, "submit", map[string]any{"output": map[string]any{"openapi": cases[name]}}))
+	}
+	got := serve(t, t.TempDir(), string(schema.ContractAPI), requests...)
+	for i, name := range names {
+		data, err := json.Marshal(schema.APIContract{OpenAPI: cases[name]})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := schema.Decode[schema.APIContract](schema.ContractAPI, data); err != nil {
+			t.Errorf("%s: gungnir refuses it now (%v); it is no difference", name, err)
+		}
+		if r := toolOf(t, got[i]); !r.IsError || !strings.Contains(r.text(), "does not parse as YAML") {
+			t.Errorf("%s: ygg-submit says %s; it is no difference", name, r.text())
+		}
+	}
+}
+
+// TestSubmitReadsALongOperationIdInLinearTime: the spaces around an operationId are looked for at its two ends. A
+// regular expression that trims both ends took quadratic time on a long run of spaces inside the id: x, 300 000
+// spaces and x took 67 seconds.
+func TestSubmitReadsALongOperationIdInLinearTime(t *testing.T) {
+	id := "x" + strings.Repeat(" ", 300_000) + "x"
+	doc := strings.Replace(contractWith([]string{"refused"}, ""), "operationId: getHealth", `operationId: "`+id+`"`, 1)
+	start := time.Now()
+	got := serve(t, t.TempDir(), string(schema.ContractAPI), call(1, "submit", map[string]any{"output": map[string]any{"openapi": doc}}))
+	if d := time.Since(start); d > 10*time.Second {
+		t.Errorf("ygg-submit took %v", d)
+	}
+	if r := toolOf(t, got[1]); !r.IsError || !strings.Contains(r.text(), "the operationId is 300002 characters") {
+		t.Errorf("ygg-submit says %s", r.text())
+	}
+}
+
+// TestSubmitReadsARequestWithALineSeparator: a client's JSON encoder may write U+2028 and U+2029 as they are, as
+// JavaScript's does (Go's escapes them); a request that holds one is still one line, and NEL is no line break.
+func TestSubmitReadsARequestWithALineSeparator(t *testing.T) {
+	var lines [][]byte
+	for i, c := range []string{"\u2028", "\u2029", "\u0085"} {
+		b, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": i, "method": "tools/call", "params": map[string]any{
+			"name": "submit", "arguments": map[string]any{"output": map[string]any{"openapi": contractWith([]string{"refused"}, "") + "x-note: \"a" + c + "b\"\n"}},
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines = append(lines, bytes.ReplaceAll(bytes.ReplaceAll(b, []byte(`\u2028`), []byte("\u2028")), []byte(`\u2029`), []byte("\u2029")))
+	}
+	if !bytes.Contains(lines[0], []byte("\u2028")) {
+		t.Fatal("the request does not hold U+2028 as it is")
+	}
+	got := serveLines(t, submitLayout(t), t.TempDir(), string(schema.ContractAPI), lines...)
+	for i := range lines {
+		if r, ok := got[i]; !ok {
+			t.Errorf("request %d has no answer", i)
+		} else if tr := toolOf(t, r); tr.IsError {
+			t.Errorf("request %d: %s", i, tr.text())
 		}
 	}
 }

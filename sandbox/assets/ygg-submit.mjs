@@ -19,7 +19,6 @@
 // schema package).
 import fs from 'node:fs';
 import path from 'node:path';
-import readline from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const PROTOCOL = '2025-06-18';
@@ -90,6 +89,18 @@ const TOOLS = [
     },
   },
 ];
+
+// PLAIN_TOOLS are the tools a session of another contract sees: no openapi_file, which only ygg.contract/v1 takes.
+const PLAIN_TOOLS = TOOLS.map((t) => ({
+  ...t,
+  description: {
+    submit: 'Hand back your output. Give exactly one of output (the object itself) or file (a draft file under out/). ' +
+      'It answers "accepted", or the errors to fix and submit again. It writes nothing.',
+    check: 'Check a draft of your output, a file under out/, without handing it back. ' +
+      'It answers "accepted" or the errors. It writes nothing.',
+  }[t.name],
+  inputSchema: { ...t.inputSchema, properties: Object.fromEntries(Object.entries(t.inputSchema.properties).filter(([k]) => k !== 'openapi_file')) },
+}));
 
 // A refusal the model can act on: it goes back as the tool's result with isError set.
 class Refusal extends Error {}
@@ -428,6 +439,9 @@ const JOIN_NOTE = 'it has no recipe and no outline for a screen\'s answer, so it
 const GO_SPACE = '\\t\\n\\v\\f\\r \\u0085\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000';
 const GO_SPACES = new RegExp(`[${GO_SPACE}]+`, 'u');
 const GO_TRIM = new RegExp(`^[${GO_SPACE}]+|[${GO_SPACE}]+$`, 'gu');
+// GO_EDGE_SPACE looks at a string's two ends only: GO_TRIM's second branch is tried at each space of a long run inside
+// the string, which is quadratic.
+const GO_EDGE_SPACE = new RegExp(`^[${GO_SPACE}]|[${GO_SPACE}]$`, 'u');
 const HALF_PAIR = /[\uD800-\uDFFF]/gu; // half a surrogate pair, which a JSON string may hold and a Go string may not
 const GO_PRINT = /^[\p{L}\p{M}\p{N}\p{P}\p{S} ]$/u; // what Go prints as it is: a letter, a mark, a number, punctuation, a symbol, a space
 
@@ -1383,9 +1397,17 @@ function readYAML(text, fail) {
     fail('/openapi', 'the document does not parse as YAML: control characters are not allowed');
     return null;
   }
+  // go-yaml breaks a line at CR, CRLF, NEL, LS and PS too, and reads each as \n.
+  const lines = text.replace(/\r\n?|[\x85\u2028\u2029]/g, '\n');
+  const scan = goScan(lines);
+  if (scan.error !== undefined) {
+    fail('/openapi', `the document does not parse as YAML: ${scan.error}`);
+    return null;
+  }
+  const source = scan.text;
   let docs;
   try {
-    docs = yamlParser().parseAllDocuments(text, { uniqueKeys: false, merge: false, strict: true });
+    docs = yamlParser().parseAllDocuments(source, { uniqueKeys: false, merge: false, strict: true });
   } catch (e) {
     fail('/openapi', `the document does not parse as YAML: ${oneLine(e.message)}`);
     return null;
@@ -1398,13 +1420,9 @@ function readYAML(text, fail) {
     fail('/openapi', `the document does not parse as YAML: ${oneLine(docs[0].errors[0].message.split('\n')[0].replace(/:$/, ''))}`);
     return null;
   }
-  if (tagGlued(text)) {
-    fail('/openapi', 'the document does not parse as YAML: a tag is not followed by whitespace or a line break');
-    return null;
-  }
   let root;
   try {
-    root = goTree(docs[0], text);
+    root = goTree(docs[0], source);
     if (docs.length > 1) {
       fail('/openapi', 'the text holds more than one YAML document');
       return null;
@@ -1420,18 +1438,436 @@ function readYAML(text, fail) {
 
 function oneLine(s) { return fields(s).join(' '); }
 
-// tagGlued tells whether a tag of the text runs into what follows it ({a: !!str}), which go-yaml's scanner refuses
-// ("did not find expected whitespace or line break") and the yaml package reads as a tagged empty value. A comma is
-// left out: go-yaml reads it into the tag.
-function tagGlued(text) {
-  const Y = yamlParser();
-  let tag = false;
-  for (const token of new Y.Lexer().lex(text)) {
-    const type = Y.CST.tokenType(token);
-    if (tag && !['space', 'newline', 'comment', 'comma'].includes(type)) return true;
-    tag = type === 'tag';
+// The escapes of a double-quoted scalar that go-yaml's scanner reads (YAML 1.1's set, with \' and without \/), and
+// the hex digits of \x, \u and \U.
+const GO_ESCAPES = new Set(['0', 'a', 'b', 't', '\t', 'n', 'v', 'f', 'r', 'e', ' ', '"', "'", '\\', 'N', '_', 'L', 'P', '\n']);
+const GO_HEX = { x: 2, u: 4, U: 8 };
+// A tag as go-yaml v3's scanner reads it: verbatim (!<uri>), or a handle (!, !! or !name!) and URI characters, among
+// them , [ and ], which the yaml package's lexer leaves out of a tag.
+const GO_TAG = /^!(?:<([0-9A-Za-z_\-;/?:@&=+$,.!~*'()[\]%]*)>|(?:([0-9A-Za-z_-]*)!)?([0-9A-Za-z_\-;/?:@&=+$,.!~*'()[\]%]*))/;
+// A %TAG directive's handle (!, !! or !name!) and prefix, as go-yaml's scanner reads them.
+const GO_TAG_DIRECTIVE = /^[ \t]+(!(?:[0-9A-Za-z_-]*!)?)[ \t]+([0-9A-Za-z_\-;/?:@&=+$,.!~*'()[\]%]+)(?:[ \t]+(?:#.*)?)?$/;
+// The yaml package's lexer marks where a document and a scalar start, and where a flow collection ends, with these;
+// they hold no source.
+const LEX_MARKS = new Set(['\x02', '\x18', '\x1f']);
+// A token that ends a node, or the properties of an empty one, after which a colon may close a simple key.
+const NODE_ENDS = new Set(['plain', 'single-quoted-scalar', 'double-quoted-scalar', 'alias', 'flow-map-end', 'flow-seq-end', 'anchor', 'tag']);
+
+// goScan reads text, its line breaks already \n, as go-yaml v3's scanner does where the yaml package's lexer reads
+// otherwise. It returns { text, error }: the text that the yaml package reads as go-yaml does, and the scanner's
+// refusal if there is one. The text writes out verbatim each tag that go-yaml reads on into a comma or a bracket
+// ([!!str, x] is x tagged !!str,), and drops the backslash of each \' in a double-quoted scalar, which go-yaml reads
+// as ' and the yaml package refuses. It keeps the scanner's state that
+// its refusals depend on:
+//   - flow: how deep in flow collections; explicit: per flow entry, whether a ? opened it;
+//   - allowed: simple_key_allowed, true at a line's start and after -, ? and a : that closes no key, in the block
+//     context; a tab where it is true cannot start a token;
+//   - indents: the block indentation; a tab left of it in the blanks after a plain scalar violates indentation;
+//   - keys: per flow level, where the scanner saved its simple key: the start of a node (its anchor or tag first)
+//     begun where a simple key is allowed. A colon after a node closes that key only on its line and within 1024
+//     characters, and in a flow collection a colon that closes no key and follows no ? is refused;
+//   - questions: the columns of the block ?s that no : has answered yet; in the block context a : that closes no key
+//     answers one in its column, or go-yaml's parser finds no key (a: b followed by : c);
+//   - emptyKey: a ? in a flow sequence; go-yaml's parser refuses one that a :, a comma or the end follows ([? : x]),
+//     as it reads past that token.
+// Directives: %YAML 1.1 once, %TAG once per handle, no other. In a flow collection go-yaml reads a : or a ? where a
+// token starts as an indicator (an edit puts a space after it), a ? inside a plain scalar as one that ends it, and a
+// colon that a plain scalar runs into, followed by a flow indicator (a:, or a:]), as the scalar's last character (an
+// edit quotes it). Edits also make the yaml package read what go-yaml reads and it refuses: a comment glued to what
+// precedes it gets a space ([a]# c), a - alone in a flow collection is quoted ([-]), and a line of a flow collection
+// or a quoted scalar that the yaml package finds too little indented is indented, as go-yaml reads one at column 0
+// there; the scan then starts again on the indented text.
+function goScan(original) {
+  const tagged = goTags(original);
+  if (tagged.error !== undefined) return { text: original, error: tagged.error };
+  let text = tagged.text;
+  for (let round = 0; round < MAX_REINDENTS; round++) {
+    const r = goScanOnce(text);
+    if (r.reindent === undefined) return r;
+    const start = text.lastIndexOf('\n', r.reindent - 1) + 1;
+    const blanks = /^[ \t]*/.exec(text.slice(start))[0];
+    // The line's blanks go: go-yaml reads past them in a flow collection and a quoted scalar, and a tab among them
+    // left of the indentation of a plain scalar that the line continues violates it.
+    if (r.least !== undefined && blanks.slice(0, r.least).includes('\t')) {
+      return { text, error: `line ${text.slice(0, start).split('\n').length}: found a tab character that violates indentation` };
+    }
+    text = text.slice(0, start) + ' '.repeat(r.spaces) + text.slice(start + blanks.length);
   }
-  return false;
+  return { text, error: `more than ${MAX_REINDENTS} lines of flow collections or quoted scalars are continued at column 0` };
+}
+
+// The most lines continued at column 0 that goScan indents before it gives up.
+const MAX_REINDENTS = 100;
+
+// goScanOnce is one scan of goScan. It returns { reindent, spaces, least } when the yaml package's lexer ends a flow
+// collection or a quoted scalar at a line too little indented, which go-yaml reads on: an offset on that line, the
+// spaces to put at its start, and, when the line continues a plain scalar, that scalar's least indentation.
+function goScanOnce(text) {
+  const Y = yamlParser();
+  // An insertion goes before a deletion at the same offset.
+  const edited = () => [...edits].sort((a, b) => a.at - b.at || (a.end - a.at) - (b.end - b.at))
+    .reduceRight((out, e) => out.slice(0, e.at) + e.text + out.slice(e.end), text);
+  const closed = (tok) => {
+    if (tok.length < 2 || tok.at(-1) !== tok[0]) return false;
+    const run = tok[0] === '"' ? /\\*(?="$)/.exec(tok.slice(1, -1) + '"')[0].length : /'*$/.exec(tok.slice(1))[0].length - 1;
+    return run % 2 === 0;
+  };
+  const refuse = (error, at) => ({ error: `line ${text.slice(0, at).split('\n').length}: ${error}`, text: edited() });
+  const col = (at) => at - (text.lastIndexOf('\n', at - 1) + 1);
+  const runes = (a, b) => [...text.slice(a, b)].length;
+  const edits = [];
+  let pos = 0;
+  let flow = 0;
+  let allowed = true;
+  let indents = [-1];
+  // blocks: the kind of each block collection of indents, map or seq; indentless: the column of a sequence written at
+  // its key's indentation (a:\n- b), which go-yaml takes there and nowhere else in a mapping.
+  let blocks = [null];
+  let indentless = null;
+  const explicit = [];
+  const keys = [null];
+  const kinds = [];
+  let emptyKey = false;
+  let questions = [];
+  let tail = null; // the blanks after a plain scalar: { indent, broken }
+  let mark = false;
+  let body = false;
+  let prev = null;
+  let version = false;
+  let directive = false;
+  const handles = new Map();
+  const unroll = (c) => {
+    if (flow > 0) return;
+    while (indents.at(-1) > c) {
+      indents.pop();
+      blocks.pop();
+    }
+    questions = questions.filter((q) => q <= c);
+    if (indentless > indents.at(-1)) indentless = null;
+  };
+  const roll = (c, kind) => {
+    if (flow === 0 && indents.at(-1) < c) {
+      indents.push(c);
+      blocks.push(kind);
+    }
+  };
+  // required: a simple key saved at the block indentation, which must be closed by a colon on its line.
+  let required = null;
+  const save = (at) => {
+    if (!allowed) return;
+    keys[keys.length - 1] = at;
+    if (flow === 0 && col(at) === indents.at(-1)) {
+      required = at;
+      if (indentless === col(at)) indentless = null;
+    }
+  };
+  const drop = () => {
+    keys[keys.length - 1] = null;
+    if (flow === 0) required = null;
+  };
+  let glued = -1; // where a colon that go-yaml reads into the plain scalar before it stands
+  // question and colon read a ? and a : indicator at offset at; each returns a refusal or null.
+  const question = (at) => {
+    unroll(col(at));
+    drop();
+    if (flow === 0) {
+      roll(col(at), 'map');
+      questions.push(col(at));
+      allowed = true;
+    } else {
+      explicit[explicit.length - 1] = true;
+      emptyKey = kinds.at(-1) === 'seq';
+      allowed = false;
+    }
+    return null;
+  };
+  const colon = (at) => {
+    unroll(col(at));
+    if (emptyKey) return "did not find expected ',' or ']'";
+    const k = keys.at(-1);
+    const key = k !== null && prev !== null && NODE_ENDS.has(prev.type) && !text.slice(k, at).includes('\n') && runes(k, at) <= 1024;
+    drop();
+    if (flow > 0 && !key && !explicit.at(-1)) {
+      // After a node that is no key (on another line, or 1024 characters back) go-yaml's parser wants the entry to end.
+      return prev !== null && NODE_ENDS.has(prev.type) ? `did not find expected ',' or '${kinds.at(-1) === 'seq' ? ']' : '}'}'` : 'did not find expected node content';
+    }
+    if (flow === 0 && !key) {
+      const q = questions.lastIndexOf(col(at));
+      if (q < 0) return 'did not find expected key';
+      questions.splice(q);
+    }
+    if (key) {
+      roll(col(k), 'map');
+      if (flow === 0) questions = questions.filter((q) => q !== col(k));
+      allowed = false;
+    } else {
+      roll(col(at), 'map');
+      allowed = flow === 0;
+    }
+    return null;
+  };
+  for (const tok of new Y.Lexer().lex(text)) {
+    if (LEX_MARKS.has(tok)) {
+      if (tok === '\x1f') mark = true;
+      if (tok === '\x18' && flow > 0) return { reindent: pos, spaces: indents.at(-1) + 2, least: tail?.indent };
+      continue;
+    }
+    const start = pos;
+    pos += tok.length;
+    const end = pos;
+    let type = Y.CST.tokenType(tok);
+    if (mark && body) {
+      mark = body = false;
+      allowed = true; // a block scalar ends at a line's start
+      continue;
+    }
+    if (tok === '') continue;
+    if (mark) {
+      mark = false;
+      if (type === null) type = 'plain';
+    }
+    if (type === 'map-value-ind' && start === glued) continue;
+    if (required !== null && type !== 'space' && type !== 'newline' && type !== 'comment' && (text.slice(required, start).includes('\n') || runes(required, start) > 1024)) {
+      return refuse("could not find expected ':'", required);
+    }
+    if (emptyKey && type !== 'space' && type !== 'newline' && type !== 'comment') {
+      if (type === 'comma' || type === 'flow-seq-end') return refuse("did not find expected ',' or ']'", start);
+      if (type !== 'map-value-ind') emptyKey = false;
+    }
+    if ((type === 'double-quoted-scalar' || type === 'single-quoted-scalar') && !closed(tok) && text[end] === '\n') {
+      return { reindent: end + 1, spaces: indents.at(-1) + 2 };
+    }
+    if (tail && type !== 'space' && type !== 'newline') {
+      if (tail.broken) allowed = true;
+      tail = null;
+    }
+    switch (type) {
+      case 'space':
+        if (tail) {
+          for (let i = 0; i < tok.length; i++) {
+            if (tok[i] === '\t' && tail.broken && col(start + i) < tail.indent) return refuse('found a tab character that violates indentation', start);
+          }
+        } else if (flow === 0 && allowed && tok.includes('\t')) return refuse('found character that cannot start any token', start);
+        continue;
+      case 'newline':
+        if (tail) tail.broken = true;
+        else if (directive) directive = false; // a directive's scanner reads its line break itself
+        else if (flow === 0) allowed = true;
+        continue;
+      case 'comment':
+        if (start > 0 && !' \t\n'.includes(text[start - 1])) edits.push({ at: start, end: start, text: ' ' });
+        continue;
+      case 'byte-order-mark':
+        continue;
+      case 'directive-line': {
+        const [, name, rest] = /^%(\S*)(.*)$/s.exec(tok);
+        if (name === 'YAML') {
+          if (version) return refuse('found duplicate %YAML directive', start);
+          version = true;
+          const v = /^[ \t]+([0-9]{1,9})\.([0-9]{1,9})[ \t]*(?:#.*)?$/.exec(rest);
+          if (!v) return refuse('found a %YAML directive with no version', start);
+          if (Number(v[1]) !== 1 || Number(v[2]) !== 1) return refuse('found incompatible YAML document', start);
+        } else if (name === 'TAG') {
+          const tag = GO_TAG_DIRECTIVE.exec(rest);
+          if (!tag || /%(?![0-9A-Fa-f]{2})/.test(tag[2])) return refuse('found a %TAG directive that is not a handle and a prefix', start);
+          const handle = tag[1];
+          if (handles.has(handle)) return refuse('found duplicate %TAG directive', start);
+          handles.set(handle, tag[2]);
+        } else return refuse('found unknown directive name', start);
+        directive = true;
+        allowed = false;
+        break;
+      }
+      case 'doc-start':
+      case 'doc-end':
+        indents = [-1];
+        blocks = [null];
+        indentless = null;
+        keys.splice(0, keys.length, null);
+        required = null;
+        questions = [];
+        allowed = false;
+        if (type === 'doc-end') { // the directives before a document hold for it, up to its end
+          version = false;
+          handles.clear();
+        }
+        break;
+      case 'plain': {
+        let at = start;
+        while (flow > 0 && (text[at] === ':' || text[at] === '?') && at + 1 < end) {
+          const why = text[at] === ':' ? colon(at) : question(at);
+          if (why !== null) return refuse(why, at);
+          edits.push({ at: at + 1, end: at + 1, text: ' ' });
+          prev = { type: text[at] === ':' ? 'map-value-ind' : 'explicit-key-ind', start: at, end: at + 1 };
+          at++;
+        }
+        emptyKey = false;
+        const value = text.slice(at, end);
+        unroll(col(at));
+        if (flow > 0 && value.includes('?')) return refuse('found a ? in a plain scalar of a flow collection', at + value.indexOf('?'));
+        if (flow > 0 && text[end] === ':' && ',[]{}'.includes(text[end + 1] ?? '')) {
+          if (value.includes('\n')) return refuse('found a plain scalar of more than one line that runs into a colon', at);
+          edits.push({ at, end: end + 1, text: `'${value.replaceAll("'", "''")}:'` });
+          glued = end;
+        }
+        const least = indents.at(-1) + 1;
+        for (let i = value.indexOf('\n'); i >= 0; i = value.indexOf('\n', i + 1)) {
+          for (let j = i + 1; j < value.length && (value[j] === ' ' || value[j] === '\t'); j++) {
+            if (value[j] === '\t' && col(at + j) < least) return refuse('found a tab character that violates indentation', at + j);
+          }
+        }
+        save(at);
+        tail = { indent: least, broken: value.includes('\n') };
+        allowed = false;
+        break;
+      }
+      case 'double-quoted-scalar':
+        for (let i = 1; i < tok.length - 1; i++) {
+          if (tok[i] !== '\\') continue;
+          const c = tok[i + 1];
+          const n = GO_HEX[c];
+          if (n !== undefined) {
+            const hex = tok.slice(i + 2, i + 2 + n);
+            if (!new RegExp(`^[0-9A-Fa-f]{${n}}$`).test(hex)) return refuse('did not find expected hexdecimal number', start);
+            const v = parseInt(hex, 16);
+            if ((v >= 0xD800 && v <= 0xDFFF) || v > 0x10FFFF) return refuse('found invalid Unicode character escape code', start);
+            i += 1 + n;
+            continue;
+          }
+          if (!GO_ESCAPES.has(c)) return refuse('found unknown escape character', start);
+          if (c === "'") edits.push({ at: start + i, end: start + i + 1, text: '' });
+          i++;
+        }
+      // falls through
+      case 'single-quoted-scalar':
+      case 'alias':
+        unroll(col(start));
+        save(start);
+        allowed = false;
+        break;
+      case 'anchor':
+      case 'tag':
+        unroll(col(start));
+        save(start);
+        allowed = false;
+        break;
+      case 'block-scalar-header':
+        unroll(col(start));
+        body = true;
+        drop();
+        allowed = false;
+        break;
+      case 'seq-item-ind':
+        if (flow > 0 && ',[]{}'.includes(text[end] ?? '')) { // go-yaml reads [-] as the plain scalar -
+          edits.push({ at: start, end, text: "'-'" });
+          save(start);
+          allowed = false;
+          type = 'plain';
+          break;
+        }
+        unroll(col(start));
+        if (flow === 0 && blocks.at(-1) === 'map' && indents.at(-1) === col(start)) {
+          if (indentless !== col(start) && !['map-value-ind', 'anchor', 'tag'].includes(prev?.type)) return refuse('did not find expected key', start);
+          indentless = col(start);
+        }
+        roll(col(start), 'seq');
+        drop();
+        allowed = true;
+        break;
+      case 'explicit-key-ind':
+        question(start);
+        break;
+      case 'map-value-ind': {
+        const why = colon(start);
+        if (why !== null) return refuse(why, start);
+        break;
+      }
+      case 'flow-map-start':
+      case 'flow-seq-start':
+        unroll(col(start));
+        save(start);
+        keys.push(null);
+        kinds.push(type === 'flow-map-start' ? 'map' : 'seq');
+        flow++;
+        explicit.push(false);
+        allowed = true;
+        break;
+      case 'flow-map-end':
+      case 'flow-seq-end':
+        if (flow > 0) flow--;
+        explicit.pop();
+        kinds.pop();
+        if (keys.length > 1) keys.pop();
+        allowed = false;
+        break;
+      case 'comma':
+        if (explicit.length > 0) explicit[explicit.length - 1] = false;
+        drop();
+        allowed = true;
+        break;
+      default:
+        break;
+    }
+    prev = { type, start, end };
+  }
+  if (required !== null) return refuse("could not find expected ':'", required);
+  return { text: edited() };
+}
+
+// goTags writes out verbatim (!<uri>) each tag of the text that go-yaml's scanner reads further than the yaml
+// package's lexer, into a comma or a bracket, with the URI go-yaml resolves it to, and ends with a space each anchor
+// and alias name that the lexer reads further. It refuses what go-yaml's scanner refuses of them: a tag not followed
+// by a blank, one with a %-escape (the yaml package reads those otherwise), a handle that no %TAG directive names, and
+// a name that is empty or ended by another character.
+function goTags(text) {
+  const Y = yamlParser();
+  const handles = new Map();
+  const line = (at) => text.slice(0, at).split('\n').length;
+  let pos = 0;
+  let out = '';
+  let from = 0;
+  for (const tok of new Y.Lexer().lex(text)) {
+    if (LEX_MARKS.has(tok)) continue;
+    const start = pos;
+    pos += tok.length;
+    if (start < from) continue;
+    const type = Y.CST.tokenType(tok);
+    if (type === 'doc-end') handles.clear();
+    if (type === 'directive-line') {
+      const tag = /^%TAG/.test(tok) ? GO_TAG_DIRECTIVE.exec(tok.slice(4)) : null;
+      if (tag) handles.set(tag[1], tag[2]);
+    }
+    if (type === 'anchor' || type === 'alias') {
+      // go-yaml's name is letters, digits, - and _, ended by a blank or one of ?:,]}%@`; the yaml package's lexer
+      // reads on ({&a: b} is an anchor a on an empty key), so a space ends the name for it too.
+      const name = /^[&*][0-9A-Za-z_-]*/.exec(tok)[0];
+      const end = start + name.length;
+      if (name.length === 1 || (end < text.length && !' \t\n?:,]}%@`'.includes(text[end]))) {
+        return { error: `line ${line(start)}: did not find expected alphabetic or numeric character` };
+      }
+      if (end < pos) {
+        out += text.slice(from, end) + ' ';
+        from = end;
+      }
+      continue;
+    }
+    if (type !== 'tag') continue;
+    const m = GO_TAG.exec(text.slice(start));
+    const end = start + m[0].length;
+    if (end < text.length && !' \t\n'.includes(text[end])) return { error: `line ${line(start)}: did not find expected whitespace or line break` };
+    if (m[0].includes('%')) return { error: `line ${line(start)}: found a tag with a %-escape` };
+    if (end === pos) continue;
+    let uri = m[1];
+    if (uri === undefined) {
+      const handle = m[2] === undefined ? '!' : `!${m[2]}!`;
+      const prefix = handles.get(handle) ?? { '!': '!', '!!': 'tag:yaml.org,2002:' }[handle];
+      if (prefix === undefined) return { error: `line ${line(start)}: found undefined tag handle` };
+      uri = prefix + m[3];
+    }
+    out += text.slice(from, start) + `!<${uri}>`;
+    from = end;
+  }
+  return { text: out + text.slice(from) };
 }
 
 // contractRules is APIContract.Check: a blocked answer is not read; the text is read as gungnir's Operations reads it.
@@ -1512,7 +1948,7 @@ function readContract(text, fail) {
       if (key === 'get' && p === HEALTH_PATH) health = true;
       const id = goGet(op, 'operationId');
       if (id === null || id.kind !== 'scalar' || blank(id.value)) fail(oat, `the operation ${method} ${p} has no operationId`);
-      else if (id.value.replace(GO_TRIM, '') !== id.value) fail(`${oat}/operationId`, `the operationId ${goQuote(id.value)} has spaces around it`);
+      else if (GO_EDGE_SPACE.test(id.value)) fail(`${oat}/operationId`, `the operationId ${goQuote(id.value)} has spaces around it`);
       else if ([...id.value].length > MAX_OPERATION_ID) fail(`${oat}/operationId`, `the operationId is ${[...id.value].length} characters; the most is ${MAX_OPERATION_ID}, as a plan task lists it`);
       else if (!OPERATION_ID.test(id.value)) fail(`${oat}/operationId`, `the operationId ${id.value} is not a letter then letters and digits; write it in camelCase, such as listGalleries`);
       else if (owner.has(id.value)) {
@@ -1872,7 +2308,7 @@ async function handle(line) {
     case 'ping':
       return reply(id, { result: {} });
     case 'tools/list':
-      return reply(id, { result: { tools: TOOLS } });
+      return reply(id, { result: { tools: process.env.YGG_OUTPUT_CONTRACT === CONTRACT_API ? TOOLS : PLAIN_TOOLS } });
     case 'tools/call': {
       const p = req.params;
       const tool = p && TOOLS.find((t) => t.name === p.name);
@@ -1905,10 +2341,20 @@ function broken(line, e) {
 
 // One request at a time, in order; the server ends when its input does.
 let queue = Promise.resolve();
-readline.createInterface({ input: process.stdin, crlfDelay: Infinity }).on('line', (line) => {
+// A request ends at \n alone: readline also ends a line at U+2028 and U+2029, which a JSON string may hold as they are.
+const take = (line) => {
+  line = line.replace(/\r$/, '');
   if (line.trim() === '') return;
   queue = queue.then(() => handle(line)).catch((e) => {
     process.stderr.write(`ygg-submit: ${e.stack ?? e}\n`);
     broken(line, e);
   });
+};
+let pending = '';
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', (chunk) => {
+  const lines = (pending + chunk).split('\n');
+  pending = lines.pop();
+  lines.forEach(take);
 });
+process.stdin.on('end', () => take(pending));
