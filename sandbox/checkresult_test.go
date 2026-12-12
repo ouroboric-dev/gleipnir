@@ -486,10 +486,10 @@ func TestAFaultOfTheConverterIsARefusal(t *testing.T) {
 	}
 }
 
-// The two tools of the work image load only node's file, path, line and URL modules and ajv from the image, and
+// The two tools of the work image load only node's file, path, URL and crypto modules and ajv from the image, and
 // name nothing that reaches a network or starts a process.
 func TestTheSandboxToolsLoadNothingElse(t *testing.T) {
-	allowed := []string{"node:fs", "node:path", "node:readline", "node:url", "node:crypto"}
+	allowed := []string{"node:fs", "node:path", "node:url", "node:crypto"}
 	static := regexp.MustCompile(`(?m)^\s*import\s[^'"]*?from\s+['"]([^'"]+)['"]|^\s*import\s+['"]([^'"]+)['"]`)
 	for name, src := range map[string]string{"ygg-submit.mjs": submitScript, "ygg-check-result.mjs": checkResultScript} {
 		ms := static.FindAllStringSubmatch(src, -1)
@@ -502,23 +502,32 @@ func TestTheSandboxToolsLoadNothingElse(t *testing.T) {
 			}
 		}
 		// ygg-submit loads two packages of its own pinned tree, each by its exact file: ajv, and yaml, which reads the
-		// text of an API contract (ygg.contract/v1).
+		// text of an API contract (ygg.contract/v1). Each import is written out whole, and every import token of the
+		// code is one of the static imports, import.meta.url, or one of these two: no other import can hide.
 		packages := []string{
-			`pathToFileURL(path.join(here, '..', 'lib', 'ygg-submit', 'node_modules', 'ajv', 'dist', '2020.js'))`,
-			`pathToFileURL(path.join(here, '..', 'lib', 'ygg-submit', 'node_modules', 'yaml', 'dist', 'index.js'))`,
+			`import(pathToFileURL(path.join(here, '..', 'lib', 'ygg-submit', 'node_modules', 'ajv', 'dist', '2020.js')).href)`,
+			`import(pathToFileURL(path.join(here, '..', 'lib', 'ygg-submit', 'node_modules', 'yaml', 'dist', 'index.js')).href)`,
 		}
-		dynamic := regexp.MustCompile(`\bimport\s*\(([^\n]*)`).FindAllStringSubmatch(src, -1)
-		var loaded []string
-		for _, d := range dynamic {
-			i := slices.IndexFunc(packages, func(p string) bool { return strings.HasPrefix(d[1], p) })
-			if name != "ygg-submit.mjs" || i < 0 {
-				t.Errorf("%s imports %s", name, d[0])
-				continue
+		var code strings.Builder
+		for _, l := range strings.Split(src, "\n") {
+			if !strings.HasPrefix(strings.TrimSpace(l), "//") {
+				code.WriteString(l + "\n")
 			}
-			loaded = append(loaded, packages[i])
 		}
-		if name == "ygg-submit.mjs" && !slices.Equal(loaded, packages) {
-			t.Errorf("%s has %d dynamic imports; want the one of ajv, then the one of yaml", name, len(dynamic))
+		known := len(ms) + strings.Count(code.String(), "path.dirname(fileURLToPath(import.meta.url))")
+		if name == "ygg-submit.mjs" {
+			at := -1
+			for _, p := range packages {
+				i := strings.Index(code.String(), p)
+				if i <= at || strings.Count(code.String(), p) != 1 {
+					t.Errorf("%s: want one %s, after the one before it", name, p)
+				}
+				at = i
+				known++
+			}
+		}
+		if tokens := len(regexp.MustCompile(`\bimport\b`).FindAllString(code.String(), -1)); tokens != known {
+			t.Errorf("%s has %d import tokens; want %d, each a known import", name, tokens, known)
 		}
 		for _, bad := range []string{"fetch", "child_process", "node:net", "node:http", "node:https", "node:dgram", "node:dns", "WebSocket", "require("} {
 			if strings.Contains(src, bad) {

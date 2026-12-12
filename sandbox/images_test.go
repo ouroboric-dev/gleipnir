@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -47,7 +49,8 @@ func TestTheFactoryLayerIsPinned(t *testing.T) {
 	if strings.Contains(containerfile, "@latest") || strings.Contains(containerfile, "ANTHROPIC_API_KEY") {
 		t.Error("the Containerfile uses a floating version or names an API key")
 	}
-	for _, want := range []string{"npm ci --prefix /opt/ygg/lib/ygg-submit", "COPY submit/ ", "/opt/ygg/bin/ygg-submit", "/opt/ygg/schemas"} {
+	// --ignore-scripts: no package of the pinned tree runs code of its own at install.
+	for _, want := range []string{"npm ci --prefix /opt/ygg/lib/ygg-submit --ignore-scripts ", "COPY submit/ ", "/opt/ygg/bin/ygg-submit", "/opt/ygg/schemas"} {
 		if !strings.Contains(containerfile, want) {
 			t.Errorf("the Containerfile lacks %q", want)
 		}
@@ -86,6 +89,11 @@ func TestTheLockFilePinsYAML(t *testing.T) {
 	y, ok := lock.Packages["node_modules/yaml"]
 	if !ok || y.Version != YAMLVersion || y.License != "ISC" || len(y.Dependencies) != 0 {
 		t.Errorf("the lock holds yaml %+v; want %s, ISC, with no dependency", y, YAMLVersion)
+	}
+	// The tree is ajv with its four dependencies, and yaml: a package more is a change to review, not a refresh.
+	want := []string{"node_modules/ajv", "node_modules/fast-deep-equal", "node_modules/fast-uri", "node_modules/json-schema-traverse", "node_modules/require-from-string", "node_modules/yaml"}
+	if got := slices.Sorted(maps.Keys(lock.Packages)); !slices.Equal(got, append([]string{""}, want...)) {
+		t.Errorf("the lock holds the packages %q; want the root and %q", got, want)
 	}
 	for name, p := range lock.Packages {
 		if name == "" {
