@@ -1452,6 +1452,14 @@ function readContract(text, fail) {
   }
   const root = readYAML(text, fail);
   if (root === null) return;
+  // A merge key is refused before any rule reads the document: a rule would read the mapping without what the merge
+  // brings in, and the realms' checks may read it otherwise.
+  let merges = false;
+  mergeKeys(root, at, [], (where, why) => {
+    merges = true;
+    fail(where, why);
+  });
+  if (merges) return;
   if (root.kind !== 'mapping') {
     fail(at, 'the document is not a mapping of OpenAPI fields');
     return;
@@ -1491,10 +1499,6 @@ function readContract(text, fail) {
       fail(pat, 'the path item is not a mapping');
       continue;
     }
-    if (item.content.some((k) => k.kind === 'scalar' && k.value === '<<')) {
-      fail(pat, `the path item of ${p} holds a YAML merge key (<<); write the path item in place, so that the realm's checks can read its routes`);
-      continue;
-    }
     for (let j = 0; j + 1 < item.content.length; j += 2) {
       const key = item.content[j].value;
       if (!OPENAPI_METHODS.includes(key)) continue;
@@ -1526,6 +1530,27 @@ function readContract(text, fail) {
     }
   }
   if (!health) fail(`${at}/paths`, `the operation GET ${HEALTH_PATH} is missing; the contract keeps the API template's health route`);
+}
+
+// mergeKeys refuses each mapping under n, n included, that holds a YAML merge key (<<): at, the JSON pointer of n, and
+// segs, its segments under the document, name the place. An alias is not followed: its anchor is read where it is written.
+function mergeKeys(n, at, segs, fail) {
+  if (n === null) return;
+  if (n.kind === 'sequence') {
+    n.content.forEach((v, i) => mergeKeys(v, `${at}/${i}`, [...segs, String(i)], fail));
+  } else if (n.kind === 'mapping') {
+    for (let i = 0; i + 1 < n.content.length; i += 2) {
+      const k = n.content[i];
+      if (k.kind === 'scalar' && k.tag === '!!merge') {
+        let what = 'the mapping';
+        if (segs.length === 2 && segs[0] === 'paths') what = `the path item of ${segs[1]}`;
+        else if (segs.length === 3 && segs[0] === 'paths' && OPENAPI_METHODS.includes(segs[2])) what = `the operation ${segs[2].toUpperCase()} ${segs[1]}`;
+        fail(at, `${what} holds a YAML merge key (<<); write it in place, so that the realm's checks read what it holds`);
+        continue;
+      }
+      mergeKeys(n.content[i + 1], `${at}/${esc(k.value)}`, [...segs, k.value], fail);
+    }
+  }
 }
 
 // testName is an operationId with its first letter in upper case, as the Go realm's authorisation rung names its test.

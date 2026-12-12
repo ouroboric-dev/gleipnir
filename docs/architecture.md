@@ -103,7 +103,7 @@ The harness: agent adapters, the devcontainer sandbox driver, policies and the c
   every schema, and the prototype vocabulary. For `ygg.contract/v1` it reads the OpenAPI text with yaml into go-yaml's
   shape of nodes and runs every rule of gungnir's `APIContract.Check`, in gungnir's words: one OpenAPI 3.1 document of at
   most `MaxAPIContractBytes`, what go-yaml refuses as it decodes (a key used twice, an alias inside its anchor, too much
-  aliasing), paths under `/api/` and `GET /api/healthz`, each path item in place (no `$ref`, no merge key `<<`), an
+  aliasing), no YAML merge key `<<` anywhere, paths under `/api/` and `GET /api/healthz`, each path item in place (no `$ref`), an
   operationId on each operation (no spaces around it, at most `MaxOperationID` characters, a letter then letters and
   digits, used once, and not apart from another only in the case of its first letter), at least one answer per
   operation, ranges written `4XX`, and a reason code in each error answer through local `$ref`s (at most 16 hops) and
