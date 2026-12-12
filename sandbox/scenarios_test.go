@@ -9,6 +9,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -578,6 +579,86 @@ func TestSubmitReadsTheScenariosAsGungnirDoes(t *testing.T) {
 	}
 	t.Logf("read %d corpus fixtures, %d more cases and %d generated ones, each four ways (%d reads, %d accepted); %d patterns files; %d expressions",
 		len(fixtures), len(moreScenarioCases()), len(generated), len(want), accepted, len(patterns), len(expressions))
+}
+
+// maxListedOperations is gungnir's maxListedOperations, and ygg-submit's MAX_LISTED_OPERATIONS: the most operation ids
+// a problem lists before "and N more".
+const maxListedOperations = 30
+
+// corpusReasons reads a reasons.json of the corpus: for each bad fixture, by its label, the problem its error holds.
+func corpusReasons(t *testing.T, name string) map[string]string {
+	t.Helper()
+	var reasons map[string]string
+	if err := json.Unmarshal([]byte(readText(t, name)), &reasons); err != nil || len(reasons) == 0 {
+		t.Fatalf("%s: %v, %d reasons", name, err, len(reasons))
+	}
+	return reasons
+}
+
+// TestTheScenarioFixturesGiveTheirReasons holds scenarioFixtures to the corpus's own reasons, as gungnir's tests read
+// them, so that the fixtures the other tests compare are the corpus's: each answer/bad fixture, read with the step
+// patterns and the operations of its contract, its own contract.yaml or answer/contract.yaml, gives exactly its reason
+// of answer/reasons.json, and each bad fixture, read with the step patterns, gives its reason of reasons.json, in
+// gungnir and in the port alike. Both readers read the same fixture, so only the corpus's reasons tell a wrong
+// contract. unknown-operation-of-many's own contract has more operations than a problem lists, so its reason holds
+// the "and N more" of the list.
+func TestTheScenarioFixturesGiveTheirReasons(t *testing.T) {
+	stepsText, steps := corpusSteps(t)
+	corpus := scenariosCorpus(t)
+	answerReasons := corpusReasons(t, filepath.Join(corpus, "answer", "reasons.json"))
+	readerReasons := corpusReasons(t, filepath.Join(corpus, "reasons.json"))
+	type expected struct {
+		label, reason string
+		exact         bool // the reason is the only problem, not one of them
+	}
+	var cases []readerCase
+	var want []expected
+	seen := map[string]bool{}
+	for _, f := range scenarioFixtures(t) {
+		group, name := path.Split(f.label)
+		var w expected
+		var ops []string
+		switch group {
+		case "answer/bad/":
+			w = expected{f.label, answerReasons[name], true}
+			ops = operationIDs(t, f.contract)
+			if name == "unknown-operation-of-many" && len(ops) <= maxListedOperations {
+				t.Errorf("%s is read with a contract of %d operations; its own has more than %d", f.label, len(ops), maxListedOperations)
+			}
+		case "bad/":
+			w = expected{f.label, readerReasons[name], false}
+		default:
+			continue
+		}
+		if w.reason == "" {
+			t.Errorf("%s: the corpus gives no reason for the fixture", f.label)
+			continue
+		}
+		seen[f.label] = true
+		_, problems := gungnirReads(t, f.doc(), steps, ops)
+		if w.exact && !slices.Equal(problems, []string{w.reason}) || !w.exact && !slices.Contains(problems, w.reason) {
+			t.Errorf("%s: gungnir's problems are %q; want the reason %q (only it: %v)", f.label, problems, w.reason, w.exact)
+		}
+		cases = append(cases, readerCase{Files: f.files, Steps: &stepsText, Operations: ops})
+		want = append(want, w)
+	}
+	for group, reasons := range map[string]map[string]string{"answer/bad/": answerReasons, "bad/": readerReasons} {
+		for name := range reasons {
+			if !seen[group+name] {
+				t.Errorf("the corpus gives a reason for %s%s, which is no fixture read", group, name)
+			}
+		}
+	}
+	got := runReader(t, cases, []string{}, []expressionCase{})
+	for i, w := range want {
+		g := got.Reads[i]
+		if g.PatternError != "" {
+			t.Fatalf("%s: the port refuses steps.txt: %s", w.label, g.PatternError)
+		}
+		if w.exact && !slices.Equal(g.Problems, []string{w.reason}) || !w.exact && !slices.Contains(g.Problems, w.reason) {
+			t.Errorf("%s: the port's problems are %q; want the reason %q (only it: %v)", w.label, g.Problems, w.reason, w.exact)
+		}
+	}
 }
 
 // scenarioWorkspace makes a scenarios session's workspace: the step patterns and the binding contract where the
