@@ -1063,7 +1063,12 @@ const MAX_OPERATION_ID = 200;           // MaxOperationID: the most characters (
 const MAX_REF_HOPS = 16;                // maxRefHops: the most $refs one reference is followed through, and the deepest allOf merged
 const OPENAPI_METHODS = ['get', 'put', 'post', 'delete', 'options', 'head', 'patch', 'trace'];
 const OPENAPI_VERSION_31 = /^3\.1\.[0-9]+$/;
-const OPENAPI_ERROR_STATUS = /^[45]([0-9][0-9]|[xX][xX])$/;
+const OPENAPI_ERROR_STATUS = /^[45]([0-9][0-9]|XX)$/;
+// An answer key for a range of statuses, in any case: the web realm's contract probe reads only 1XX to 5XX, so a range in
+// lower case is refused (gungnir's openAPIRange).
+const OPENAPI_RANGE = /^[1-5][xX][xX]$/;
+// The operationId the Go realm's authorisation rung takes: an ASCII letter, then ASCII letters and digits.
+const OPERATION_ID = /^[A-Za-z][A-Za-z0-9]*$/;
 // The characters go-yaml's reader takes; any other is "control characters are not allowed".
 const YAML_PRINTABLE = /^[\t\n\r\x20-\x7E\x85\xA0-\uD7FF\uE000-\uFFFD\u{10000}-\u{10FFFF}]*$/u;
 
@@ -1393,6 +1398,10 @@ function readYAML(text, fail) {
     fail('/openapi', `the document does not parse as YAML: ${oneLine(docs[0].errors[0].message.split('\n')[0].replace(/:$/, ''))}`);
     return null;
   }
+  if (tagGlued(text)) {
+    fail('/openapi', 'the document does not parse as YAML: a tag is not followed by whitespace or a line break');
+    return null;
+  }
   let root;
   try {
     root = goTree(docs[0], text);
@@ -1410,6 +1419,20 @@ function readYAML(text, fail) {
 }
 
 function oneLine(s) { return fields(s).join(' '); }
+
+// tagGlued tells whether a tag of the text runs into what follows it ({a: !!str}), which go-yaml's scanner refuses
+// ("did not find expected whitespace or line break") and the yaml package reads as a tagged empty value. A comma is
+// left out: go-yaml reads it into the tag.
+function tagGlued(text) {
+  const Y = yamlParser();
+  let tag = false;
+  for (const token of new Y.Lexer().lex(text)) {
+    const type = Y.CST.tokenType(token);
+    if (tag && !['space', 'newline', 'comment', 'comma'].includes(type)) return true;
+    tag = type === 'tag';
+  }
+  return false;
+}
 
 // contractRules is APIContract.Check: a blocked answer is not read; the text is read as gungnir's Operations reads it.
 function contractRules(d) {
@@ -1452,18 +1475,24 @@ function readContract(text, fail) {
   }
   const ref = refReader(root);
   const owner = new Map();
+  const byTestName = new Map(); // each id by the name the Go realm gives its test: two ids apart only by the case of their first letter name one
   let health = false;
   for (let i = 0; i + 1 < paths.content.length; i += 2) {
     const p = paths.content[i].value;
     const pat = `${at}/paths/${esc(p)}`;
     if (!p.startsWith('/api/')) fail(pat, `the path ${p} is outside /api/; every path of the contract starts with /api/`);
-    const [item, why] = ref.follow(paths.content[i + 1]);
-    if (why !== '') {
-      fail(pat, `the path item cannot be read: ${why}`);
+    const item = goDeref(paths.content[i + 1]);
+    const itemRef = goGet(item, '$ref');
+    if (itemRef !== null) {
+      fail(pat, `the path item of ${p} is a $ref to ${itemRef.kind === 'scalar' ? itemRef.value : 'not a scalar'}; write the path item in place, so that the realm's checks can read its routes`);
       continue;
     }
     if (item === null || item.kind !== 'mapping') {
       fail(pat, 'the path item is not a mapping');
+      continue;
+    }
+    if (item.content.some((k) => k.kind === 'scalar' && k.value === '<<')) {
+      fail(pat, `the path item of ${p} holds a YAML merge key (<<); write the path item in place, so that the realm's checks can read its routes`);
       continue;
     }
     for (let j = 0; j + 1 < item.content.length; j += 2) {
@@ -1481,27 +1510,52 @@ function readContract(text, fail) {
       if (id === null || id.kind !== 'scalar' || blank(id.value)) fail(oat, `the operation ${method} ${p} has no operationId`);
       else if (id.value.replace(GO_TRIM, '') !== id.value) fail(`${oat}/operationId`, `the operationId ${goQuote(id.value)} has spaces around it`);
       else if ([...id.value].length > MAX_OPERATION_ID) fail(`${oat}/operationId`, `the operationId is ${[...id.value].length} characters; the most is ${MAX_OPERATION_ID}, as a plan task lists it`);
+      else if (!OPERATION_ID.test(id.value)) fail(`${oat}/operationId`, `the operationId ${id.value} is not a letter then letters and digits; write it in camelCase, such as listGalleries`);
       else if (owner.has(id.value)) {
         const first = owner.get(id.value);
         fail(`${oat}/operationId`, `the operationId ${id.value} is used twice: by ${first.method} ${first.path} and by ${method} ${p}`);
-      } else owner.set(id.value, { method, path: p });
+      } else if (byTestName.has(testName(id.value))) {
+        const first = byTestName.get(testName(id.value));
+        fail(`${oat}/operationId`, `the operationId ${id.value} differs from ${first.id} (${first.method} ${first.path}) only in the case of its first letter; ` +
+          `the realm names one test after both (TestCrossTenant${testName(id.value)}), so rename one`);
+      } else {
+        owner.set(id.value, { method, path: p });
+        byTestName.set(testName(id.value), { id: id.value, method, path: p });
+      }
       errorAnswers(ref, op, oat, `${method} ${p}`, fail);
     }
   }
   if (!health) fail(`${at}/paths`, `the operation GET ${HEALTH_PATH} is missing; the contract keeps the API template's health route`);
 }
 
-// errorAnswers checks that each error answer of the operation at oat has a reason code in its body: a 4xx or 5xx
-// answer, and a default answer that has content or cannot be read.
+// testName is an operationId with its first letter in upper case, as the Go realm's authorisation rung names its test.
+// The id is ASCII.
+function testName(id) { return id[0].toUpperCase() + id.slice(1); }
+
+// errorAnswers checks the answers of the operation at oat: there is at least one, a range is written in upper case,
+// and each error answer has a reason code in its body: a 4XX or 5XX answer, and a default answer that has content or
+// cannot be read.
 function errorAnswers(ref, op, oat, name, fail) {
   const responses = goGet(op, 'responses');
-  if (responses === null) return;
+  const none = `the operation ${name} has no responses; declare each answer it gives, as the realm's checks read them`;
+  if (responses === null) {
+    fail(oat, none);
+    return;
+  }
   if (responses.kind !== 'mapping') {
     fail(`${oat}/responses`, 'is not a mapping of answers');
     return;
   }
+  if (responses.content.length === 0) {
+    fail(`${oat}/responses`, none);
+    return;
+  }
   for (let i = 0; i + 1 < responses.content.length; i += 2) {
     const status = responses.content[i].value;
+    if (OPENAPI_RANGE.test(status) && status !== status.toUpperCase()) {
+      fail(`${oat}/responses/${esc(status)}`, `the answer ${status} of ${name} is a range in lower case; write ${status.toUpperCase()}, as the realm's checks read it`);
+      continue;
+    }
     const [answer, cannot] = ref.follow(responses.content[i + 1]);
     if (!OPENAPI_ERROR_STATUS.test(status) && !(status === 'default' && (cannot !== '' || goGet(answer, 'content') !== null))) continue;
     const why = cannot !== '' ? cannot : noReason(ref, answer);

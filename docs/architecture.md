@@ -103,9 +103,11 @@ The harness: agent adapters, the devcontainer sandbox driver, policies and the c
   every schema, and the prototype vocabulary. For `ygg.contract/v1` it reads the OpenAPI text with yaml into go-yaml's
   shape of nodes and runs every rule of gungnir's `APIContract.Check`, in gungnir's words: one OpenAPI 3.1 document of at
   most `MaxAPIContractBytes`, what go-yaml refuses as it decodes (a key used twice, an alias inside its anchor, too much
-  aliasing), paths under `/api/` and `GET /api/healthz`, an operationId on each operation (no spaces around it, at most
-  `MaxOperationID` characters, used once), and a reason code in each error answer through local `$ref`s (at most 16 hops)
-  and merged `allOf`s. A text that does not parse is refused by each reader in its own parser's words. For `ygg.ui-screen/v1` (and the screens of `ygg.ui/v1`) it also reads each prototype's markup with the rules of gungnir's
+  aliasing), paths under `/api/` and `GET /api/healthz`, each path item in place (no `$ref`, no merge key `<<`), an
+  operationId on each operation (no spaces around it, at most `MaxOperationID` characters, a letter then letters and
+  digits, used once, and not apart from another only in the case of its first letter), at least one answer per
+  operation, ranges written `4XX`, and a reason code in each error answer through local `$ref`s (at most 16 hops) and
+  merged `allOf`s. A text that does not parse is refused by each reader in its own parser's words. For `ygg.ui-screen/v1` (and the screens of `ygg.ui/v1`) it also reads each prototype's markup with the rules of gungnir's
   `CheckPrototype`, in gungnir's words: the lists, one `main` in one page frame (`ds-page`), no navigation, `data-width` and
   `data-gap`, a logo named by its file of light mode, and the static rules (a paragraph of at most 30 words and a prototype of at
   most 90, one primary button in a `section`, a link beside a button in a row or a stack). For `ygg.ui-outline/v1` and
