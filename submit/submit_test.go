@@ -299,4 +299,9 @@ func TestAFeaturesDirIsTheFeatureFilesOfTheFolder(t *testing.T) {
 	if doc, err := read(`{"features_dir":"out/case"}`); err == nil || strings.Contains(err.Error(), "out/case/a.feature") {
 		t.Errorf("a good file is named among the wrong ones: %s, %v", doc, err)
 	}
+	// A feature file named as its folder is read, as ygg-submit reads it.
+	write("out/home.feature/home.feature", b)
+	if doc, err := read(`{"features_dir":"out/home.feature"}`); err != nil || !strings.Contains(string(doc), `"name":"home.feature"`) {
+		t.Errorf("a feature file named as its folder: %s, %v; want it read", doc, err)
+	}
 }

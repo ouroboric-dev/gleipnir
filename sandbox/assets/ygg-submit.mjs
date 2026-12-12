@@ -2740,12 +2740,13 @@ function featuresDraft(dir) {
   const segs = draftSegments('features_dir', dir, 'a folder');
   const shown = segs.join('/');
   let p = process.cwd();
-  for (const seg of segs) {
+  // The last segment is told by its place, not its name: out/a/a names the folder a in the folder a.
+  for (const [i, seg] of segs.entries()) {
     p = path.join(p, seg);
     let st;
     try { st = fs.lstatSync(p); } catch { throw new Refusal(`${shown} does not exist`); }
     if (st.isSymbolicLink()) throw new Refusal(`${shown} goes through a symbolic link, which is refused`);
-    if (seg === segs[segs.length - 1] && !st.isDirectory()) throw new Refusal(`${shown} is not a folder`);
+    if (i === segs.length - 1 && !st.isDirectory()) throw new Refusal(`${shown} is not a folder`);
   }
   const names = fs.readdirSync(p).sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b)));
   if (names.length === 0) throw new Refusal(`${shown} holds no .feature file: write each feature file in it`);
@@ -2793,12 +2794,13 @@ function readDesign(segs) {
 // symlink on any segment, a regular file of at most 4 MiB, inside the folder of the first segment.
 function readRegular(segs, file) {
   let p = process.cwd();
-  for (const seg of segs) {
+  // The last segment is told by its place, not its name: out/a.json/a.json names the file a.json in the folder a.json.
+  for (const [i, seg] of segs.entries()) {
     p = path.join(p, seg);
     let st;
     try { st = fs.lstatSync(p); } catch { throw new Refusal(`${file} does not exist`); }
     if (st.isSymbolicLink()) throw new Refusal(`${file} goes through a symbolic link, which is refused`);
-    if (seg === segs[segs.length - 1] && !st.isFile()) throw new Refusal(`${file} is not a regular file`);
+    if (i === segs.length - 1 && !st.isFile()) throw new Refusal(`${file} is not a regular file`);
   }
   let fd;
   try {

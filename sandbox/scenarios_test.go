@@ -866,6 +866,37 @@ func TestSubmitFeaturesDirTakesOnlyRegularFeatureFiles(t *testing.T) {
 	}
 }
 
+// TestSubmitTellsAPathsLastSegmentByItsPlace: the walk of a path tells its last segment by its place, not its name, so a
+// feature file named as its folder is read, as submit.Features reads it, and so is a draft named as its folder; a file
+// on the way to the last segment makes a path that does not exist.
+func TestSubmitTellsAPathsLastSegmentByItsPlace(t *testing.T) {
+	submitLayout(t)
+	dir := scenarioWorkspace(t, nil, nil)
+	home := []schema.FeatureFile{{Name: "home.feature", Text: goodFeature}}
+	writeFeatures(t, dir, "out/home.feature", home)
+	if err := os.Mkdir(filepath.Join(dir, "out", "d.json"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "out", "d.json", "d.json"), mustJSON(t, schema.Scenarios{Files: home}), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	const contract = string(schema.ContractScenarios)
+	got := serve(t, dir, contract,
+		call(1, "check", map[string]any{"features_dir": "out/home.feature"}),
+		call(2, "check", map[string]any{"file": "out/d.json/d.json"}),
+		call(3, "check", map[string]any{"features_dir": "out/home.feature/home.feature/home.feature"}),
+	)
+	for id, what := range map[int]string{1: "a feature file named as its folder", 2: "a draft named as its folder"} {
+		if r := toolOf(t, got[id]); r.IsError || !strings.HasPrefix(r.text(), "accepted: the document is a valid "+contract) {
+			t.Errorf("%s: %q; want accepted", what, r.text())
+		}
+	}
+	const gone = "out/home.feature/home.feature/home.feature does not exist"
+	if r := toolOf(t, got[3]); !r.IsError || !strings.Contains(r.text(), gone) {
+		t.Errorf("a file on the way to the folder: %q; want a refusal that says %q", r.text(), gone)
+	}
+}
+
 // TestSubmitShowsFeaturesDirOnlyToAScenariosSession: a session of another contract is not told of features_dir, in a
 // tool's schema or its description, as openapi_file is shown only to a contract session.
 func TestSubmitShowsFeaturesDirOnlyToAScenariosSession(t *testing.T) {
