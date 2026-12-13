@@ -43,7 +43,13 @@ sed 's/^/conf: /' "$conf" >> "$STUB_LOG"
 echo "$$" > "$(sed -n 's/^pid-file=//p' "$conf")"
 exec /bin/sleep 2
 `)
-	write("sleep", "exit 0\n")
+	// sleep lets a second pass at once, but for dnsmasq's start: once the script has written dnsmasq's
+	// configuration, it waits until dnsmasq writes its pid file, for about 10 s at most (the script's 10 tries of a
+	// second each). Then a loaded machine, where the dnsmasq above is slow to get there, does not use the tries up.
+	write("sleep", `[ -e "$YGG_FW_STATE/dnsmasq.conf" ] && [ -z "$STUB_DNSMASQ_FAIL" ] || exit 0
+i=0
+while [ ! -s "$YGG_FW_STATE/dnsmasq.pid" ] && [ "$i" -lt 1000 ]; do /bin/sleep 0.01; i=$((i + 1)); done
+`)
 	return bin, log
 }
 
