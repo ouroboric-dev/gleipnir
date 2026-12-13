@@ -225,18 +225,21 @@ func TestModelsImageBuildRefusesAnArchitectureItCannotPass(t *testing.T) {
 }
 
 // fakeServerPrograms writes a llama-server and a ygg-modelgate that log their arguments and stay up until they are
-// stopped, or exit with the code their variable gives. With SERVER_SIGNAL_PARENT set to a signal name, llama-server
-// first sends that signal to its parent, the entrypoint, soon after the start.
+// stopped (for 30 s at most), or exit with the code their variable gives. With SERVER_SIGNAL_PARENT set to a signal
+// name, llama-server first sends that signal to its parent, the entrypoint, soon after the start.
+// Each sets its TERM trap before anything else, so a TERM that comes back at once is logged, and stays up in short
+// sleeps in the foreground: a TERM ends it within 0.1 s and leaves no sleep behind. (A sleep in the background,
+// whose pid the trap had not yet been given, kept the output open for 30 s after the entrypoint exited.)
 func fakeServerPrograms(t *testing.T) (bin, log string) {
 	t.Helper()
 	bin = t.TempDir()
 	log = filepath.Join(bin, "calls.log")
 	for name, exitVar := range map[string]string{"llama-server": "SERVER_EXIT", "ygg-modelgate": "GATE_EXIT"} {
 		body := "#!/bin/sh\necho \"" + name + " $*\" >> \"$CALLS\"\n" +
+			"trap 'echo \"" + name + " stopped\" >> \"$CALLS\"; exit 143' TERM\n" +
 			termParent(name) +
 			"if [ -n \"${" + exitVar + ":-}\" ]; then sleep 0.3; exit \"$" + exitVar + "\"; fi\n" +
-			"trap 'echo \"" + name + " stopped\" >> \"$CALLS\"; kill \"$s\" 2>/dev/null; exit 143' TERM\n" +
-			"sleep 30 & s=$!\nwait \"$s\"\n"
+			"i=0\nwhile [ \"$i\" -lt 300 ]; do sleep 0.1; i=$((i + 1)); done\n"
 		if err := os.WriteFile(filepath.Join(bin, name), []byte(body), 0o755); err != nil {
 			t.Fatal(err)
 		}

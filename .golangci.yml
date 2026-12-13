@@ -1,0 +1,276 @@
+# The realm's lint config, loosened for code written before the realm existed.
+# From `version: "2"` to `generated: disable`, this is a byte copy of nidavellir-go's
+# devcontainer/checks/config/golangci.yml (main d5fd9c6, nidavellir-go 0.1.0). The rest turns off what failed on
+# gleipnir when the realm came (CG-T07): golangci-lint 2.14.0 found 456 findings on the realm's config alone
+# (with --uniq-by-line=false). Each exclusion is debt to remove (backlog B-407): fix its findings, then take it out.
+# A task must not add exclusions: the realm's static rung refuses a change to this file.
+version: "2"
+run:
+  # exclusion paths are relative to the folder the linter runs in, not the folder of this file
+  relative-path-mode: wd
+linters:
+  default: standard
+  enable:
+    - bodyclose
+    - errorlint
+    - gosec
+  exclusions:
+    # A "Code generated" header proves nothing, the agent can write one: no file is skipped for it.
+    generated: disable
+    # A rule that no longer matches a finding is reported, so the debt list stays true.
+    warn-unused: true
+    rules:
+      # bodyclose, an HTTP response body not closed: 6 findings in 1 file.
+      - linters: [bodyclose]
+        path: "^sandbox/modelgate_test[.]go$"
+      # errcheck in production code, an error return value not checked: 17 findings in 8 files.
+      - linters: [errcheck]
+        text: '^Error return value of `(d\.Down|f\.Close|fmt\.Fprintf|os\.RemoveAll|root\.Close)`'
+        path: "^(\
+          checks/checks|\
+          claudecode/claudecode|\
+          opencode/opencode|\
+          sandbox/driver|\
+          sandbox/grade|\
+          sandbox/images|\
+          sandbox/models|\
+          scripted/scripted\
+          )[.]go$"
+      # errcheck in tests: 102 findings in 22 files.
+      - linters: [errcheck]
+        path: "^(\
+          bounded/bounded_test|\
+          checks/checks_test|\
+          claudecode/claudecode_test|\
+          claudecode/submit_test|\
+          contract/contract_test|\
+          opencode/inactivity_test|\
+          opencode/opencode_test|\
+          opencode/submit_test|\
+          opencode/turncap_test|\
+          sandbox/attach_test|\
+          sandbox/checkresult_test|\
+          sandbox/driver_test|\
+          sandbox/firewall_test|\
+          sandbox/grade_test|\
+          sandbox/modelgate_test|\
+          sandbox/models_image_test|\
+          sandbox/services_test|\
+          sandbox/submit_test|\
+          scan/scan_test|\
+          scripted/scripted_test|\
+          skills/skills_test|\
+          submit/submit_test\
+          )[.]go$"
+      # errorlint in production code, an error compared or asserted, not with errors.Is or As: 1 finding in 1 file.
+      - linters: [errorlint]
+        text: '^(non-wrapping format verb for fmt\.Errorf)'
+        path: "^sandbox/driver[.]go$"
+      # errorlint in tests: 4 findings in 4 files.
+      - linters: [errorlint]
+        path: "^(\
+          checks/checks_test|\
+          sandbox/modelgate_test|\
+          sandbox/models_image_test|\
+          submit/submit_test\
+          )[.]go$"
+      # gosec G101, a string that looks like a credential: 5 findings in 4 files.
+      - linters: [gosec]
+        text: '^G101\b'
+        path: "^(\
+          checks/checks_test|\
+          claudecode/claudecode|\
+          sandbox/driver_test|\
+          sandbox/submit_test\
+          )[.]go$"
+      # gosec G104, an error not handled: 97 findings in 24 files.
+      - linters: [gosec]
+        text: '^G104\b'
+        path: "^(\
+          bounded/bounded_test|\
+          checks/checks_test|\
+          claudecode/claudecode|\
+          claudecode/claudecode_test|\
+          claudecode/submit_test|\
+          contract/contract_test|\
+          opencode/inactivity_test|\
+          opencode/opencode|\
+          opencode/opencode_test|\
+          opencode/submit_test|\
+          opencode/turncap_test|\
+          sandbox/attach_test|\
+          sandbox/checkresult_test|\
+          sandbox/driver|\
+          sandbox/driver_test|\
+          sandbox/firewall_test|\
+          sandbox/grade_test|\
+          sandbox/modelgate_test|\
+          sandbox/services_test|\
+          sandbox/submit_test|\
+          scan/scan_test|\
+          scripted/scripted_test|\
+          skills/skills_test|\
+          submit/submit_test\
+          )[.]go$"
+      # gosec G115, an integer conversion that may overflow: 2 findings in 2 files.
+      - linters: [gosec]
+        text: '^G115\b'
+        path: "^(\
+          sandbox/checkresult_test|\
+          sandbox/modelgate_test\
+          )[.]go$"
+      # gosec G122, a file operation in a WalkDir callback on a path that may race: 1 finding in 1 file.
+      - linters: [gosec]
+        text: '^G122\b'
+        path: "^sandbox/grade[.]go$"
+      # gosec G204, a subprocess started with variable arguments: 18 findings in 11 files.
+      - linters: [gosec]
+        text: '^G204\b'
+        path: "^(\
+          checks/checks_test|\
+          sandbox/checkresult_test|\
+          sandbox/driver|\
+          sandbox/firewall_test|\
+          sandbox/grade_test|\
+          sandbox/modelgate_test|\
+          sandbox/models_image_test|\
+          sandbox/scenarios_test|\
+          sandbox/submit_test|\
+          scan/scan_test|\
+          submit/submit_test\
+          )[.]go$"
+      # gosec G301, a folder made with permissions above 0750: 42 findings in 18 files.
+      - linters: [gosec]
+        text: '^G301\b'
+        path: "^(\
+          checks/checks|\
+          claudecode/claudecode|\
+          claudecode/claudecode_test|\
+          opencode/opencode|\
+          sandbox/attach_helpers_test|\
+          sandbox/change_contracts_test|\
+          sandbox/config|\
+          sandbox/grade_test|\
+          sandbox/images|\
+          sandbox/models|\
+          sandbox/scenarios_test|\
+          sandbox/scratch_test|\
+          sandbox/stackbuild_test|\
+          sandbox/submit_test|\
+          scan/scan_test|\
+          scripted/scripted|\
+          skills/skills_test|\
+          submit/submit_test\
+          )[.]go$"
+      # gosec G302, a file opened with permissions above 0600: 1 finding in 1 file.
+      - linters: [gosec]
+        text: '^G302\b'
+        path: "^sandbox/grade_test[.]go$"
+      # gosec G304, a file read from a path in a variable: 46 findings in 26 files.
+      - linters: [gosec]
+        text: '^G304\b'
+        path: "^(\
+          checks/checks|\
+          checks/checks_test|\
+          claudecode/claudecode|\
+          claudecode/submit_test|\
+          contract/contract_test|\
+          opencode/opencode|\
+          opencode/opencode_test|\
+          sandbox/attach_test|\
+          sandbox/change_contracts_test|\
+          sandbox/checkresult_test|\
+          sandbox/config_test|\
+          sandbox/driver_test|\
+          sandbox/firewall_test|\
+          sandbox/grade|\
+          sandbox/grade_test|\
+          sandbox/models_test|\
+          sandbox/scenarios_test|\
+          sandbox/services_test|\
+          sandbox/stackbuild|\
+          sandbox/submit_test|\
+          sandbox/validate|\
+          sandbox/validate_test|\
+          sandbox/vocab_test|\
+          scan/scan_test|\
+          scripted/scripted|\
+          scripted/scripted_test\
+          )[.]go$"
+      # gosec G306, a file written with permissions above 0600: 98 findings in 27 files.
+      - linters: [gosec]
+        text: '^G306\b'
+        path: "^(\
+          claudecode/claudecode_test|\
+          claudecode/submit_test|\
+          contract/contract_test|\
+          opencode/submit_test|\
+          sandbox/assets|\
+          sandbox/attach_helpers_test|\
+          sandbox/change_contracts_test|\
+          sandbox/checkresult_test|\
+          sandbox/command_test|\
+          sandbox/config|\
+          sandbox/driver_test|\
+          sandbox/firewall_test|\
+          sandbox/grade_test|\
+          sandbox/images|\
+          sandbox/internal/vocab/gen/main|\
+          sandbox/modelgate_test|\
+          sandbox/models_image_test|\
+          sandbox/scenarios_test|\
+          sandbox/services_test|\
+          sandbox/stackbuild_test|\
+          sandbox/submit_test|\
+          sandbox/validate_test|\
+          scan/scan_test|\
+          scripted/scripted|\
+          scripted/scripted_test|\
+          skills/skills_test|\
+          submit/submit_test\
+          )[.]go$"
+      # gosec G404, math/rand: 2 findings in 1 file.
+      - linters: [gosec]
+        text: '^G404\b'
+        path: "^sandbox/scenarios_test[.]go$"
+      # gosec G703, a path from a tainted value: 4 findings in 4 files.
+      - linters: [gosec]
+        text: '^G703\b'
+        path: "^(\
+          sandbox/change_contracts_test|\
+          sandbox/command_test|\
+          sandbox/submit_test|\
+          sandbox/validate_test\
+          )[.]go$"
+      # gosec G706, a log line from a tainted value: 1 finding in 1 file.
+      - linters: [gosec]
+        text: '^G706\b'
+        path: "^sandbox/assets/modelgate/main[.]go$"
+      # staticcheck QF1001, a negation De Morgan's law could simplify: 2 findings in 2 files.
+      - linters: [staticcheck]
+        text: '^QF1001\b'
+        path: "^(\
+          sandbox/driver|\
+          sandbox/grade_test\
+          )[.]go$"
+      # staticcheck S1009, a nil check before len: 1 finding in 1 file.
+      - linters: [staticcheck]
+        text: '^S1009\b'
+        path: "^checks/checks_test[.]go$"
+      # staticcheck S1030, string(b.Bytes()) for b.String(): 1 finding in 1 file.
+      - linters: [staticcheck]
+        text: '^S1030\b'
+        path: "^sandbox/attach_test[.]go$"
+      # staticcheck ST1008, an error that is not the last result: 2 findings in 2 files.
+      - linters: [staticcheck]
+        text: '^ST1008\b'
+        path: "^(\
+          checks/checks_test|\
+          sandbox/submit_test\
+          )[.]go$"
+      # unused, code nothing calls: 3 findings in 2 files.
+      - linters: [unused]
+        path: "^(\
+          checks/checks_test|\
+          sandbox/attach_helpers_test\
+          )[.]go$"
