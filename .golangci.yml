@@ -1,9 +1,9 @@
 # The realm's lint config, loosened for code written before the realm existed.
 # From `version: "2"` to `generated: disable`, this is a byte copy of nidavellir-go's
-# devcontainer/checks/config/golangci.yml (a373410). The rest turns off what failed on gleipnir when the realm came
-# (CG-T07): golangci-lint 2.14.0 found 456 findings on the realm's config alone (with --uniq-by-line=false).
-# Each exclusion is debt to remove (backlog B-407): fix its findings, then take it out. A task must not add
-# exclusions: the realm's static rung refuses a change to this file.
+# devcontainer/checks/config/golangci.yml (main d5fd9c6, nidavellir-go 0.1.0). The rest turns off what failed on
+# gleipnir when the realm came (CG-T07): golangci-lint 2.14.0 found 456 findings on the realm's config alone
+# (with --uniq-by-line=false). Each exclusion is debt to remove (backlog B-407): fix its findings, then take it out.
+# A task must not add exclusions: the realm's static rung refuses a change to this file.
 version: "2"
 run:
   # exclusion paths are relative to the folder the linter runs in, not the folder of this file
@@ -23,45 +23,53 @@ linters:
       # bodyclose, an HTTP response body not closed: 6 findings in 1 file.
       - linters: [bodyclose]
         path: "^sandbox/modelgate_test[.]go$"
-      # errcheck, an error return value not checked: 119 findings in 30 files.
+      # errcheck in production code, an error return value not checked: 17 findings in 8 files.
+      - linters: [errcheck]
+        text: '^Error return value of `(d\.Down|f\.Close|fmt\.Fprintf|os\.RemoveAll|root\.Close)`'
+        path: "^(\
+          checks/checks|\
+          claudecode/claudecode|\
+          opencode/opencode|\
+          sandbox/driver|\
+          sandbox/grade|\
+          sandbox/images|\
+          sandbox/models|\
+          scripted/scripted\
+          )[.]go$"
+      # errcheck in tests: 102 findings in 22 files.
       - linters: [errcheck]
         path: "^(\
           bounded/bounded_test|\
-          checks/checks|\
           checks/checks_test|\
-          claudecode/claudecode|\
           claudecode/claudecode_test|\
           claudecode/submit_test|\
           contract/contract_test|\
           opencode/inactivity_test|\
-          opencode/opencode|\
           opencode/opencode_test|\
           opencode/submit_test|\
           opencode/turncap_test|\
           sandbox/attach_test|\
           sandbox/checkresult_test|\
-          sandbox/driver|\
           sandbox/driver_test|\
           sandbox/firewall_test|\
-          sandbox/grade|\
           sandbox/grade_test|\
-          sandbox/images|\
           sandbox/modelgate_test|\
-          sandbox/models|\
           sandbox/models_image_test|\
           sandbox/services_test|\
           sandbox/submit_test|\
           scan/scan_test|\
-          scripted/scripted|\
           scripted/scripted_test|\
           skills/skills_test|\
           submit/submit_test\
           )[.]go$"
-      # errorlint, an error compared or asserted without errors.Is or errors.As: 5 findings in 5 files.
+      # errorlint in production code, an error compared or asserted, not with errors.Is or As: 1 finding in 1 file.
+      - linters: [errorlint]
+        text: '^(non-wrapping format verb for fmt\.Errorf)'
+        path: "^sandbox/driver[.]go$"
+      # errorlint in tests: 4 findings in 4 files.
       - linters: [errorlint]
         path: "^(\
           checks/checks_test|\
-          sandbox/driver|\
           sandbox/modelgate_test|\
           sandbox/models_image_test|\
           submit/submit_test\
