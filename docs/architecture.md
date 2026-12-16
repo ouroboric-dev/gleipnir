@@ -95,7 +95,7 @@ The harness: agent adapters, the devcontainer sandbox driver, policies and the c
   a session of another contract is not shown it), a
   file whose bytes, UTF-8, are the OpenAPI text, checked as `{"openapi": <text>}` and read the same way by
   `submit.Document`, so a session hands in its document as written rather than retyped into a JSON string; both validate against the contract in `$YGG_OUTPUT_CONTRACT` (one of gungnir's `schema.Contracts()`,
-  by its exact id; any other is refused) with ajv 8.17.1 and the schemas of gungnir's `schema.SchemaFS()`, answer
+  by its exact id; any other is refused) with ajv 8.20.0 and the schemas of gungnir's `schema.SchemaFS()`, answer
   `accepted` or the errors, and write nothing. The managed settings allow
   exactly that one MCP server, by command (`serverCommand: ["/opt/ygg/bin/ygg-submit"]`), because a name would admit any
   command a leaf's `.mcp.json` gave it. An adapter must start exactly `/opt/ygg/bin/ygg-submit` with no arguments and
