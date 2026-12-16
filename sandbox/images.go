@@ -34,7 +34,7 @@ const (
 	OpenCode        = "1.18.32"
 	GitleaksVersion = "8.30.1"
 	GitleaksSHA256  = "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb" // gitleaks_8.30.1_linux_x64.tar.gz
-	AjvVersion      = "8.17.1"                                                           // ygg-submit's validator
+	AjvVersion      = "8.20.0"                                                           // ygg-submit's validator
 	YAMLVersion     = "2.9.1"                                                            // ygg-submit's reader of an API contract's text (no dependency)
 )
 
