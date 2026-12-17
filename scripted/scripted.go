@@ -45,12 +45,13 @@ type Usage struct {
 	Out           int64   `yaml:"out"`
 	Cache         int64   `yaml:"cache"`
 	Turns         int64   `yaml:"turns"`
+	Compactions   int64   `yaml:"compactions"`
 	CostUSD       float64 `yaml:"cost_usd"`
 	CostEstimated bool    `yaml:"cost_estimated"`
 }
 
 func (u Usage) toGungnir() gungnir.Usage {
-	return gungnir.Usage{InTok: u.In, OutTok: u.Out, CacheTok: u.Cache, Turns: u.Turns, CostUSD: u.CostUSD, CostEstimated: u.CostEstimated}
+	return gungnir.Usage{InTok: u.In, OutTok: u.Out, CacheTok: u.Cache, Turns: u.Turns, Compactions: u.Compactions, CostUSD: u.CostUSD, CostEstimated: u.CostEstimated}
 }
 
 // Action changes one file in the workdir, or runs one command in the task's sandbox. Exactly one

@@ -42,13 +42,18 @@ The harness: agent adapters, the devcontainer sandbox driver, policies and the c
   strict whole answer.
 - Reports a session that reached its turn cap without a valid `submit` call as failed, of kind `turn-limit`
   (change turn-cap), when its task has `Output` and `MaxTurns` set. `Summary` names the cap, `Output` holds the
-  session's last text as its notes, and `Usage` is as counted. `opencode` decides by its steps: `Usage.Turns` at or
-  over `MaxTurns`. A compaction of the context prints a step of its own and counts against the steps; one at the cap
+  session's last text as its notes, and `Usage` is as counted. `opencode` decides by its steps: `Usage.Turns` plus
+  `Usage.Compactions` at or over `MaxTurns`. A compaction of the context prints a step of its own and counts against the steps; one at the cap
   is followed by one more step, so the count can pass the cap (proof run 1 had 21 and 22 steps at 20). `claude-code` decides by a result of subtype
   `error_max_turns`, which holds no text: the notes are the text of the last assistant message that said
   anything. A session that submitted a valid output before its cap is a success, with `Submitted` set. A session
   without `Output` or `MaxTurns` is reported as before: `ok` from opencode, an `agent` failure from claude-code.
   The scripted adapter accepts `failure: turn-limit` on a result without `submitted`.
+- Counts the compactions of an `opencode` session in `Usage.Compactions` (change compactions). In opencode 1.18.32's
+  stream a compaction is a summary step (text, reason `stop`, no tool call) followed by one synthetic `text` event
+  with `metadata.compaction_continue`. The adapter counts the marker and takes the summary step back: it is no turn
+  and its text no answer. A closing answer has no marker. The scripted adapter takes `compactions` in a step's
+  `usage`; `claude-code` reports none.
 - Enforces the turn cap of an `opencode` session itself (B-228). `MaxTurns` also goes to opencode as the agent's
   `steps`, but that bounds nothing: from the step that reaches it, opencode 1.18.32 only adds a "maximum steps
   reached" notice to the request, still offers and runs the tools, and asks again for as long as the model calls

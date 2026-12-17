@@ -471,8 +471,9 @@ func (a *Agent) Run(ctx context.Context, t gungnir.Task) (gungnir.Result, error)
 		// A session at its cap has had its closing step, or was ended there (see turnCap), so it cannot submit any
 		// more. A compaction of the context prints a step of its own and counts against the steps; one at the cap is
 		// followed by one more step, so the count can pass the cap (proof run 1 had 21 and 22 steps at 20). A count at
-		// or over the cap therefore means the session reached it.
-		if r.Status == gungnir.StatusOK && r.Submitted == nil && t.MaxTurns > 0 && r.Usage.Turns >= int64(t.MaxTurns) {
+		// or over the cap therefore means the session reached it. Compactions are added back to the turns: the cap counts
+		// every step.
+		if r.Status == gungnir.StatusOK && r.Submitted == nil && t.MaxTurns > 0 && r.Usage.Turns+r.Usage.Compactions >= int64(t.MaxTurns) {
 			r = failure.TurnLimit(r, t.MaxTurns)
 		}
 	}
@@ -566,6 +567,12 @@ type event struct {
 		Type   string `json:"type"`
 		Text   string `json:"text"`
 		Reason string `json:"reason"`
+		// Synthetic and Metadata mark the text the harness wrote itself. After a compaction opencode 1.18.32 prints
+		// one text event with synthetic true and metadata.compaction_continue true (spike LX-T16).
+		Synthetic bool `json:"synthetic"`
+		Metadata  *struct {
+			CompactionContinue bool `json:"compaction_continue"`
+		} `json:"metadata"`
 		Tokens *struct {
 			Input     *int64 `json:"input"`
 			Output    *int64 `json:"output"`
@@ -638,18 +645,29 @@ func (c *turnCap) passed(line []byte) bool {
 	return false
 }
 
+// compactionMarker says whether the event is the one text event that follows the summary step of a compaction.
+func (e event) compactionMarker() bool {
+	return e.Type == "text" && e.Part.Synthetic && e.Part.Metadata != nil && e.Part.Metadata.CompactionContinue
+}
+
 // parse reads a session's events. Each step_finish carries one step's tokens, and the session's
 // usage is their sum: cache reads stay separate from other input tokens, because they bill at
 // another rate (spike C). The cost is the tool's own figure, or the price's, and is marked
 // estimated either way: the provider's real bill isn't in the events. used is what the events
 // reported, whether or not the session is usable, and seen says whether there was any event at all.
 // The final answer is the text of the last step that said anything.
+//
+// A compaction is told by its marker, which comes right after the step_finish of the summary step. That step looks
+// like a closing answer (text, no tool call, reason stop), so the marker takes it back: the step is no turn of the
+// work and its text is no answer. Its tokens and cost stay, they were spent. A closing answer has no marker after it.
 func (a *Agent) parse(r io.Reader, exit int) (res gungnir.Result, used gungnir.Usage, seen bool, err error) {
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 1<<20), 64<<20)
 	var text, answer, failed string
 	status := 0
-	steps := 0
+	steps, compactions := 0, 0
+	var prevAnswer string // the answer before the last step finished
+	justFinished := false // the last event was a step_finish that counted
 	var cost float64
 	var in, out, reason, cw, cacheRead int64
 	broken := false // a step_finish lacked a number
@@ -663,6 +681,16 @@ func (a *Agent) parse(r io.Reader, exit int) (res gungnir.Result, used gungnir.U
 			continue
 		}
 		seen = true
+		if e.compactionMarker() {
+			compactions++
+			if justFinished {
+				steps--
+				answer = prevAnswer
+			}
+			justFinished = false
+			continue
+		}
+		justFinished = false
 		switch e.Type {
 		case "step_start":
 			text = ""
@@ -692,6 +720,8 @@ func (a *Agent) parse(r io.Reader, exit int) (res gungnir.Result, used gungnir.U
 				reason += *tk.Reasoning
 			}
 			cost += *e.Part.Cost
+			prevAnswer = answer
+			justFinished = true
 			if strings.TrimSpace(text) != "" {
 				answer = text
 			}
@@ -700,7 +730,7 @@ func (a *Agent) parse(r io.Reader, exit int) (res gungnir.Result, used gungnir.U
 	if err := sc.Err(); err != nil {
 		return gungnir.Result{}, used, seen, err
 	}
-	used = gungnir.Usage{InTok: in + cw, OutTok: out + reason, CacheTok: cacheRead, Turns: int64(steps)}
+	used = gungnir.Usage{InTok: in + cw, OutTok: out + reason, CacheTok: cacheRead, Turns: int64(steps), Compactions: int64(compactions)}
 	if a.cfg.Price != nil {
 		p := *a.cfg.Price
 		cost = (float64(in)*p.Input + float64(out+reason)*p.Output + float64(cacheRead)*p.CacheRead + float64(cw)*p.CacheWrite) / 1e6
