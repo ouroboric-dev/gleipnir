@@ -402,3 +402,15 @@ func TestTheTranscriptRecordsTheImagesAndTheirSizes(t *testing.T) {
 		t.Errorf("the transcript = %s, %v", b, err)
 	}
 }
+
+func TestScriptedReportsTheCompactionsOfAStep(t *testing.T) {
+	a := load(t, `
+steps:
+  build:
+    - result: { status: ok, summary: done, usage: { in: 10, out: 2, turns: 5, compactions: 2 } }
+`)
+	r, err := a.Run(context.Background(), gungnir.Task{Node: "build", Attempt: 1, Workdir: t.TempDir(), TranscriptDir: t.TempDir()})
+	if err != nil || r.Usage.Compactions != 2 || r.Usage.Turns != 5 {
+		t.Errorf("Run() = %+v, %v; want 2 compactions and 5 turns", r.Usage, err)
+	}
+}
