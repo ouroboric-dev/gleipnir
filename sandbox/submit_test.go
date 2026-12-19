@@ -1837,6 +1837,8 @@ func TestTrackerSeesTheAcceptanceOfEveryContract(t *testing.T) {
 	for kind, c := range map[string]schema.Contract{"proposal": schema.ContractProposal, "delta": schema.ContractDelta} {
 		docs[string(c)] = []byte(readText(t, filepath.Join(filepath.Dir(gungnirTestdata(t)), "changes", "ok", kind+".full.json")))
 	}
+	// The experiment retrospective's contract (B-483): its valid cases are in gungnir's own corpus.
+	docs[string(schema.ContractExperimentRetro)] = []byte(readText(t, filepath.Join(filepath.Dir(gungnirTestdata(t)), "experiment-retro", "ok", "experiment-retro.noise.json")))
 	for _, c := range schema.Contracts() {
 		contract := string(c)
 		data, ok := docs[contract]
