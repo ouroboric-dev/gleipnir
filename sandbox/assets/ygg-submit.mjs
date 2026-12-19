@@ -60,6 +60,7 @@ const CONTRACTS = {
   'ygg.scenarios/v1': 'scenarios.schema.json',
   'ygg.proposal/v1': 'proposal.schema.json',
   'ygg.delta/v1': 'delta.schema.json',
+  'ygg.experiment-retro/v1': 'experiment-retro.schema.json',
 };
 
 const CONTRACT_API = 'ygg.contract/v1';
