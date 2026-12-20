@@ -10,5 +10,36 @@
     "cost_usd": 0,
     "cost_estimated": false
   },
-  "transcript": ""
+  "transcript": "",
+  "commands": [
+    {
+      "argv": [
+        "claude",
+        "-p",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--no-session-persistence",
+        "--setting-sources",
+        "user",
+        "--strict-mcp-config",
+        "--model",
+        "sonnet",
+        "--max-turns",
+        "20",
+        "--tools",
+        "Bash,Edit,Write,Read,Grep,Glob",
+        "--allowedTools",
+        "Bash,Edit,Write,Read,Grep,Glob",
+        "--permission-mode",
+        "acceptEdits"
+      ],
+      "dir": "",
+      "env": {
+        "CLAUDE_CODE_OAUTH_TOKEN": "tok-secret"
+      },
+      "stdin": "Build it.",
+      "has_deadline": false
+    }
+  ]
 }

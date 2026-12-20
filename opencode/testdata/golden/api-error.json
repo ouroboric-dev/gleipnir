@@ -20,5 +20,64 @@
   "error": "",
   "error_kind": "",
   "error_usage": null,
-  "transcript": "{\"type\":\"error\",\"timestamp\":1792133549522,\"sessionID\":\"ses_ebc84354effelTdV0JrYpuL4Iz\",\"error\":{\"name\":\"APIError\",\"data\":{\"message\":\"No auth credentials found\",\"statusCode\":401,\"isRetryable\":false,\"responseHeaders\":{\"content-length\":\"64\",\"content-type\":\"application/json\",\"date\":\"Fri, 16 Oct 2026 06:52:29 GMT\",\"server\":\"BaseHTTP/0.6 Python/3.14.6\"},\"responseBody\":\"{\\\"error\\\": {\\\"message\\\": \\\"No auth credentials found\\\", \\\"code\\\": 401}}\",\"metadata\":{\"url\":\"http://127.0.0.1:18766/api/v1/chat/completions\"}}}}\n"
+  "transcript": "{\"type\":\"error\",\"timestamp\":1792133549522,\"sessionID\":\"ses_ebc84354effelTdV0JrYpuL4Iz\",\"error\":{\"name\":\"APIError\",\"data\":{\"message\":\"No auth credentials found\",\"statusCode\":401,\"isRetryable\":false,\"responseHeaders\":{\"content-length\":\"64\",\"content-type\":\"application/json\",\"date\":\"Fri, 16 Oct 2026 06:52:29 GMT\",\"server\":\"BaseHTTP/0.6 Python/3.14.6\"},\"responseBody\":\"{\\\"error\\\": {\\\"message\\\": \\\"No auth credentials found\\\", \\\"code\\\": 401}}\",\"metadata\":{\"url\":\"http://127.0.0.1:18766/api/v1/chat/completions\"}}}}\n",
+  "commands": [
+    {
+      "argv": [
+        "opencode",
+        "--version"
+      ],
+      "dir": "",
+      "env": {
+        "OPENCODE_DISABLE_PROJECT_CONFIG": "1"
+      },
+      "stdin": null,
+      "has_deadline": false
+    },
+    {
+      "argv": [
+        "opencode",
+        "run",
+        "--format",
+        "json",
+        "-m",
+        "openrouter/openai/gpt-4o-mini",
+        "--auto"
+      ],
+      "dir": "",
+      "env": {
+        "OPENCODE_CONFIG_CONTENT": {
+          "$schema": "https://opencode.ai/config.json",
+          "autoupdate": false,
+          "provider": {
+            "openrouter": {
+              "models": {
+                "openai/gpt-4o-mini": {
+                  "options": {
+                    "reasoning": {
+                      "effort": "high"
+                    }
+                  }
+                }
+              },
+              "options": {
+                "apiKey": "{env:OPENROUTER_API_KEY}"
+              }
+            }
+          },
+          "share": "disabled",
+          "small_model": "openrouter/openai/gpt-4o-mini"
+        },
+        "OPENCODE_DISABLE_AUTOUPDATE": "true",
+        "OPENCODE_DISABLE_CLAUDE_CODE": "1",
+        "OPENCODE_DISABLE_EXTERNAL_SKILLS": "1",
+        "OPENCODE_DISABLE_MODELS_FETCH": "true",
+        "OPENCODE_DISABLE_PROJECT_CONFIG": "1",
+        "OPENCODE_DISABLE_SHARE": "true",
+        "OPENROUTER_API_KEY": "or-key-secret"
+      },
+      "stdin": "Review it.",
+      "has_deadline": false
+    }
+  ]
 }

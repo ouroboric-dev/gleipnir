@@ -3,5 +3,6 @@
   "error": "this adapter runs only in a sandbox, and the task has none",
   "error_kind": "agent",
   "error_usage": null,
-  "transcript": null
+  "transcript": null,
+  "commands": null
 }

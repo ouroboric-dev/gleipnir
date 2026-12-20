@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -38,6 +39,51 @@ type goldenOutcome struct {
 	ErrorKind  string         `json:"error_kind"`
 	ErrorUsage *gungnir.Usage `json:"error_usage"` // the usage of a SessionError; null when the error has none
 	Transcript *string        `json:"transcript"`  // the file's content; null when the session left no file
+	Commands   []goldenCmd    `json:"commands"`    // every command handed the sandbox, in order
+}
+
+// goldenCmd is one command the adapter handed the sandbox.
+type goldenCmd struct {
+	Argv        []string       `json:"argv"`
+	Dir         string         `json:"dir"`
+	Env         map[string]any `json:"env"` // a JSON env value, when it is JSON, is parsed so the file stays readable
+	Stdin       *string        `json:"stdin"`
+	HasDeadline bool           `json:"has_deadline"` // whether the command's context had a deadline
+}
+
+// recorder passes every command to the sandbox the case built and keeps what it was given.
+type recorder struct {
+	inner gungnir.Runner
+	dir   string // the task's TranscriptDir, replaced in what is recorded
+	cmds  []goldenCmd
+}
+
+func (r *recorder) clean(s string) string {
+	return strings.ReplaceAll(s, r.dir, "<transcript-dir>")
+}
+
+func (r *recorder) Run(ctx context.Context, c gungnir.Cmd) (gungnir.ExecResult, error) {
+	g := goldenCmd{Dir: r.clean(c.Dir), Env: map[string]any{}}
+	_, g.HasDeadline = ctx.Deadline()
+	for _, a := range c.Argv {
+		g.Argv = append(g.Argv, r.clean(a))
+	}
+	for k, v := range c.Env {
+		var raw json.RawMessage
+		if json.Unmarshal([]byte(v), &raw) == nil && strings.HasPrefix(v, "{") {
+			g.Env[k] = json.RawMessage(r.clean(v))
+		} else {
+			g.Env[k] = r.clean(v)
+		}
+	}
+	if c.Stdin != nil {
+		b, _ := io.ReadAll(c.Stdin)
+		s := r.clean(string(b))
+		g.Stdin = &s
+		c.Stdin = bytes.NewReader(b)
+	}
+	r.cmds = append(r.cmds, g)
+	return r.inner.Run(ctx, c)
 }
 
 func golden(t *testing.T, name string, got any) {
@@ -68,8 +114,16 @@ func golden(t *testing.T, name string, got any) {
 
 // outcomeOf runs the session and collects what the caller sees.
 func outcomeOf(ctx context.Context, a *Agent, tk gungnir.Task) goldenOutcome {
+	var rec *recorder
+	if tk.Sandbox != nil {
+		rec = &recorder{inner: tk.Sandbox, dir: tk.TranscriptDir}
+		tk.Sandbox = rec
+	}
 	r, err := a.Run(ctx, tk)
 	var o goldenOutcome
+	if rec != nil {
+		o.Commands = rec.cmds
+	}
 	if err != nil {
 		o.Error = err.Error()
 		o.ErrorKind = string(gungnir.FailureOf(err))

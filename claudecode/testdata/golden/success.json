@@ -20,5 +20,36 @@
   "error": "",
   "error_kind": "",
   "error_usage": null,
-  "transcript": "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"s1\",\"claude_code_version\":\"2.1.284\",\"model\":\"claude-sonnet-5-5\",\"apiKeySource\":\"none\",\"tools\":[\"Read\"]}\n{\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"working\"}],\"usage\":{\"input_tokens\":4}},\"session_id\":\"s1\"}\n{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"duration_ms\":2523,\"duration_api_ms\":2100,\"num_turns\":2,\"result\":\"wrote design.md\",\"session_id\":\"s1\",\"total_cost_usd\":0.0189,\"usage\":{\"input_tokens\":4,\"cache_creation_input_tokens\":3134,\"cache_read_input_tokens\":26776,\"output_tokens\":97},\"modelUsage\":{\"claude-sonnet-5-5\":{\"costUSD\":0.0189}},\"permission_denials\":[]}\n"
+  "transcript": "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"s1\",\"claude_code_version\":\"2.1.284\",\"model\":\"claude-sonnet-5-5\",\"apiKeySource\":\"none\",\"tools\":[\"Read\"]}\n{\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"working\"}],\"usage\":{\"input_tokens\":4}},\"session_id\":\"s1\"}\n{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"duration_ms\":2523,\"duration_api_ms\":2100,\"num_turns\":2,\"result\":\"wrote design.md\",\"session_id\":\"s1\",\"total_cost_usd\":0.0189,\"usage\":{\"input_tokens\":4,\"cache_creation_input_tokens\":3134,\"cache_read_input_tokens\":26776,\"output_tokens\":97},\"modelUsage\":{\"claude-sonnet-5-5\":{\"costUSD\":0.0189}},\"permission_denials\":[]}\n",
+  "commands": [
+    {
+      "argv": [
+        "claude",
+        "-p",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--no-session-persistence",
+        "--setting-sources",
+        "user",
+        "--strict-mcp-config",
+        "--model",
+        "sonnet",
+        "--max-turns",
+        "20",
+        "--tools",
+        "Bash,Edit,Write,Read,Grep,Glob",
+        "--allowedTools",
+        "Bash,Edit,Write,Read,Grep,Glob",
+        "--permission-mode",
+        "acceptEdits"
+      ],
+      "dir": "",
+      "env": {
+        "CLAUDE_CODE_OAUTH_TOKEN": "tok-secret"
+      },
+      "stdin": "Build it.",
+      "has_deadline": false
+    }
+  ]
 }

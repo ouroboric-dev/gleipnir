@@ -10,5 +10,36 @@
     "cost_usd": 0,
     "cost_estimated": true
   },
-  "transcript": "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"s1\",\"claude_code_version\":\"2.1.284\",\"model\":\"claude-sonnet-5-5\",\"apiKeySource\":\"none\",\"tools\":[\"Read\"]}\n{\"type\":\"assistant\",\"message\":{\"id\":\"m1\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"x\"}],\"usage\":{\"input_tokens\":3,\"output_tokens\":10,\"cache_creation_input_tokens\":100,\"cache_read_input_tokens\":1000}}}\n{\"type\":\"assistant\",\"message\":{\"id\":\"m1\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"x\"}],\"usage\":{\"input_tokens\":3,\"output_tokens\":40,\"cache_creation_input_tokens\":100,\"cache_read_input_tokens\":1000}}}\n{\"type\":\"assistant\",\"message\":{\"id\":\"m2\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"x\"}],\"usage\":{\"input_tokens\":5,\"output_tokens\":20,\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":2000}}}\n{\"type\":\"assistant\",\"message\":{\"id\":\"m3\",\"role\":\"assista"
+  "transcript": "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"s1\",\"claude_code_version\":\"2.1.284\",\"model\":\"claude-sonnet-5-5\",\"apiKeySource\":\"none\",\"tools\":[\"Read\"]}\n{\"type\":\"assistant\",\"message\":{\"id\":\"m1\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"x\"}],\"usage\":{\"input_tokens\":3,\"output_tokens\":10,\"cache_creation_input_tokens\":100,\"cache_read_input_tokens\":1000}}}\n{\"type\":\"assistant\",\"message\":{\"id\":\"m1\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"x\"}],\"usage\":{\"input_tokens\":3,\"output_tokens\":40,\"cache_creation_input_tokens\":100,\"cache_read_input_tokens\":1000}}}\n{\"type\":\"assistant\",\"message\":{\"id\":\"m2\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"x\"}],\"usage\":{\"input_tokens\":5,\"output_tokens\":20,\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":2000}}}\n{\"type\":\"assistant\",\"message\":{\"id\":\"m3\",\"role\":\"assista",
+  "commands": [
+    {
+      "argv": [
+        "claude",
+        "-p",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--no-session-persistence",
+        "--setting-sources",
+        "user",
+        "--strict-mcp-config",
+        "--model",
+        "sonnet",
+        "--max-turns",
+        "20",
+        "--tools",
+        "Bash,Edit,Write,Read,Grep,Glob",
+        "--allowedTools",
+        "Bash,Edit,Write,Read,Grep,Glob",
+        "--permission-mode",
+        "acceptEdits"
+      ],
+      "dir": "",
+      "env": {
+        "CLAUDE_CODE_OAUTH_TOKEN": "tok-secret"
+      },
+      "stdin": "Build it.",
+      "has_deadline": false
+    }
+  ]
 }

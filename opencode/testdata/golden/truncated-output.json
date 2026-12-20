@@ -10,5 +10,64 @@
     "cost_usd": 0.00001005,
     "cost_estimated": true
   },
-  "transcript": "{\"type\":\"step_start\",\"timestamp\":1792133411472,\"sessionID\":\"ses_ebc865135ffeGw7D7XQAzHqVJN\",\"part\":{\"id\":\"prt_14379b281001plKr53XAwblqXt\",\"messageID\":\"msg_14379b0b40017LeBkq2I7MPG4g\",\"sessionID\":\"ses_ebc865135ffeGw7D7XQAzHqVJN\",\"type\":\"step-start\"}}\n{\"type\":\"text\",\"timestamp\":1792133411472,\"sessionID\":\"ses_ebc865135ffeGw7D7XQAzHqVJN\",\"part\":{\"id\":\"prt_14379b283001UZJYWumUHDyzcc\",\"messageID\":\"msg_14379b0b40017LeBkq2I7MPG4g\",\"sessionID\":\"ses_ebc865135ffeGw7D7XQAzHqVJN\",\"type\":\"text\",\"text\":\"Hello from the fake.\",\"time\":{\"start\":1792133411459,\"end\":1792133411461}}}\n{\"type\":\"step_finish\",\"timestamp\":1792133411472,\"sessionID\":\"ses_ebc865135ffeGw7D7XQAzHqVJN\",\"part\":{\"id\":\"prt_14379b287001wwKH7BLiSOvzhF\",\"reason\":\"stop\",\"messageID\":\"msg_14379b0b40017LeBkq2I7MPG4g\",\"sessionID\":\"ses_ebc865135ffeGw7D7XQAzHqVJN\",\"type\":\"step-finish\",\"tokens\":{\"total\":92,\"input\":7,\"output\":5,\"reasoning\":0,\"cache\":{\"write\":0,\"read\":80}},\"cost\":0.00001005}}\n{\"type\":\"step_start\",\"part\":{\"type\":\"step-start\"}}\n{\"type\":\"text\",\"part\":{\"type\":\"text\",\"text\":\"half a th"
+  "transcript": "{\"type\":\"step_start\",\"timestamp\":1792133411472,\"sessionID\":\"ses_ebc865135ffeGw7D7XQAzHqVJN\",\"part\":{\"id\":\"prt_14379b281001plKr53XAwblqXt\",\"messageID\":\"msg_14379b0b40017LeBkq2I7MPG4g\",\"sessionID\":\"ses_ebc865135ffeGw7D7XQAzHqVJN\",\"type\":\"step-start\"}}\n{\"type\":\"text\",\"timestamp\":1792133411472,\"sessionID\":\"ses_ebc865135ffeGw7D7XQAzHqVJN\",\"part\":{\"id\":\"prt_14379b283001UZJYWumUHDyzcc\",\"messageID\":\"msg_14379b0b40017LeBkq2I7MPG4g\",\"sessionID\":\"ses_ebc865135ffeGw7D7XQAzHqVJN\",\"type\":\"text\",\"text\":\"Hello from the fake.\",\"time\":{\"start\":1792133411459,\"end\":1792133411461}}}\n{\"type\":\"step_finish\",\"timestamp\":1792133411472,\"sessionID\":\"ses_ebc865135ffeGw7D7XQAzHqVJN\",\"part\":{\"id\":\"prt_14379b287001wwKH7BLiSOvzhF\",\"reason\":\"stop\",\"messageID\":\"msg_14379b0b40017LeBkq2I7MPG4g\",\"sessionID\":\"ses_ebc865135ffeGw7D7XQAzHqVJN\",\"type\":\"step-finish\",\"tokens\":{\"total\":92,\"input\":7,\"output\":5,\"reasoning\":0,\"cache\":{\"write\":0,\"read\":80}},\"cost\":0.00001005}}\n{\"type\":\"step_start\",\"part\":{\"type\":\"step-start\"}}\n{\"type\":\"text\",\"part\":{\"type\":\"text\",\"text\":\"half a th",
+  "commands": [
+    {
+      "argv": [
+        "opencode",
+        "--version"
+      ],
+      "dir": "",
+      "env": {
+        "OPENCODE_DISABLE_PROJECT_CONFIG": "1"
+      },
+      "stdin": null,
+      "has_deadline": false
+    },
+    {
+      "argv": [
+        "opencode",
+        "run",
+        "--format",
+        "json",
+        "-m",
+        "openrouter/openai/gpt-4o-mini",
+        "--auto"
+      ],
+      "dir": "",
+      "env": {
+        "OPENCODE_CONFIG_CONTENT": {
+          "$schema": "https://opencode.ai/config.json",
+          "autoupdate": false,
+          "provider": {
+            "openrouter": {
+              "models": {
+                "openai/gpt-4o-mini": {
+                  "options": {
+                    "reasoning": {
+                      "effort": "high"
+                    }
+                  }
+                }
+              },
+              "options": {
+                "apiKey": "{env:OPENROUTER_API_KEY}"
+              }
+            }
+          },
+          "share": "disabled",
+          "small_model": "openrouter/openai/gpt-4o-mini"
+        },
+        "OPENCODE_DISABLE_AUTOUPDATE": "true",
+        "OPENCODE_DISABLE_CLAUDE_CODE": "1",
+        "OPENCODE_DISABLE_EXTERNAL_SKILLS": "1",
+        "OPENCODE_DISABLE_MODELS_FETCH": "true",
+        "OPENCODE_DISABLE_PROJECT_CONFIG": "1",
+        "OPENCODE_DISABLE_SHARE": "true",
+        "OPENROUTER_API_KEY": "or-key-secret"
+      },
+      "stdin": "Review it.",
+      "has_deadline": false
+    }
+  ]
 }
