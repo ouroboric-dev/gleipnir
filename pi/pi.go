@@ -107,9 +107,6 @@ func New(model string, cfg Config) (*Agent, error) {
 	if err := checkPrice(model, cfg.Price, false); err != nil {
 		return nil, err
 	}
-	if cfg.Images {
-		return nil, fmt.Errorf("pi: images are not yet supported")
-	}
 	return &Agent{cfg: cfg, model: strings.TrimPrefix(model, "openrouter/")}, nil
 }
 
@@ -133,9 +130,6 @@ func newLocal(name string, cfg Config) (*Agent, error) {
 	}
 	if cfg.Reasoning != "" {
 		return nil, fmt.Errorf("pi: a local model sets no reasoning effort: the model list sets it")
-	}
-	if cfg.Images {
-		return nil, fmt.Errorf("pi: images are not yet supported")
 	}
 	return &Agent{cfg: cfg, model: name, local: true}, nil
 }

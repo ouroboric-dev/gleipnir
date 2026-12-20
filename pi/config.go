@@ -32,9 +32,11 @@ type orRouting struct {
 	AllowFallbacks bool   `json:"allow_fallbacks"`
 }
 
-// orModelChange changes one model of pi's catalogue: its cost, in dollars per million tokens, merged field by field.
+// orModelChange changes one model of pi's catalogue, merged field by field: its cost, in dollars per million tokens, and
+// its input kinds. A models entry would instead reset the catalogue's reasoning flag and limits.
 type orModelChange struct {
-	Cost orCost `json:"cost"`
+	Cost  *orCost  `json:"cost,omitempty"`
+	Input []string `json:"input,omitempty"` // ["text","image"] when the role reads images, else left to the catalogue
 }
 
 type orCost struct {
@@ -91,7 +93,7 @@ func (a *Agent) modelsJSON() (string, error) {
 	return marshal(modelsFile{Providers: map[string]any{LocalProvider: providerEntry{
 		BaseURL: l.BaseURL, API: "openai-completions", APIKey: "none",
 		Compat: compatEntry{MaxTokensField: "max_tokens"},
-		Models: []modelEntry{{ID: a.model, Name: a.model, Reasoning: true, Input: []string{"text"}, ContextWindow: l.Context, MaxTokens: l.Output}},
+		Models: []modelEntry{{ID: a.model, Name: a.model, Reasoning: true, Input: a.inputKinds(), ContextWindow: l.Context, MaxTokens: l.Output}},
 	}}})
 }
 
@@ -104,14 +106,29 @@ func (a *Agent) openRouterModelsJSON() (string, error) {
 	if a.cfg.Privacy == "strict" {
 		e.Compat = &orCompat{Routing: orRouting{DataCollection: "deny", ZDR: true}}
 	}
+	var change orModelChange
 	if p := a.cfg.Price; p != nil {
-		e.ModelOverrides = map[string]orModelChange{a.model: {Cost: orCost{Input: p.Input, Output: p.Output, CacheRead: p.CacheRead, CacheWrite: p.CacheWrite}}}
+		change.Cost = &orCost{Input: p.Input, Output: p.Output, CacheRead: p.CacheRead, CacheWrite: p.CacheWrite}
+	}
+	if a.cfg.Images {
+		change.Input = a.inputKinds()
+	}
+	if change.Cost != nil || change.Input != nil {
+		e.ModelOverrides = map[string]orModelChange{a.model: change}
 	}
 	f := modelsFile{Providers: map[string]any{}}
 	if e.Compat != nil || e.ModelOverrides != nil {
 		f.Providers[a.provider()] = e
 	}
 	return marshal(f)
+}
+
+// inputKinds is what the model reads: text, and images when the role says so (spec §3.3).
+func (a *Agent) inputKinds() []string {
+	if a.cfg.Images {
+		return []string{"text", "image"}
+	}
+	return []string{"text"}
 }
 
 // settingsJSON is the settings.json of every session.

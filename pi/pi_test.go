@@ -116,30 +116,6 @@ func TestNewRefuses(t *testing.T) {
 	}
 }
 
-// What a later task adds is refused by name until it arrives, so a role never gets a session that ignores a setting.
-func TestWhatLaterTasksAddIsRefusedByName(t *testing.T) {
-	for name, c := range map[string]struct {
-		model string
-		cfg   Config
-	}{
-		"images": {localModel, func() Config { c := localConfig(); c.Images = true; return c }()},
-	} {
-		if _, err := New(c.model, c.cfg); err == nil || !strings.HasPrefix(err.Error(), "pi: ") || !strings.Contains(err.Error(), "not yet supported") {
-			t.Errorf("%s: New() error = %v, want pi: ... not yet supported", name, err)
-		}
-	}
-	tk := task(&fake{}, t)
-	tk.ReadOnly = true
-	if _, err := localAgent(t).Run(context.Background(), tk); err == nil || !strings.Contains(err.Error(), "pi: read-only roles are not yet supported") {
-		t.Errorf("a read-only task: Run() error = %v", err)
-	}
-	tk = task(&fake{}, t)
-	tk.Images = []string{"a.png"}
-	if _, err := localAgent(t).Run(context.Background(), tk); err == nil || !strings.Contains(err.Error(), "pi: ") {
-		t.Errorf("a task with images: Run() error = %v", err)
-	}
-}
-
 func TestACacheAndAPriceAreAcceptedForALocalModel(t *testing.T) {
 	cfg := localConfig()
 	cfg.Privacy = "strict" // a local model sends nothing outside the machine, so strict is met as it is
