@@ -55,6 +55,7 @@ const CONTRACTS = {
   'ygg.graph-store/v1': 'graph-store.schema.json',
   'ygg.run-view/v1': 'run-view.schema.json',
   'ygg.run-list/v1': 'run-list.schema.json',
+  'ygg.workspace-list/v1': 'workspace-list.schema.json',
   'ygg.process/v1': 'process.schema.json',
   'ygg.contract/v1': 'contract.schema.json',
   'ygg.scenarios/v1': 'scenarios.schema.json',
