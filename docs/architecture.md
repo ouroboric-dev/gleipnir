@@ -303,9 +303,16 @@ failure case (a token cap, a turn cap, a quota error, a stream that never settle
 - **`modelOverrides`, not `models`, for OpenRouter.** For an OpenRouter model the price and the image input go in
   `providers.openrouter.modelOverrides.<id>`, which pi merges into its catalogue field by field. A `models` entry
   replaces the catalogue model and resets its reasoning flag, context window and output limit. The strict routing is
-  `compat.openRouterRouting` on the provider. A model id that pi's catalogue lacks gets a fallback model from pi, and the
-  override is ignored for it; the adapter's own cost estimate still holds. A local model has no catalogue entry, so it
+  `compat.openRouterRouting` on the provider. A model id that pi's catalogue lacks gets a fallback model that pi copies from the
+  provider's default model, and the override is ignored for it: without a `price` on the role the cost is that other
+  model's rate (the adapter's own estimate from the price holds), and `images: true` takes the other model's image input.
+  The adapter cannot know the catalogue, so `Doctor` warns of an OpenRouter role with no `price` and of one with
+  `images: true`. A local model has no catalogue entry, so it
   has a `models` entry with its context and output limits.
+- **A retried error is no turn.** pi prints a `turn_end` for each failed attempt before it retries. The driver reads
+  line by line and cannot see the `auto_retry_start` that follows, so it counts no turn whose assistant message has the
+  stop reason `error`, in the runner's count, in `Usage.Turns` and in the turn limit. A session that ends on an error
+  fails whatever its count.
 - **Reasoning tokens.** pi's `usage.output` already holds them (measured against a stand-in server, not the real
   `llama-server`), so the driver never adds `usage.reasoning`.
 

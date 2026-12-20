@@ -26,13 +26,26 @@ func Spec() gagent.Spec {
 		SandboxOnly: true,
 		Hosts:       func(schema.Role) []string { return Hosts },
 		// Doctor's warnings are "<what>: <message>"; odin prints each at the step that owns <what>. Doctor is not given
-		// the role's name, so the message holds {role} where the name goes, and odin puts it in. It reads no model list
-		// yet: PI-T02 gives it one for the checks pi will need.
+		// the role's name, so the message holds {role} where the name goes, and odin puts it in. It reads no model list.
 		Doctor: func(role schema.Role, _ gagent.Env) []string {
-			if role.Price == nil && strings.HasPrefix(role.Model, "openrouter/anthropic/") {
-				return []string{"price: role {role} uses " + role.Model + ", which OpenRouter reports at cost 0; set roles.{role}.price in factory.yaml or its sessions are refused and the dollar caps cannot count them"}
+			if !strings.HasPrefix(role.Model, "openrouter/") {
+				return nil
 			}
-			return nil
+			var w []string
+			// One price warning per role. pi prices an id outside its catalogue at the rate of the provider's default model
+			// (it copies that model and ignores modelOverrides for the id), so without a price the dollar caps may count
+			// another model's rate; a Claude model, which OpenRouter reports at cost 0, has the sharper message.
+			if role.Price == nil {
+				if strings.HasPrefix(role.Model, "openrouter/anthropic/") {
+					w = append(w, "price: role {role} uses "+role.Model+", which OpenRouter reports at cost 0; set roles.{role}.price in factory.yaml or its sessions are refused and the dollar caps cannot count them")
+				} else {
+					w = append(w, "price: role {role} runs on OpenRouter through pi, which prices a model from its own catalogue (another model's rate when the id is not in it); set roles.{role}.price in factory.yaml so the dollar caps count the right amount")
+				}
+			}
+			if role.Images {
+				w = append(w, "images: role {role} runs on OpenRouter through pi, which takes the image input of a model from its own catalogue, and an id outside it gets another model's; check that the model reads images before relying on it")
+			}
+			return w
 		},
 	}
 }

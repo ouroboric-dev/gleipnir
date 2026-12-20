@@ -2,6 +2,7 @@ package pi
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/ouroboric-dev/gungnir/agent"
@@ -42,11 +43,54 @@ func TestDoctorWarnsOfAClaudeModelWithoutAPrice(t *testing.T) {
 	}
 	for _, r := range []schema.Role{
 		{Agent: "pi", Model: "openrouter/anthropic/claude-x", Price: &schema.Price{Input: 1}},
-		{Agent: "pi", Model: "openrouter/other/y"},
 		{Agent: "pi", Model: "local/qwen"},
 	} {
 		if got := Spec().Doctor(r, agent.Env{}); len(got) != 0 {
 			t.Errorf("Doctor(%+v) = %q, want none", r, got)
 		}
+	}
+}
+
+const (
+	priceWarning  = "price: role {role} runs on OpenRouter through pi, which prices a model from its own catalogue (another model's rate when the id is not in it); set roles.{role}.price in factory.yaml so the dollar caps count the right amount"
+	imagesWarning = "images: role {role} runs on OpenRouter through pi, which takes the image input of a model from its own catalogue, and an id outside it gets another model's; check that the model reads images before relying on it"
+)
+
+func TestDoctorWarnsOfAnOpenRouterRoleWithoutAPrice(t *testing.T) {
+	got := Spec().Doctor(schema.Role{Agent: "pi", Model: "openrouter/vendor/new-model"}, agent.Env{})
+	if !slices.Equal(got, []string{priceWarning}) {
+		t.Errorf("Doctor = %q, want the price warning", got)
+	}
+}
+
+func TestDoctorDoesNotWarnWhenThePriceIsSet(t *testing.T) {
+	r := schema.Role{Agent: "pi", Model: "openrouter/vendor/new-model", Price: &schema.Price{Input: 1}}
+	if got := Spec().Doctor(r, agent.Env{}); len(got) != 0 {
+		t.Errorf("Doctor = %q, want none", got)
+	}
+}
+
+func TestDoctorWarnsOfImagesOnAnOpenRouterRole(t *testing.T) {
+	r := schema.Role{Agent: "pi", Model: "openrouter/vendor/new-model", Images: true, Price: &schema.Price{Input: 1}}
+	if got := Spec().Doctor(r, agent.Env{}); !slices.Equal(got, []string{imagesWarning}) {
+		t.Errorf("Doctor = %q, want the images warning", got)
+	}
+}
+
+func TestDoctorSaysNothingOfALocalRole(t *testing.T) {
+	if got := Spec().Doctor(schema.Role{Agent: "pi", Model: "local/qwen", Images: true}, agent.Env{}); len(got) != 0 {
+		t.Errorf("Doctor = %q, want none", got)
+	}
+}
+
+// One warning of each kind per role: a Claude model without a price gets the Claude warning alone, not the catalogue one too.
+func TestOneWarningOfEachKindPerRole(t *testing.T) {
+	got := Spec().Doctor(schema.Role{Agent: "pi", Model: "openrouter/anthropic/claude-x", Images: true}, agent.Env{})
+	if len(got) != 2 || !strings.HasPrefix(got[0], "price: ") || got[0] == priceWarning || got[1] != imagesWarning {
+		t.Errorf("Doctor = %q, want the Claude price warning and the images warning", got)
+	}
+	got = Spec().Doctor(schema.Role{Agent: "pi", Model: "openrouter/vendor/new-model", Images: true}, agent.Env{})
+	if !slices.Equal(got, []string{priceWarning, imagesWarning}) {
+		t.Errorf("Doctor = %q, want one price and one images warning", got)
 	}
 }

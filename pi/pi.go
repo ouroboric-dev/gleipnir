@@ -4,8 +4,8 @@
 // from the environment and points pi at them, and pi is started with its project files, extensions, skills, prompt
 // templates and MCP servers switched off, so a hostile repository finds nothing of its own to load.
 //
-// This package serves a local model (local/<name>) and an OpenRouter model (openrouter/<id>); read-only roles and images
-// are the next task of the plan and are refused by name until they arrive.
+// This package serves a local model (local/<name>) and an OpenRouter model (openrouter/<id>), with read-only roles and
+// images.
 package pi
 
 import (
