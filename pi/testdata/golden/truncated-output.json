@@ -1,0 +1,95 @@
+{
+  "result": null,
+  "error": "pi: context canceled",
+  "error_kind": "agent",
+  "error_usage": {
+    "in_tok": 240,
+    "out_tok": 24,
+    "cache_tok": 100,
+    "turns": 2,
+    "cost_usd": 0.000033600000000000004,
+    "cost_estimated": true
+  },
+  "transcript": {
+    "bytes": 31690,
+    "lines": 30,
+    "sha256": "fac127bf7d599814f18aa35da6e08ff635ed8896a2cc10425c00bd942d201763"
+  },
+  "commands": [
+    {
+      "argv": [
+        "pi",
+        "--version"
+      ],
+      "dir": "",
+      "env": {
+        "PI_OFFLINE": "1"
+      },
+      "stdin": null,
+      "has_deadline": false
+    },
+    {
+      "argv": [
+        "sh",
+        "-c",
+        "set -eu\ndir=$(mktemp -d \"${HOME:-/tmp}/pi.XXXXXX\")\ntrap 'rm -rf \"$dir\"' EXIT\numask 077\nprintf '%s' \"$YGG_PI_MODELS\" \u003e \"$dir/models.json\"\nprintf '%s' \"$YGG_PI_SETTINGS\" \u003e \"$dir/settings.json\"\nPI_CODING_AGENT_DIR=\"$dir\" PI_OFFLINE=1 exec pi \"$@\"\n",
+        "pi-session",
+        "--mode",
+        "json",
+        "--no-session",
+        "--no-context-files",
+        "--no-extensions",
+        "--no-skills",
+        "--no-prompt-templates",
+        "--no-mcp",
+        "--no-approve",
+        "--model",
+        "local/qwen3.8-27b",
+        "--thinking",
+        "off",
+        "--tools",
+        "read,bash,edit,write,grep,find,ls"
+      ],
+      "dir": "",
+      "env": {
+        "YGG_PI_MODELS": {
+          "providers": {
+            "local": {
+              "baseUrl": "http://ygg-models:8089/v1",
+              "api": "openai-completions",
+              "apiKey": "none",
+              "compat": {
+                "supportsDeveloperRole": false,
+                "supportsReasoningEffort": false,
+                "maxTokensField": "max_tokens"
+              },
+              "models": [
+                {
+                  "id": "qwen3.8-27b",
+                  "name": "qwen3.8-27b",
+                  "reasoning": true,
+                  "input": [
+                    "text"
+                  ],
+                  "contextWindow": 102400,
+                  "maxTokens": 32768
+                }
+              ]
+            }
+          }
+        },
+        "YGG_PI_SETTINGS": {
+          "compaction": {
+            "enabled": false
+          },
+          "retry": {
+            "enabled": true,
+            "maxRetries": 3
+          }
+        }
+      },
+      "stdin": "Review it.",
+      "has_deadline": false
+    }
+  ]
+}
