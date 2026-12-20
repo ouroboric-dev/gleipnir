@@ -136,7 +136,7 @@ func TestTheImageAllowsOnlyOdinsServer(t *testing.T) {
 
 func TestTheImageTagFollowsTheSubmitToolAndItsSchemas(t *testing.T) {
 	same := func() submitInputs {
-		return submitInputs{checkResult: checkResultScript, script: submitScript, ajv: AjvVersion, schemas: schemaBytes(t), pkg: submitPackage, lock: submitLock}
+		return submitInputs{checkResult: checkResultScript, script: submitScript, ajv: AjvVersion, schemas: schemaBytes(t), pkg: submitPackage, lock: submitLock, pi: Pi, bridge: piBridge}
 	}
 	base := imagesFor(stackImage, same())
 	if base != ImagesFor(stackImage) {
@@ -149,6 +149,8 @@ func TestTheImageTagFollowsTheSubmitToolAndItsSchemas(t *testing.T) {
 		"a schema":              func(in *submitInputs) { in.schemas = append(in.schemas, "{}"...) },
 		"the lock file":         func(in *submitInputs) { in.lock += " " },
 		"package.json":          func(in *submitInputs) { in.pkg += " " },
+		"the pi pin":            func(in *submitInputs) { in.pi += "1" },
+		"the pi bridge":         func(in *submitInputs) { in.bridge += "\n" },
 	} {
 		in := same()
 		edit(&in)
@@ -287,6 +289,54 @@ func TestTheToolsNameTheNodeTheImageInstalls(t *testing.T) {
 			if !strings.Contains(containerfile, want) {
 				t.Errorf("the Containerfile lacks %q, so the name %s does not resolve to the script", want, tool)
 			}
+		}
+	}
+}
+
+func TestPiVersionIsPinnedExactly(t *testing.T) {
+	if !regexp.MustCompile(`^\d+\.\d+\.\d+$`).MatchString(Pi) {
+		t.Errorf("Pi = %q, want a full x.y.z", Pi)
+	}
+}
+
+func TestPiMovesTheImageTag(t *testing.T) {
+	in := submitInputs{checkResult: checkResultScript, script: submitScript, ajv: AjvVersion, schemas: schemaBytes(t), pkg: submitPackage, lock: submitLock, pi: Pi, bridge: piBridge}
+	base := imagesFor(stackImage, in)
+	if base != ImagesFor(stackImage) {
+		t.Fatal("ImagesFor does not hash Pi and the bridge")
+	}
+	in.pi = "0.0.1"
+	if got := imagesFor(stackImage, in); got.Work == base.Work || got.Firewall != base.Firewall {
+		t.Error("a changed Pi did not move only the work image's tag")
+	}
+}
+
+func TestBridgeMovesTheImageTag(t *testing.T) {
+	in := submitInputs{checkResult: checkResultScript, script: submitScript, ajv: AjvVersion, schemas: schemaBytes(t), pkg: submitPackage, lock: submitLock, pi: Pi, bridge: piBridge}
+	base := imagesFor(stackImage, in)
+	in.bridge += "\n"
+	if got := imagesFor(stackImage, in); got.Work == base.Work || got.Firewall != base.Firewall {
+		t.Error("a changed bridge did not move only the work image's tag")
+	}
+}
+
+func TestContainerfileInstallsPiWithoutScripts(t *testing.T) {
+	for _, want := range []string{"ARG PI_VERSION", "@earendil-works/pi-coding-agent@${PI_VERSION}", "--ignore-scripts",
+		"COPY pi-bridge.js /opt/ygg/lib/pi/pi-bridge.js"} {
+		if !strings.Contains(containerfile, want) {
+			t.Errorf("the Containerfile lacks %q", want)
+		}
+	}
+	// The install that names pi carries --ignore-scripts in its own RUN, and cleans the npm cache.
+	i := strings.Index(containerfile, "pi-coding-agent@${PI_VERSION}")
+	if i < 0 {
+		t.Fatal("no install of pi")
+	}
+	start := strings.LastIndex(containerfile[:i], "RUN ")
+	run, _, _ := strings.Cut(containerfile[start:], "\n\n")
+	for _, want := range []string{"npm install -g --prefix /opt/ygg", "--ignore-scripts", "npm cache clean --force"} {
+		if !strings.Contains(run, want) {
+			t.Errorf("the pi install lacks %q: %q", want, run)
 		}
 	}
 }

@@ -23,6 +23,12 @@ var EgressScript string
 //go:embed assets/ygg-submit.mjs
 var submitScript string
 
+// piBridge is the pi extension that gives a pi session ygg-submit's tools. The work image carries it at
+// /opt/ygg/lib/pi/pi-bridge.js, and its bytes are an input of the image tag.
+//
+//go:embed assets/pi-bridge.js
+var piBridge string
+
 // checkResultScript is ygg-check-result, which converts a check tool's machine output into a ygg.check/v1 result
 // (change typed-boundaries, design section 4). The work image carries it at /opt/ygg/bin/ygg-check-result.
 //

@@ -32,6 +32,7 @@ const (
 	NodeImage       = "docker.io/library/node@sha256:efd0ab5780c2d9ab1f0f869571a00d5edb17793bff4cce4a2792e3eb0ffc7562"
 	ClaudeCode      = "2.1.284"
 	OpenCode        = "1.18.32"
+	Pi              = "1.10.0" // @earendil-works/pi-coding-agent; needs Node 22.19.0 or later
 	GitleaksVersion = "8.30.1"
 	GitleaksSHA256  = "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb" // gitleaks_8.30.1_linux_x64.tar.gz
 	AjvVersion      = "8.20.0"                                                           // ygg-submit's validator
@@ -50,7 +51,7 @@ func ImagesFor(stack string) Images {
 	if err != nil {
 		panic("the embedded schemas can't be read: " + err.Error()) // an embedded file system failing is a broken build
 	}
-	return imagesFor(stack, submitInputs{checkResult: checkResultScript, script: submitScript, ajv: AjvVersion, schemas: digest, pkg: submitPackage, lock: submitLock})
+	return imagesFor(stack, submitInputs{checkResult: checkResultScript, script: submitScript, ajv: AjvVersion, schemas: digest, pkg: submitPackage, lock: submitLock, pi: Pi, bridge: piBridge})
 }
 
 // submitInputs are what the work image carries for ygg-submit: the script, the pin of its validator and the
@@ -60,6 +61,7 @@ type submitInputs struct {
 	script, ajv string
 	checkResult string // ygg-check-result.mjs
 	pkg, lock   string // package.json and package-lock.json of the validator's tree
+	pi, bridge  string // the pinned version of pi and pi-bridge.js
 	schemas     []byte
 }
 
@@ -70,7 +72,7 @@ func imagesFor(stack string, submit submitInputs) Images {
 	}
 	fw := hex.EncodeToString(h.Sum(nil))[:12]
 	// The firewall image holds none of ygg-submit or ygg-check-result, so its tag is fixed above, before the work image's own inputs.
-	for _, part := range []string{submit.script, submit.checkResult, submit.ajv, submit.pkg, submit.lock, string(submit.schemas)} {
+	for _, part := range []string{submit.script, submit.checkResult, submit.ajv, submit.pkg, submit.lock, string(submit.schemas), submit.pi, submit.bridge} {
 		fmt.Fprintf(h, "%d:%s\n", len(part), part)
 	}
 	fmt.Fprintf(h, "%d:%s\n", len(stack), stack)
@@ -159,7 +161,7 @@ func (d *Driver) build(ctx context.Context, stack string, nodePulled bool) (Imag
 		return Images{}, err
 	}
 	defer os.RemoveAll(ctxDir)
-	for name, body := range map[string]string{"Containerfile": containerfile, "managed-settings.json": managedSettings, "ygg-submit.mjs": submitScript, "ygg-check-result.mjs": checkResultScript} {
+	for name, body := range map[string]string{"Containerfile": containerfile, "managed-settings.json": managedSettings, "ygg-submit.mjs": submitScript, "ygg-check-result.mjs": checkResultScript, "pi-bridge.js": piBridge} {
 		if err := os.WriteFile(filepath.Join(ctxDir, name), []byte(body), 0o644); err != nil {
 			return Images{}, err
 		}
@@ -196,7 +198,7 @@ func (d *Driver) build(ctx context.Context, stack string, nodePulled bool) (Imag
 	args := func(target, tag string) []string {
 		return []string{"build", "--pull=never", "--target", target, "-t", tag, "-f", filepath.Join(ctxDir, "Containerfile"),
 			"--build-arg", "NODE_IMAGE=" + NodeImage, "--build-arg", "STACK_IMAGE=" + stack,
-			"--build-arg", "CLAUDE_CODE_VERSION=" + ClaudeCode, "--build-arg", "OPENCODE_VERSION=" + OpenCode,
+			"--build-arg", "CLAUDE_CODE_VERSION=" + ClaudeCode, "--build-arg", "OPENCODE_VERSION=" + OpenCode, "--build-arg", "PI_VERSION=" + Pi,
 			"--build-arg", "GITLEAKS_VERSION=" + GitleaksVersion, "--build-arg", "GITLEAKS_SHA256=" + GitleaksSHA256, ctxDir}
 	}
 	for _, b := range []struct{ target, tag string }{{"fw", imgs.Firewall}, {"work", imgs.Work}} {

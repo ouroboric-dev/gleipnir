@@ -10,10 +10,16 @@ ARG STACK_IMAGE
 FROM ${NODE_IMAGE} AS tools
 ARG CLAUDE_CODE_VERSION
 ARG OPENCODE_VERSION
+ARG PI_VERSION
 ARG GITLEAKS_VERSION
 ARG GITLEAKS_SHA256
 RUN npm install -g --prefix /opt/ygg --no-audit --no-fund \
       @anthropic-ai/claude-code@${CLAUDE_CODE_VERSION} opencode-ai@${OPENCODE_VERSION} \
+ && npm cache clean --force
+# pi (about 120 packages): no package of its tree runs code of its own at install. Its own RUN, so the flag does not
+# reach the install scripts the other CLIs need.
+RUN npm install -g --prefix /opt/ygg --ignore-scripts --no-audit --no-fund \
+      @earendil-works/pi-coding-agent@${PI_VERSION} \
  && npm cache clean --force
 RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates \
  && curl -fsSL -o /tmp/gitleaks.tgz "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" \
@@ -30,6 +36,9 @@ RUN npm ci --prefix /opt/ygg/lib/ygg-submit --ignore-scripts --no-audit --no-fun
  && npm cache clean --force
 COPY ygg-submit.mjs /opt/ygg/bin/ygg-submit.mjs
 COPY schemas /opt/ygg/schemas
+
+# pi-bridge.js: the pi extension that hands ygg-submit's tools to a pi session (the adapter loads it with -e).
+COPY pi-bridge.js /opt/ygg/lib/pi/pi-bridge.js
 RUN chmod 0755 /opt/ygg/bin/ygg-submit.mjs && ln -s ygg-submit.mjs /opt/ygg/bin/ygg-submit
 
 # ygg-check-result (a check script's converter from its tool's machine output to ygg.check/v1): node's standard
