@@ -15,10 +15,11 @@ import (
 	"github.com/ouroboric-dev/gungnir"
 	"github.com/ouroboric-dev/gungnir/agent"
 	"github.com/ouroboric-dev/gungnir/schema"
+	"github.com/ouroboric-dev/gungnir/schema/schematest"
 )
 
 func TestAllIsInTheOrderOfTheSpec(t *testing.T) {
-	if got, want := All.Names(), []string{"claude-code", "opencode", "scripted"}; !slices.Equal(got, want) {
+	if got, want := All.Names(), []string{"claude-code", "opencode", "pi", "scripted"}; !slices.Equal(got, want) {
 		t.Errorf("Names() = %v, want %v", got, want)
 	}
 }
@@ -34,6 +35,8 @@ func TestCapabilityTable(t *testing.T) {
 		{"claude-code", schema.Role{Agent: "claude-code"}, true, false, false, true},
 		{"opencode", schema.Role{Agent: "opencode"}, false, true, true, true},
 		{"opencode", schema.Role{Agent: "opencode", Images: true}, true, true, true, true},
+		{"pi", schema.Role{Agent: "pi"}, false, true, true, true},
+		{"pi", schema.Role{Agent: "pi", Images: true}, true, true, true, true},
 		{"scripted", schema.Role{Agent: "scripted"}, false, false, false, false},
 	}
 	for _, c := range cases {
@@ -287,6 +290,112 @@ func TestCheckOptionsHoldsEachRoleToItsAdapter(t *testing.T) {
 		}
 		if err == nil || err.Error() != c.want {
 			t.Errorf("%s: error = %v, want %q", c.name, err, c.want)
+		}
+	}
+}
+
+func TestRegistryHoldsPi(t *testing.T) {
+	s := spec(t, "pi")
+	if s.Name != "pi" || s.Options != nil || !s.RunsLocal || !s.SandboxOnly || s.New == nil {
+		t.Errorf("pi spec = %+v", s)
+	}
+	if got := agent.Hosts(All, schema.Role{Agent: "pi", Model: "openrouter/x/y"}); !slices.Equal(got, []string{"openrouter.ai"}) {
+		t.Errorf("Hosts of an OpenRouter role = %v, want openrouter.ai", got)
+	}
+	if got := agent.Hosts(All, schema.Role{Agent: "pi", Model: "local/qwen"}); got != nil {
+		t.Errorf("Hosts of a local role = %v, want none", got)
+	}
+	if schema.PaidModel(All, "pi", "local/qwen") || !schema.PaidModel(All, "pi", "openrouter/x/y") {
+		t.Error("PaidModel: a local pi model is not paid and an OpenRouter one is")
+	}
+}
+
+func TestPiBuildsFromARoleAndRunsASession(t *testing.T) {
+	role := schema.Role{Agent: "pi", Model: "local/qwen"}
+	a, err := spec(t, "pi").New(role, agent.Env{Models: localList(), Getenv: func(string) string { return "" }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.Name() != "pi" {
+		t.Errorf("Name() = %q", a.Name())
+	}
+	// The server, the limits and the price come from the model list, as opencode's do.
+	tk := gungnir.Task{Node: "n", Attempt: 1, Prompt: "p", Model: role.Model, Sandbox: piRunner{}, TranscriptDir: t.TempDir()}
+	res, err := a.Run(context.Background(), tk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if math.Abs(res.Usage.CostUSD-0.3) > 1e-9 {
+		t.Errorf("cost = %v, want the list's price: 0.1 + 0.2", res.Usage.CostUSD)
+	}
+	if _, err := spec(t, "pi").New(role, agent.Env{}); err == nil || err.Error() != "model local/qwen needs the model list, and factory.yaml names none (models: file:)" {
+		t.Errorf("no list: %v", err)
+	}
+	if _, err := spec(t, "pi").New(schema.Role{Agent: "pi", Model: "local/qwen", Inactivity: "5"}, agent.Env{Models: localList()}); err == nil || !strings.Contains(err.Error(), `inactivity "5" must be a duration`) {
+		t.Errorf("a bad inactivity: %v", err)
+	}
+	b, err := spec(t, "pi").New(schema.Role{Agent: "pi", Model: "local/qwen", Price: &schema.Price{Input: 3, Output: 4}, Inactivity: "2m"}, agent.Env{Models: localList()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err = b.Run(context.Background(), tk)
+	if err != nil || math.Abs(res.Usage.CostUSD-7) > 1e-9 {
+		t.Errorf("the role's price: %+v, %v; want a cost of 3 + 4", res, err)
+	}
+}
+
+// piRunner stands in for the sandbox: a version probe, then one message of a million tokens in and out.
+type piRunner struct{}
+
+func (piRunner) Run(_ context.Context, c gungnir.Cmd) (gungnir.ExecResult, error) {
+	if c.Argv[0] == "pi" {
+		_, _ = c.Stdout.Write([]byte("1.10.0\n"))
+		return gungnir.ExecResult{}, nil
+	}
+	_, _ = c.Stdout.Write([]byte(`{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"ok"}],"stopReason":"stop","usage":{"input":1000000,"output":1000000,"cacheRead":0,"cacheWrite":0,"reasoning":0,"totalTokens":2000000,"cost":{"total":0}}}}` + "\n" +
+		`{"type":"turn_end","toolResults":[]}` + "\n" + `{"type":"agent_settled","aborted":false}` + "\n"))
+	return gungnir.ExecResult{}, nil
+}
+
+// The gungnir stand-in for the registry (schematest.Adapters) is what loaders and tests use when they cannot import
+// the adapters, so it must answer like the registry. An adapter added to one and not the other fails here.
+func TestStandInMatchesTheRegistry(t *testing.T) {
+	standIn := schematest.Adapters{}
+	if got, want := standIn.Names(), All.Names(); !slices.Equal(got, want) {
+		t.Fatalf("the stand-in lists %v, the registry %v", got, want)
+	}
+	for _, name := range append(All.Names(), "codex") {
+		roles := []schema.Role{
+			{Agent: name},
+			{Agent: name, Model: "local/qwen"},
+			{Agent: name, Model: "openrouter/x/y"},
+			{Agent: name, Model: "sonnet", Images: true},
+			{Agent: name, Options: map[string]any{"x": 1}},
+			{Agent: name, Options: map[string]any{"script": "s.yaml"}},
+		}
+		if got, want := standIn.Known(name), All.Known(name); got != want {
+			t.Errorf("%s: Known = %v in the stand-in, %v in the registry", name, got, want)
+		}
+		if got, want := standIn.RunsLocal(name), All.RunsLocal(name); got != want {
+			t.Errorf("%s: RunsLocal = %v in the stand-in, %v in the registry", name, got, want)
+		}
+		if got, want := standIn.SandboxOnly(name), All.SandboxOnly(name); got != want {
+			t.Errorf("%s: SandboxOnly = %v in the stand-in, %v in the registry", name, got, want)
+		}
+		for _, r := range roles {
+			if got, want := standIn.Paid(r), All.Paid(r); got != want {
+				t.Errorf("%+v: Paid = %v in the stand-in, %v in the registry", r, got, want)
+			}
+			if got, want := schema.PaidModel(standIn, name, r.Model), schema.PaidModel(All, name, r.Model); got != want {
+				t.Errorf("%+v: PaidModel = %v in the stand-in, %v in the registry", r, got, want)
+			}
+			if !All.Known(name) {
+				continue // the registry leaves an unknown agent to the unknown-agent check; the stand-in refuses its options
+			}
+			ge, we := standIn.CheckOptions(r), All.CheckOptions(r)
+			if (ge == nil) != (we == nil) || ge != nil && ge.Error() != we.Error() {
+				t.Errorf("%+v: CheckOptions = %v in the stand-in, %v in the registry", r, ge, we)
+			}
 		}
 	}
 }

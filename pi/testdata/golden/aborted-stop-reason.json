@@ -1,0 +1,105 @@
+{
+  "result": {
+    "status": "failed",
+    "summary": "the model's last response ended with stop reason \"aborted\"",
+    "usage": {
+      "in_tok": 120,
+      "out_tok": 20,
+      "cache_tok": 0,
+      "turns": 1,
+      "cost_usd": 0.00002,
+      "cost_estimated": true
+    },
+    "transcript_file": "review-1.jsonl",
+    "provider": "local",
+    "cli_version": "1.10.0",
+    "failure": "agent",
+    "output": "Hello from the stand-in.",
+    "submitted": null
+  },
+  "error": "",
+  "error_kind": "",
+  "error_usage": null,
+  "transcript": {
+    "bytes": 27877,
+    "lines": 18,
+    "sha256": "6d334379ad4b00bc86009227864d8f24e44d412adf462f5495504d900349db35"
+  },
+  "commands": [
+    {
+      "argv": [
+        "pi",
+        "--version"
+      ],
+      "dir": "",
+      "env": {
+        "PI_OFFLINE": "1"
+      },
+      "stdin": null,
+      "has_deadline": false
+    },
+    {
+      "argv": [
+        "sh",
+        "-c",
+        "set -eu\ndir=$(mktemp -d \"${HOME:-/tmp}/pi.XXXXXX\")\ntrap 'rm -rf \"$dir\"' EXIT\numask 077\nprintf '%s' \"$YGG_PI_MODELS\" \u003e \"$dir/models.json\"\nprintf '%s' \"$YGG_PI_SETTINGS\" \u003e \"$dir/settings.json\"\nPI_CODING_AGENT_DIR=\"$dir\" PI_OFFLINE=1 exec pi \"$@\"\n",
+        "pi-session",
+        "--mode",
+        "json",
+        "--no-session",
+        "--no-context-files",
+        "--no-extensions",
+        "--no-skills",
+        "--no-prompt-templates",
+        "--no-mcp",
+        "--no-approve",
+        "--model",
+        "local/qwen3.8-27b",
+        "--thinking",
+        "off",
+        "--tools",
+        "read,bash,edit,write,grep,find,ls"
+      ],
+      "dir": "",
+      "env": {
+        "YGG_PI_MODELS": {
+          "providers": {
+            "local": {
+              "baseUrl": "http://ygg-models:8089/v1",
+              "api": "openai-completions",
+              "apiKey": "none",
+              "compat": {
+                "supportsDeveloperRole": false,
+                "supportsReasoningEffort": false,
+                "maxTokensField": "max_tokens"
+              },
+              "models": [
+                {
+                  "id": "qwen3.8-27b",
+                  "name": "qwen3.8-27b",
+                  "reasoning": true,
+                  "input": [
+                    "text"
+                  ],
+                  "contextWindow": 102400,
+                  "maxTokens": 32768
+                }
+              ]
+            }
+          }
+        },
+        "YGG_PI_SETTINGS": {
+          "compaction": {
+            "enabled": false
+          },
+          "retry": {
+            "enabled": true,
+            "maxRetries": 3
+          }
+        }
+      },
+      "stdin": "Review it.",
+      "has_deadline": false
+    }
+  ]
+}
