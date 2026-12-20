@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -266,6 +267,45 @@ func TestPiBridgeShutdownKillsTheChild(t *testing.T) {
 
 // The child must also die when the bridge's process ends with no shutdown event (spec 3.6: "and when the bridge's own
 // process exits"): the driver ends right after its steps.
+// processGone reports whether the process is no longer running. Signal 0 only asks whether the process table has the
+// pid, and a killed child that nothing reaps stays there as a zombie (a CI container's first process may not reap its
+// orphans), so a zombie counts as gone: it runs nothing and holds nothing.
+func processGone(pid int) bool {
+	if syscall.Kill(pid, 0) != nil {
+		return true
+	}
+	b, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "stat"))
+	if err != nil {
+		return true
+	}
+	// The state is the field after the command name, which is in parentheses and may hold spaces.
+	i := bytes.LastIndexByte(b, ')')
+	return i >= 0 && i+2 < len(b) && b[i+2] == 'Z'
+}
+
+func TestProcessGoneCountsAZombieAsGone(t *testing.T) {
+	running := exec.Command("sleep", "30")
+	if err := running.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = running.Process.Kill(); _ = running.Wait() }()
+	if processGone(running.Process.Pid) {
+		t.Error("a running process counted as gone")
+	}
+	zombie := exec.Command("true")
+	if err := zombie.Start(); err != nil { // never waited for: it ends as a zombie
+		t.Fatal(err)
+	}
+	defer func() { _ = zombie.Wait() }()
+	deadline := time.Now().Add(5 * time.Second)
+	for !processGone(zombie.Process.Pid) {
+		if time.Now().After(deadline) {
+			t.Fatal("a zombie did not count as gone")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
 func TestPiBridgeProcessExitKillsTheChild(t *testing.T) {
 	pid := filepath.Join(t.TempDir(), "pid")
 	piRun(t, t.TempDir(), "ygg.review/v1", pid, map[string]any{})
@@ -279,7 +319,7 @@ func TestPiBridgeProcessExitKillsTheChild(t *testing.T) {
 	}
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
-		if syscall.Kill(n, 0) != nil { // signal 0 only asks whether the process is there
+		if processGone(n) {
 			return
 		}
 		time.Sleep(50 * time.Millisecond)
