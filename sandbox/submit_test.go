@@ -1830,6 +1830,7 @@ func TestTrackerSeesTheAcceptanceOfEveryContract(t *testing.T) {
 		`"nodes":[],"tasks":[],"task_counts":{"total":0,"todo":0,"doing":0,"done":0,"blocked":0},` +
 		`"sessions":[],"unplaced":[],"ledger":{"lines":0,"unreadable":0}}`)
 	docs["ygg.run-list/v1"] = []byte(`{"project":"example","runs":[]}`)
+	docs["ygg.workspace-list/v1"] = []byte(`{"workspaces":[{"name":"example","running":0,"total":1}]}`)
 	// The process record of a run built from library parts (PL-T04): the same, no case file, and no session returns it.
 	docs["ygg.process/v1"] = []byte(`{"schema":"ygg.process/v1","graph":"lib/software","version":"1","local":false,"parts":[],"params":[],` +
 		`"sources":{},"flat_sha256":"0000000000000000000000000000000000000000000000000000000000000000","skills_sha256":"0000000000000000000000000000000000000000000000000000000000000000","fingerprint":"0000000000000000000000000000000000000000000000000000000000000000"}`)
