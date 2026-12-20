@@ -13,7 +13,7 @@ The harness: agent adapters, the devcontainer sandbox driver, policies and the c
 ## Responsibilities
 
 - Turns a task into an agent session: assembles context, calls the adapter (`claude-code`,
-  `opencode` or `scripted`) and captures usage.
+  `opencode`, `pi` or `scripted`) and captures usage.
 - Runs every agent session in one place, the `session` package (agent adapters spec §3). An adapter is a spec plus a
   driver. The driver builds the command, reads each output line and turns the whole stream into the result. The
   runner, `session.Run`, owns the rest, in this order: it refuses a task with no sandbox and bounds the context by the
@@ -26,7 +26,7 @@ The harness: agent adapters, the devcontainer sandbox driver, policies and the c
   tools are in flight the timer is held, and it starts again, from the full limit, when the last tool ends. An adapter
   whose tool never signals a start (`opencode` does not) is guarded on output alone. `session.ParseInactivity` reads a
   role's `inactivity` (30 seconds to 1 hour).
-- Lists the adapters in `adapters.All`, in the order `claude-code`, `opencode`, `scripted`. Each entry is the adapter's
+- Lists the adapters in `adapters.All`, in the order `claude-code`, `opencode`, `pi`, `scripted`. Each entry is the adapter's
   `Spec()`: its name, how to build it from a role, and what it is (paid, local, sandbox only, firewall hosts, the shape
   of its `options:`). A new adapter is a new package with a spec and a driver, and one entry in the list.
 - Guards a `claude-code` session against silence when its role sets `inactivity` (`Agent.Inactivity`). It is off
@@ -228,6 +228,97 @@ The harness: agent adapters, the devcontainer sandbox driver, policies and the c
   `$YGG_CHECK_RESULT` and has its `ygg.check/v1` read back, guarded and bounded; any other command runs alone, with no
   environment of its own. `ygg-check-result`, in the work image, writes that result from a tool's machine output and
   keeps it under 768 KiB.
+
+## Adding an adapter
+
+An adapter is a package with a spec and a driver, and one line in a list. The runner, `session.Run`, does the rest
+(agent adapters spec §3). `pi` is the first adapter built on the registry and the runner, and the notes below are what
+it found hard.
+
+### The parts
+
+- The spec, `Spec()` of the package, returns a `gungnir/agent.Spec`: the adapter's name, `New` (builds the adapter from a
+  role and an `agent.Env`), `ReadsImages`, `Paid`, `RunsLocal`, `SandboxOnly`, `Hosts` (the firewall hosts a role needs),
+  `Doctor` (warnings, each `<what>: <message>`) and `Options` (the shape of the role's `options:`, nil when there are
+  none).
+- The driver implements `session.Driver`, four methods, for one session: `Command` (checks the task and builds the
+  command, so a refused task leaves no transcript), `Observe` (reads one output line and returns a `session.Signal`
+  with tokens, a turn, a turn-cap hit, and a tool's start and end), `Usage` (what a stream used so far, which may end mid
+  line) and `Finish` (turns the whole stream, the exit code and stderr into the result, or a `*gungnir.SessionError`).
+  A driver that needs something done in the sandbox first, such as asking the tool for its version, also implements
+  `session.Starter` (`Start`). An adapter makes a new driver for each `Run` and calls
+  `session.Run(ctx, t, driver, session.Options{...})`.
+- One line in `adapters/adapters.go`: add the package's `Spec()` to `adapters.All`, in the order the schema names the
+  adapters. `TestAllIsInTheOrderOfTheSpec` and the table in `TestCapabilityTable` take a new row for it.
+
+### The stand-in
+
+`gungnir/schema/schematest.Adapters` is what loaders and tests use when they cannot import `adapters`. It holds the
+adapter's name in `Names`, and its answers: `Known`, `Paid`, `RunsLocal`, `SandboxOnly` and `CheckOptions`. Change it in
+gungnir, in the same task as the adapter, and re-pin gungnir in gleipnir. `TestStandInMatchesTheRegistry` in `adapters`
+keeps the two equal: for each name in `All.Names()` (and one unknown name) and a table of roles, it asks both and fails
+on any difference. `pi`'s `Paid` is true for every model, as opencode's is, because `schema.PaidModel` already says false
+for a local one and the stand-in says true.
+
+### The goldens
+
+A driver is tested with a fake sandbox that prints recorded output. Record the tool's streams once, from the real tool
+against a stand-in model server on loopback, with made-up replies, and keep them under `testdata`. Each golden file under
+`testdata/golden` holds everything a caller sees of one session: the result, the commands handed to the sandbox and the
+transcript. `pi` holds a transcript as its size, lines and SHA-256, not its text, because a pi stream holds the system
+prompt three times and the stream itself is in `testdata`. `GOLDEN_RECORD=1 go test ./pi` writes the files and a normal run
+compares with them; `TestEveryGoldenFileHasACase` fails on a golden file that no case writes. Write the golden of a
+failure case (a token cap, a turn cap, a quota error, a stream that never settles) as well as the success.
+
+### What `pi` found hard
+
+- **The submit bridge.** A session with a typed output needs the `ygg-submit` tools. opencode and Claude Code reach it
+  through an MCP server. `pi` is started with `--no-mcp`, and its own MCP client was not used: pi issue #12238 says a
+  connected stdio server can keep `pi -p` from exiting, which would be a wall-clock timeout on every role that submits,
+  and the design did not measure it. Instead `sandbox/assets/pi-bridge.js`, a pi extension passed with `-e`, starts
+  `ygg-submit` as a child, speaks MCP to it over stdio, registers each tool as `ygg_<name>` and forwards each call. An
+  accepted `submit` result carries `terminate: true`, so the session ends with no further request. One copy of the
+  validation stays in `ygg-submit`. Two things came from the real pi only: the bridge must not `unref` the child or its
+  pipes (pi ended the process while a `tools/call` was waiting), and pi waits for an async factory function, so the
+  tools exist when the first request is built.
+- **The config script.** pi reads its models and settings from files; opencode takes them from `OPENCODE_CONFIG_CONTENT`.
+  Rather than add file writing to the runner, `Command` returns `sh -c <script> pi-session <pi's flags>`. The script is a
+  constant with no model name, address, key or task text in it: it writes `models.json` and `settings.json` from
+  `YGG_PI_MODELS` and `YGG_PI_SETTINGS` into a folder in the sandbox's writable home and runs `exec pi "$@"` with
+  `PI_CODING_AGENT_DIR` pointing there. `exec` matters: the sandbox kills pi directly at a cap, and no shell is left
+  holding the output. A test compares the two files byte for byte.
+- **JSON mode exits 0 on failure.** The exit code says only that pi itself did not crash. `Finish` reads the failure from
+  the stream, in this order: the stream holds no `agent_settled`, then the last assistant message's stop reason
+  (`error`, `aborted` or `length`), then a failed `auto_retry_end`, then a non-zero exit code.
+- **Stdin must reach end of file.** pi reads all of stdin before it starts and hangs when stdin is an open pipe that never
+  ends (pi#10415). The prompt is the whole of stdin (`Command.Stdin`), so it ends.
+- **No turn cap.** pi has none, so `Observe` counts `turn_end` events and signals `TurnCap` when the count reaches the
+  task's `MaxTurns` and that turn called a tool; a closing answer at the cap is left to run.
+- **A session the runner capped never prints `agent_settled`.** The runner kills pi at the cap, so the first check above (the missing `agent_settled`) is skipped
+  for a session the driver capped itself (or whose `turn_end` count is over the cap), and a session at its turn cap with
+  no accepted submit is `failure.TurnLimit`.
+- **Error text carries an HTTP status.** pi prints the provider's status at the start of an error's text (`500: {...}`,
+  `429 Too Many Requests`). The driver passes that number to `failure.Classify` as the status, so the recorded 500 is classified as
+  a transient failure and not, as the words alone would give, an agent failure.
+- **`modelOverrides`, not `models`, for OpenRouter.** For an OpenRouter model the price and the image input go in
+  `providers.openrouter.modelOverrides.<id>`, which pi merges into its catalogue field by field. A `models` entry
+  replaces the catalogue model and resets its reasoning flag, context window and output limit. The strict routing is
+  `compat.openRouterRouting` on the provider. A model id that pi's catalogue lacks gets a fallback model from pi, and the
+  override is ignored for it; the adapter's own cost estimate still holds. A local model has no catalogue entry, so it
+  has a `models` entry with its context and output limits.
+- **Reasoning tokens.** pi's `usage.output` already holds them (measured against a stand-in server, not the real
+  `llama-server`), so the driver never adds `usage.reasoning`.
+
+### What should move into shared code
+
+Two things are written for `pi` alone and a second adapter that needs them should share them, not copy them:
+
+- **The files-writing script.** The script that writes configuration files from the environment and `exec`s the tool is
+  generic apart from the two variable names and the final command. A second adapter that cannot take its configuration
+  from the environment should reuse it from `session` or a package beside it.
+- **The bridge pattern.** The extension that starts `ygg-submit` and forwards its tools is pi's API around a generic
+  MCP-over-stdio client. Another tool with an extension API but no usable MCP client would need the same bridge, with the
+  tool-registration calls changed.
 
 ## Depends on
 
