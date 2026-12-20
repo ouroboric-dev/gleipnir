@@ -4,7 +4,9 @@
 // A step is {op: "call", tool, args}, {op: "kill-child", pidfile}, {op: "shutdown"}, {op: "alive", pidfile} or {op: "wait", ms}.
 // The factory is not awaited by the stub when the scenario says "no-await": the test that proves the stub's await matters.
 import { pathToFileURL } from 'node:url';
-import { readFileSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 const [bridge, scenarioText] = process.argv.slice(2);
 const scenario = JSON.parse(scenarioText);
@@ -18,7 +20,14 @@ const pi = {
   on(event, handler) { log.push('on ' + event); (handlers.get(event) ?? handlers.set(event, []).get(event)).push(handler); },
 };
 
-const mod = await import(pathToFileURL(bridge).href);
+// pi loads the bridge through its own loader (jiti), which reads ES module syntax whatever the file's name. Node
+// itself reads a .js file with `import` as CommonJS unless it detects the syntax (22.7 and later; the CI's Node 18 does
+// not), so the stub imports a copy under the .mjs name, as ygg-submit is installed under its .mjs name.
+const copyDir = mkdtempSync(join(tmpdir(), 'pi-bridge-'));
+const copy = join(copyDir, 'pi-bridge.mjs');
+copyFileSync(bridge, copy);
+process.on('exit', () => rmSync(copyDir, { recursive: true, force: true }));
+const mod = await import(pathToFileURL(copy).href);
 const out = { exports: typeof mod.default };
 const returned = mod.default(pi);
 out.factoryReturnedPromise = returned instanceof Promise;
