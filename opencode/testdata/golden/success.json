@@ -1,0 +1,24 @@
+{
+  "result": {
+    "status": "ok",
+    "summary": "Hello from the fake.",
+    "usage": {
+      "in_tok": 7,
+      "out_tok": 5,
+      "cache_tok": 80,
+      "turns": 1,
+      "cost_usd": 0.00001005,
+      "cost_estimated": true
+    },
+    "transcript_file": "review-1.jsonl",
+    "provider": "openrouter",
+    "cli_version": "1.18.32",
+    "failure": "",
+    "output": "Hello from the fake.",
+    "submitted": null
+  },
+  "error": "",
+  "error_kind": "",
+  "error_usage": null,
+  "transcript": "{\"type\":\"step_start\",\"timestamp\":1792133411472,\"sessionID\":\"ses_ebc865135ffeGw7D7XQAzHqVJN\",\"part\":{\"id\":\"prt_14379b281001plKr53XAwblqXt\",\"messageID\":\"msg_14379b0b40017LeBkq2I7MPG4g\",\"sessionID\":\"ses_ebc865135ffeGw7D7XQAzHqVJN\",\"type\":\"step-start\"}}\n{\"type\":\"text\",\"timestamp\":1792133411472,\"sessionID\":\"ses_ebc865135ffeGw7D7XQAzHqVJN\",\"part\":{\"id\":\"prt_14379b283001UZJYWumUHDyzcc\",\"messageID\":\"msg_14379b0b40017LeBkq2I7MPG4g\",\"sessionID\":\"ses_ebc865135ffeGw7D7XQAzHqVJN\",\"type\":\"text\",\"text\":\"Hello from the fake.\",\"time\":{\"start\":1792133411459,\"end\":1792133411461}}}\n{\"type\":\"step_finish\",\"timestamp\":1792133411472,\"sessionID\":\"ses_ebc865135ffeGw7D7XQAzHqVJN\",\"part\":{\"id\":\"prt_14379b287001wwKH7BLiSOvzhF\",\"reason\":\"stop\",\"messageID\":\"msg_14379b0b40017LeBkq2I7MPG4g\",\"sessionID\":\"ses_ebc865135ffeGw7D7XQAzHqVJN\",\"type\":\"step-finish\",\"tokens\":{\"total\":92,\"input\":7,\"output\":5,\"reasoning\":0,\"cache\":{\"write\":0,\"read\":80}},\"cost\":0.00001005}}\n"
+}

@@ -1,0 +1,24 @@
+{
+  "result": {
+    "status": "failed",
+    "summary": "APIError: Insufficient credits. Add more using https://openrouter.ai/credits (API status 402)",
+    "usage": {
+      "in_tok": 0,
+      "out_tok": 0,
+      "cache_tok": 0,
+      "turns": 0,
+      "cost_usd": 0,
+      "cost_estimated": true
+    },
+    "transcript_file": "review-1.jsonl",
+    "provider": "openrouter",
+    "cli_version": "1.18.32",
+    "failure": "quota",
+    "output": "",
+    "submitted": null
+  },
+  "error": "",
+  "error_kind": "",
+  "error_usage": null,
+  "transcript": "{\"type\":\"error\",\"error\":{\"name\":\"APIError\",\"data\":{\"message\":\"Insufficient credits. Add more using https://openrouter.ai/credits\",\"statusCode\":402}}}\n"
+}

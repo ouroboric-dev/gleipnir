@@ -1,0 +1,14 @@
+{
+  "result": null,
+  "error": "opencode: no output for 150ms: the session was ended as stalled",
+  "error_kind": "agent",
+  "error_usage": {
+    "in_tok": 0,
+    "out_tok": 0,
+    "cache_tok": 0,
+    "turns": 0,
+    "cost_usd": 0,
+    "cost_estimated": true
+  },
+  "transcript": "{\"type\":\"step_start\",\"part\":{\"type\":\"step-start\"}}\n{\"type\":\"text\",\"part\":{\"type\":\"text\",\"text\":\"thinking\"}}\n"
+}

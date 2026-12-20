@@ -1,0 +1,24 @@
+{
+  "result": {
+    "status": "failed",
+    "summary": "Invalid bearer token (API status 401)",
+    "usage": {
+      "in_tok": 0,
+      "out_tok": 0,
+      "cache_tok": 0,
+      "turns": 1,
+      "cost_usd": 0,
+      "cost_estimated": false
+    },
+    "transcript_file": "build-1.jsonl",
+    "provider": "anthropic",
+    "cli_version": "2.1.284",
+    "failure": "agent",
+    "output": "Invalid bearer token",
+    "submitted": null
+  },
+  "error": "",
+  "error_kind": "",
+  "error_usage": null,
+  "transcript": "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"s1\",\"claude_code_version\":\"2.1.284\",\"model\":\"claude-sonnet-5-5\",\"apiKeySource\":\"none\",\"tools\":[\"Read\"]}\n{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":true,\"api_error_status\":401,\"result\":\"Invalid bearer token\",\"num_turns\":1,\"total_cost_usd\":0,\"usage\":{\"input_tokens\":0,\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":0,\"output_tokens\":0}}\n"
+}

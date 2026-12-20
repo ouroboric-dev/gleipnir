@@ -1,0 +1,14 @@
+{
+  "result": null,
+  "error": "opencode: the session wrote more than 0 MiB of output",
+  "error_kind": "agent",
+  "error_usage": {
+    "in_tok": 0,
+    "out_tok": 0,
+    "cache_tok": 0,
+    "turns": 0,
+    "cost_usd": 0,
+    "cost_estimated": true
+  },
+  "transcript": "{\"type\":\"step_start\",\"timestamp\":1792133411472,\"sessionID\":\"ses_ebc865135ffeGw7D7XQAzHqVJN\",\"part\":{\"id\":\"prt_14379b281001plKr53XAwblqXt\",\"messageID\":\"msg_14379b0b40017LeBkq2I7MPG4g\",\"sessionID\":\"ses_ebc865135ffeGw7D7XQAzHqVJN\",\"type\":\"step-start\"}}\n{\"type\":\"text\",\"timestamp\":1792133411472,\"sessionI"
+}

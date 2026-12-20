@@ -1,0 +1,24 @@
+{
+  "result": {
+    "status": "failed",
+    "summary": "the session reached its turn cap (2 turns) without handing back its output",
+    "usage": {
+      "in_tok": 200,
+      "out_tok": 14,
+      "cache_tok": 0,
+      "turns": 2,
+      "cost_usd": 0.002,
+      "cost_estimated": true
+    },
+    "transcript_file": "review-1.jsonl",
+    "provider": "openrouter",
+    "cli_version": "1.18.32",
+    "failure": "turn-limit",
+    "output": "",
+    "submitted": null
+  },
+  "error": "",
+  "error_kind": "",
+  "error_usage": null,
+  "transcript": "{\"type\":\"step_start\",\"part\":{\"type\":\"step-start\"}}\n{\"type\":\"tool_use\",\"part\":{\"type\":\"tool\",\"tool\":\"read\",\"callID\":\"c1\",\"state\":{\"status\":\"error\",\"input\":{\"filePath\":\"x\"},\"error\":\"File not found\"}}}\n{\"type\":\"step_finish\",\"part\":{\"type\":\"step-finish\",\"reason\":\"tool-calls\",\"tokens\":{\"input\":100,\"output\":7,\"reasoning\":0,\"cache\":{\"write\":0,\"read\":0}},\"cost\":0.001}}\n{\"type\":\"step_start\",\"part\":{\"type\":\"step-start\"}}\n{\"type\":\"tool_use\",\"part\":{\"type\":\"tool\",\"tool\":\"read\",\"callID\":\"c1\",\"state\":{\"status\":\"error\",\"input\":{\"filePath\":\"x\"},\"error\":\"File not found\"}}}\n{\"type\":\"step_finish\",\"part\":{\"type\":\"step-finish\",\"reason\":\"tool-calls\",\"tokens\":{\"input\":100,\"output\":7,\"reasoning\":0,\"cache\":{\"write\":0,\"read\":0}},\"cost\":0.001}}\n"
+}
