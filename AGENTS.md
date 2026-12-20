@@ -10,7 +10,9 @@ This file only adds rules for this repo.
 
 - Build and test: `go test ./...`. Lint: `go vet ./...`.
 - One test (OU-WI-10): `go test -run '^TestName$' ./pkg/` (add `/Sub$` after the test name for one subtest); the full run stays the CI verdict. A package can be slow: sandbox measured ~240s, one anchored test under a second.
-- Interfaces live in `gungnir`, never here (spec §1).
+- An interface that crosses components lives in `gungnir`, never here (spec §1). A port that only gleipnir's own
+  packages implement and call stays here: `session.Driver` and `session.Starter`, between the session runner and
+  each adapter's driver (agent adapters spec §3.1).
 - Architecture: `docs/architecture.md`.
 
 ## Standards
