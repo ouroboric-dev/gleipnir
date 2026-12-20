@@ -81,6 +81,15 @@ func (d *driver) Command(t gungnir.Task) (runner.Command, error) {
 		return runner.Command{}, fmt.Errorf("pi: %w", err)
 	}
 	env := map[string]string{modelsVar: models, settingsVar: settings}
+	if !a.local {
+		// The key reaches pi through the environment only: models.json names no key, and pi reads this variable for its
+		// openrouter provider.
+		key := a.getenv(KeyVar)
+		if key == "" {
+			return runner.Command{}, fmt.Errorf("pi: %s is not set; use a dedicated OpenRouter key with a credit limit", KeyVar)
+		}
+		env[KeyVar] = key
+	}
 	if t.Output != "" {
 		env[submit.ContractVar] = t.Output
 	}
@@ -96,8 +105,17 @@ func (d *driver) Command(t gungnir.Task) (runner.Command, error) {
 	return runner.Command{Argv: args(t, ref, a.thinking()), Env: env, Stdin: strings.NewReader(t.Prompt)}, nil
 }
 
-// thinking is pi's --thinking level. A local model gets off: the server decides, and pi then sends no thinking field.
-func (a *Agent) thinking() string { return "off" }
+// thinking is pi's --thinking level. A local model gets off: the server decides, and pi then sends no thinking field. An
+// OpenRouter model gets the role's reasoning, high when unset (spec §3.2).
+func (a *Agent) thinking() string {
+	switch {
+	case a.local:
+		return "off"
+	case a.cfg.Reasoning == "":
+		return "high"
+	}
+	return a.cfg.Reasoning
+}
 
 // args is the argv of a session: the script, its name and pi's flags (spec §3.2).
 func args(t gungnir.Task, ref, thinking string) []string {
