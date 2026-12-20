@@ -122,8 +122,7 @@ func TestWhatLaterTasksAddIsRefusedByName(t *testing.T) {
 		model string
 		cfg   Config
 	}{
-		"an OpenRouter model": {"openrouter/x/y", Config{Getenv: func(string) string { return "k" }}},
-		"images":              {localModel, func() Config { c := localConfig(); c.Images = true; return c }()},
+		"images": {localModel, func() Config { c := localConfig(); c.Images = true; return c }()},
 	} {
 		if _, err := New(c.model, c.cfg); err == nil || !strings.HasPrefix(err.Error(), "pi: ") || !strings.Contains(err.Error(), "not yet supported") {
 			t.Errorf("%s: New() error = %v, want pi: ... not yet supported", name, err)

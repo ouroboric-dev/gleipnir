@@ -4,8 +4,8 @@
 // from the environment and points pi at them, and pi is started with its project files, extensions, skills, prompt
 // templates and MCP servers switched off, so a hostile repository finds nothing of its own to load.
 //
-// This package serves a local model (local/<name>); OpenRouter models, read-only roles and images are the next tasks of
-// the plan and are refused by name until they arrive.
+// This package serves a local model (local/<name>) and an OpenRouter model (openrouter/<id>); read-only roles and images
+// are the next task of the plan and are refused by name until they arrive.
 package pi
 
 import (
@@ -84,7 +84,7 @@ var (
 	_ gungnir.ImageReader = (*Agent)(nil)
 )
 
-// New returns the adapter for model: local/<name>, or openrouter/<id> once PI-T04 serves it.
+// New returns the adapter for model: local/<name>, or openrouter/<id>.
 func New(model string, cfg Config) (*Agent, error) {
 	if cfg.Inactivity != nil && *cfg.Inactivity < 0 {
 		return nil, fmt.Errorf("pi: inactivity %v is negative; use 0 to turn the guard off", *cfg.Inactivity)
@@ -107,7 +107,10 @@ func New(model string, cfg Config) (*Agent, error) {
 	if err := checkPrice(model, cfg.Price, false); err != nil {
 		return nil, err
 	}
-	return nil, fmt.Errorf("pi: OpenRouter models are not yet supported")
+	if cfg.Images {
+		return nil, fmt.Errorf("pi: images are not yet supported")
+	}
+	return &Agent{cfg: cfg, model: strings.TrimPrefix(model, "openrouter/")}, nil
 }
 
 // newLocal checks a local model's configuration: the server and its limits, and a price, because the model's own cost
