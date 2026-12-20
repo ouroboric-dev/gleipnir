@@ -37,7 +37,7 @@ func Spec() gagent.Spec {
 		New: func(role schema.Role, env gagent.Env) (gungnir.Agent, error) {
 			p, ok := role.Options["script"].(string)
 			if !ok || p == "" {
-				return nil, fmt.Errorf("options.script: a scripted role needs the path of its script")
+				return nil, fmt.Errorf("scripted: options.script: a scripted role needs the path of its script")
 			}
 			if !filepath.IsAbs(p) {
 				p = filepath.Join(env.ConfigDir, p)

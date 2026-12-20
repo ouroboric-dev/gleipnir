@@ -2,7 +2,6 @@ package claudecode
 
 import (
 	"context"
-	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -45,9 +44,10 @@ func agentWith(inactivity *time.Duration) *Agent {
 	return a
 }
 
-func slowTask(s gungnir.Runner, timeout time.Duration) gungnir.Task {
+func slowTask(t *testing.T, s gungnir.Runner, timeout time.Duration) gungnir.Task {
+	t.Helper()
 	return gungnir.Task{Role: "implementer", Node: "build", Attempt: 1, Prompt: "Build it.", Model: "sonnet",
-		Sandbox: s, TranscriptDir: os.TempDir() + "/claudecode-driver-test", Timeout: timeout}
+		Sandbox: s, TranscriptDir: t.TempDir(), Timeout: timeout}
 }
 
 const toolUseLine = `{"type":"assistant","message":{"id":"msg_1","role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"go test ./..."}}],"usage":{"input_tokens":4}}}`
@@ -59,7 +59,7 @@ func TestClaudeCodeHasNoGuardByDefault(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			s := &slow{lines: []string{initLine}, hold: 10 * limit}
 			s.lines = append(s.lines, okResult)
-			r, err := agentWith(in).Run(context.Background(), slowTask(s, time.Minute))
+			r, err := agentWith(in).Run(context.Background(), slowTask(t, s, time.Minute))
 			if err != nil {
 				t.Fatalf("a session silent for ten times a short limit failed: %v", err)
 			}
@@ -73,7 +73,7 @@ func TestClaudeCodeHasNoGuardByDefault(t *testing.T) {
 func TestClaudeCodeGuardEndsASilentSession(t *testing.T) {
 	s := &slow{lines: []string{initLine}, hold: 10 * time.Second}
 	start := time.Now()
-	_, err := agentWith(dur(150*time.Millisecond)).Run(context.Background(), slowTask(s, time.Minute))
+	_, err := agentWith(dur(150*time.Millisecond)).Run(context.Background(), slowTask(t, s, time.Minute))
 	if err == nil {
 		t.Fatal("a silent session was reported as done")
 	}
@@ -89,7 +89,7 @@ func TestClaudeCodeGuardEndsASilentSession(t *testing.T) {
 }
 
 func TestClaudeCodeNegativeInactivityIsRefused(t *testing.T) {
-	_, err := agentWith(dur(-time.Second)).Run(context.Background(), slowTask(&slow{}, time.Minute))
+	_, err := agentWith(dur(-time.Second)).Run(context.Background(), slowTask(t, &slow{}, time.Minute))
 	want := "claude-code: inactivity -1s is negative; use 0 to turn the guard off"
 	if err == nil || err.Error() != want {
 		t.Errorf("error = %v, want %q", err, want)
@@ -101,7 +101,7 @@ func TestClaudeCodeToolInFlightHoldsTheGuard(t *testing.T) {
 	s := &slow{lines: []string{initLine, toolUseLine}, pause: time.Millisecond}
 	s.hold = 0
 	sb := &toolSandbox{slow: s, silence: 300 * time.Millisecond, rest: []string{toolResultLine, okResult}}
-	r, err := agentWith(dur(100*time.Millisecond)).Run(context.Background(), slowTask(sb, time.Minute))
+	r, err := agentWith(dur(100*time.Millisecond)).Run(context.Background(), slowTask(t, sb, time.Minute))
 	if err != nil {
 		t.Fatalf("a tool in flight did not hold the guard: %v", err)
 	}
@@ -172,7 +172,7 @@ func TestTwoSessionsOfOneAgentShareNothing(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			f := &fake{stdout: initLine + "\n" + assistantLine + "\n" + toolUseLine + "\n" + toolResultLine + "\n" + okResult + "\n"}
-			tk := slowTask(f, time.Minute)
+			tk := slowTask(t, f, time.Minute)
 			tk.MaxTokens = 1000
 			r, err := a.Run(context.Background(), tk)
 			if err != nil || r.Usage.InTok != 3138 {
