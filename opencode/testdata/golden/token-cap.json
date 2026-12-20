@@ -1,0 +1,76 @@
+{
+  "result": null,
+  "error": "opencode: the session used 1050 tokens (input plus output, not cache reads), over its limit of 1000",
+  "error_kind": "token-limit",
+  "error_usage": {
+    "in_tok": 800,
+    "out_tok": 250,
+    "cache_tok": 14000,
+    "turns": 3,
+    "cost_usd": 0.003,
+    "cost_estimated": true
+  },
+  "transcript": "{\"type\":\"step_start\",\"part\":{\"type\":\"step-start\"}}\n{\"type\":\"step_finish\",\"part\":{\"type\":\"step-finish\",\"reason\":\"stop\",\"tokens\":{\"input\":100,\"output\":50,\"reasoning\":0,\"cache\":{\"write\":0,\"read\":5000}},\"cost\":0.001}}\n{\"type\":\"step_finish\",\"part\":{\"type\":\"step-finish\",\"reason\":\"stop\",\"tokens\":{\"input\":200,\"output\":60,\"reasoning\":40,\"cache\":{\"write\":100,\"read\":9000}},\"cost\":0.001}}\n{\"type\":\"step_finish\",\"part\":{\"type\":\"step-finish\",\"reason\":\"stop\",\"tokens\":{\"input\":400,\"output\":100,\"reasoning\":0,\"cache\":{\"write\":0,\"read\":0}},\"cost\":0.001}}\n",
+  "commands": [
+    {
+      "argv": [
+        "opencode",
+        "--version"
+      ],
+      "dir": "",
+      "env": {
+        "OPENCODE_DISABLE_PROJECT_CONFIG": "1"
+      },
+      "stdin": null,
+      "has_deadline": false
+    },
+    {
+      "argv": [
+        "opencode",
+        "run",
+        "--format",
+        "json",
+        "-m",
+        "openrouter/openai/gpt-4o-mini",
+        "--auto"
+      ],
+      "dir": "",
+      "env": {
+        "OPENCODE_CONFIG_CONTENT": {
+          "$schema": "https://opencode.ai/config.json",
+          "autoupdate": false,
+          "permission": {
+            "task": "deny"
+          },
+          "provider": {
+            "openrouter": {
+              "models": {
+                "openai/gpt-4o-mini": {
+                  "options": {
+                    "reasoning": {
+                      "effort": "high"
+                    }
+                  }
+                }
+              },
+              "options": {
+                "apiKey": "{env:OPENROUTER_API_KEY}"
+              }
+            }
+          },
+          "share": "disabled",
+          "small_model": "openrouter/openai/gpt-4o-mini"
+        },
+        "OPENCODE_DISABLE_AUTOUPDATE": "true",
+        "OPENCODE_DISABLE_CLAUDE_CODE": "1",
+        "OPENCODE_DISABLE_EXTERNAL_SKILLS": "1",
+        "OPENCODE_DISABLE_MODELS_FETCH": "true",
+        "OPENCODE_DISABLE_PROJECT_CONFIG": "1",
+        "OPENCODE_DISABLE_SHARE": "true",
+        "OPENROUTER_API_KEY": "or-key-secret"
+      },
+      "stdin": "Review it.",
+      "has_deadline": false
+    }
+  ]
+}

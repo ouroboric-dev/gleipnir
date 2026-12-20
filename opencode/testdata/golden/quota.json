@@ -1,0 +1,83 @@
+{
+  "result": {
+    "status": "failed",
+    "summary": "APIError: Insufficient credits. Add more using https://openrouter.ai/credits (API status 402)",
+    "usage": {
+      "in_tok": 0,
+      "out_tok": 0,
+      "cache_tok": 0,
+      "turns": 0,
+      "cost_usd": 0,
+      "cost_estimated": true
+    },
+    "transcript_file": "review-1.jsonl",
+    "provider": "openrouter",
+    "cli_version": "1.18.32",
+    "failure": "quota",
+    "output": "",
+    "submitted": null
+  },
+  "error": "",
+  "error_kind": "",
+  "error_usage": null,
+  "transcript": "{\"type\":\"error\",\"error\":{\"name\":\"APIError\",\"data\":{\"message\":\"Insufficient credits. Add more using https://openrouter.ai/credits\",\"statusCode\":402}}}\n",
+  "commands": [
+    {
+      "argv": [
+        "opencode",
+        "--version"
+      ],
+      "dir": "",
+      "env": {
+        "OPENCODE_DISABLE_PROJECT_CONFIG": "1"
+      },
+      "stdin": null,
+      "has_deadline": false
+    },
+    {
+      "argv": [
+        "opencode",
+        "run",
+        "--format",
+        "json",
+        "-m",
+        "openrouter/openai/gpt-4o-mini",
+        "--auto"
+      ],
+      "dir": "",
+      "env": {
+        "OPENCODE_CONFIG_CONTENT": {
+          "$schema": "https://opencode.ai/config.json",
+          "autoupdate": false,
+          "provider": {
+            "openrouter": {
+              "models": {
+                "openai/gpt-4o-mini": {
+                  "options": {
+                    "reasoning": {
+                      "effort": "high"
+                    }
+                  }
+                }
+              },
+              "options": {
+                "apiKey": "{env:OPENROUTER_API_KEY}"
+              }
+            }
+          },
+          "share": "disabled",
+          "small_model": "openrouter/openai/gpt-4o-mini"
+        },
+        "OPENCODE_DISABLE_AUTOUPDATE": "true",
+        "OPENCODE_DISABLE_CLAUDE_CODE": "1",
+        "OPENCODE_DISABLE_EXTERNAL_SKILLS": "1",
+        "OPENCODE_DISABLE_MODELS_FETCH": "true",
+        "OPENCODE_DISABLE_PROJECT_CONFIG": "1",
+        "OPENCODE_DISABLE_SHARE": "true",
+        "OPENROUTER_API_KEY": "or-key-secret"
+      },
+      "stdin": "Review it.",
+      "has_deadline": false
+    }
+  ]
+}

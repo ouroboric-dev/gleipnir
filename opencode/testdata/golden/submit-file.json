@@ -1,0 +1,107 @@
+{
+  "result": {
+    "status": "ok",
+    "summary": "Done.",
+    "usage": {
+      "in_tok": 21,
+      "out_tok": 15,
+      "cache_tok": 240,
+      "turns": 3,
+      "cost_usd": 0.000036,
+      "cost_estimated": true
+    },
+    "transcript_file": "review-1.jsonl",
+    "provider": "openrouter",
+    "cli_version": "1.18.32",
+    "failure": "",
+    "output": "Done.",
+    "submitted": "{\"findings\": []}\n"
+  },
+  "error": "",
+  "error_kind": "",
+  "error_usage": null,
+  "transcript": "{\"type\":\"step_start\",\"timestamp\":1,\"sessionID\":\"ses_1\",\"part\":{\"id\":\"p\",\"type\":\"step-start\"}}\n{\"type\":\"tool_use\",\"timestamp\":1,\"sessionID\":\"ses_1\",\"part\":{\"id\":\"p\",\"type\":\"tool\",\"callID\":\"c1\",\"tool\":\"ygg_check\",\"state\":{\"status\":\"completed\",\"input\":{\"file\":\"out/draft.json\"},\"output\":\"accepted: the document is a valid ygg.review/v1\",\"metadata\":{},\"time\":{\"start\":1,\"end\":2}}}}\n{\"type\":\"step_finish\",\"timestamp\":2,\"sessionID\":\"ses_1\",\"part\":{\"id\":\"p\",\"reason\":\"tool-calls\",\"type\":\"step-finish\",\"tokens\":{\"total\":92,\"input\":7,\"output\":5,\"reasoning\":0,\"cache\":{\"write\":0,\"read\":80}},\"cost\":0.00001005}}\n{\"type\":\"step_start\",\"timestamp\":1,\"sessionID\":\"ses_1\",\"part\":{\"id\":\"p\",\"type\":\"step-start\"}}\n{\"type\":\"tool_use\",\"timestamp\":1,\"sessionID\":\"ses_1\",\"part\":{\"id\":\"p\",\"type\":\"tool\",\"callID\":\"c2\",\"tool\":\"ygg_submit\",\"state\":{\"status\":\"completed\",\"input\":{\"file\":\"out/review.json\"},\"output\":\"accepted: the document is a valid ygg.review/v1\",\"metadata\":{},\"time\":{\"start\":1,\"end\":2}}}}\n{\"type\":\"step_finish\",\"timestamp\":2,\"sessionID\":\"ses_1\",\"part\":{\"id\":\"p\",\"reason\":\"tool-calls\",\"type\":\"step-finish\",\"tokens\":{\"total\":92,\"input\":7,\"output\":5,\"reasoning\":0,\"cache\":{\"write\":0,\"read\":80}},\"cost\":0.00001005}}\n{\"type\":\"step_start\",\"timestamp\":1,\"sessionID\":\"ses_1\",\"part\":{\"id\":\"p\",\"type\":\"step-start\"}}\n{\"type\":\"text\",\"timestamp\":1,\"sessionID\":\"ses_1\",\"part\":{\"id\":\"p\",\"type\":\"text\",\"text\":\"Done.\"}}\n{\"type\":\"step_finish\",\"timestamp\":2,\"sessionID\":\"ses_1\",\"part\":{\"id\":\"p\",\"reason\":\"stop\",\"type\":\"step-finish\",\"tokens\":{\"total\":92,\"input\":7,\"output\":5,\"reasoning\":0,\"cache\":{\"write\":0,\"read\":80}},\"cost\":0.00001005}}\n",
+  "commands": [
+    {
+      "argv": [
+        "opencode",
+        "--version"
+      ],
+      "dir": "",
+      "env": {
+        "OPENCODE_DISABLE_PROJECT_CONFIG": "1"
+      },
+      "stdin": null,
+      "has_deadline": false
+    },
+    {
+      "argv": [
+        "opencode",
+        "run",
+        "--format",
+        "json",
+        "-m",
+        "openrouter/openai/gpt-4o-mini",
+        "--auto"
+      ],
+      "dir": "",
+      "env": {
+        "OPENCODE_CONFIG_CONTENT": {
+          "$schema": "https://opencode.ai/config.json",
+          "autoupdate": false,
+          "mcp": {
+            "ygg": {
+              "command": [
+                "/opt/ygg/bin/ygg-submit"
+              ],
+              "environment": {
+                "YGG_OUTPUT_CONTRACT": "ygg.review/v1"
+              },
+              "type": "local"
+            }
+          },
+          "provider": {
+            "openrouter": {
+              "models": {
+                "openai/gpt-4o-mini": {
+                  "options": {
+                    "reasoning": {
+                      "effort": "high"
+                    }
+                  }
+                }
+              },
+              "options": {
+                "apiKey": "{env:OPENROUTER_API_KEY}"
+              }
+            }
+          },
+          "share": "disabled",
+          "small_model": "openrouter/openai/gpt-4o-mini"
+        },
+        "OPENCODE_DISABLE_AUTOUPDATE": "true",
+        "OPENCODE_DISABLE_CLAUDE_CODE": "1",
+        "OPENCODE_DISABLE_EXTERNAL_SKILLS": "1",
+        "OPENCODE_DISABLE_MODELS_FETCH": "true",
+        "OPENCODE_DISABLE_PROJECT_CONFIG": "1",
+        "OPENCODE_DISABLE_SHARE": "true",
+        "OPENROUTER_API_KEY": "or-key-secret"
+      },
+      "stdin": "Review it.",
+      "has_deadline": false
+    },
+    {
+      "argv": [
+        "sh",
+        "-c",
+        "r=$(realpath -e -- \"$1\") \u0026\u0026 b=$(realpath .) \u0026\u0026 case \"$r\" in \"$b\"/out/*) ;; *) exit 3;; esac \u0026\u0026 test -f \"$r\" \u0026\u0026 exec head -c 4194305 -- \"$r\"",
+        "sh",
+        "out/review.json"
+      ],
+      "dir": "",
+      "env": {},
+      "stdin": null,
+      "has_deadline": false
+    }
+  ]
+}
