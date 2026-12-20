@@ -1,0 +1,62 @@
+[
+  {
+    "name": "bare",
+    "contract": "ygg.review/v1",
+    "text": "accepted: the document is a valid ygg.review/v1",
+    "accepted": true
+  },
+  {
+    "name": "note",
+    "contract": "ygg.review/v1",
+    "text": "accepted: the document is a valid ygg.review/v1 (a note)",
+    "accepted": true
+  },
+  {
+    "name": "note-with-parentheses",
+    "contract": "ygg.review/v1",
+    "text": "accepted: the document is a valid ygg.review/v1 (a note (with parentheses))",
+    "accepted": true
+  },
+  {
+    "name": "trailing-newline",
+    "contract": "ygg.review/v1",
+    "text": "accepted: the document is a valid ygg.review/v1\n",
+    "accepted": true
+  },
+  {
+    "name": "newline-in-note",
+    "contract": "ygg.review/v1",
+    "text": "accepted: the document is a valid ygg.review/v1 (a note\nthe errors)",
+    "accepted": false
+  },
+  {
+    "name": "open-parenthesis",
+    "contract": "ygg.review/v1",
+    "text": "accepted: the document is a valid ygg.review/v1 (",
+    "accepted": false
+  },
+  {
+    "name": "note-never-closes",
+    "contract": "ygg.review/v1",
+    "text": "accepted: the document is a valid ygg.review/v1 (a note",
+    "accepted": false
+  },
+  {
+    "name": "text-after-note",
+    "contract": "ygg.review/v1",
+    "text": "accepted: the document is a valid ygg.review/v1 (a note) and more",
+    "accepted": false
+  },
+  {
+    "name": "other-contract",
+    "contract": "ygg.review/v1",
+    "text": "accepted: the document is a valid ygg.plan/v1",
+    "accepted": false
+  },
+  {
+    "name": "unknown-contract",
+    "contract": "ygg.nothing/v1",
+    "text": "unknown contract ygg.nothing/v1",
+    "accepted": false
+  }
+]

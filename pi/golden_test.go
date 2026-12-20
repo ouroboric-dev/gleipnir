@@ -160,7 +160,7 @@ func outcomeOf(ctx context.Context, a *Agent, tk gungnir.Task) goldenOutcome {
 	return o
 }
 
-func TestGoldenPi(t *testing.T) {
+func TestGoldenOutcomes(t *testing.T) {
 	withOutput := func(tk gungnir.Task) gungnir.Task { tk.Output = "ygg.review/v1"; return tk }
 	cases := []struct {
 		name string
@@ -237,6 +237,10 @@ func TestGoldenPi(t *testing.T) {
 			tk := gungnir.Task{Node: "design", Attempt: 1, Prompt: "Design it.", Model: localModel, Sandbox: p, TranscriptDir: t.TempDir(), Timeout: time.Minute}
 			return context.Background(), agentWith(t, dur(150*time.Millisecond)), tk
 		}},
+		{"inactivity-30m", func(t *testing.T) (context.Context, *Agent, gungnir.Task) {
+			f := &fake{stdout: fixture(t, "stream-text.jsonl")}
+			return context.Background(), agentWith(t, dur(30*time.Minute)), task(f, t)
+		}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -261,7 +265,7 @@ func TestEveryGoldenFileHasACase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(entries) != 17 {
-		t.Errorf("%d golden files, want 17: one for each case of TestGoldenPi", len(entries))
+	if len(entries) != 18 {
+		t.Errorf("%d golden files, want 18: one for each case of TestGoldenOutcomes", len(entries))
 	}
 }

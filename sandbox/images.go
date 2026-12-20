@@ -161,24 +161,8 @@ func (d *Driver) build(ctx context.Context, stack string, nodePulled bool) (Imag
 		return Images{}, err
 	}
 	defer os.RemoveAll(ctxDir)
-	for name, body := range map[string]string{"Containerfile": containerfile, "managed-settings.json": managedSettings, "ygg-submit.mjs": submitScript, "ygg-check-result.mjs": checkResultScript, "pi-bridge.js": piBridge} {
-		if err := os.WriteFile(filepath.Join(ctxDir, name), []byte(body), 0o644); err != nil {
-			return Images{}, err
-		}
-	}
-	if err := os.Mkdir(filepath.Join(ctxDir, "schemas"), 0o755); err != nil {
+	if err := writeBuildContext(ctxDir); err != nil {
 		return Images{}, err
-	}
-	if err := writeSchemas(filepath.Join(ctxDir, "schemas")); err != nil {
-		return Images{}, err
-	}
-	if err := os.Mkdir(filepath.Join(ctxDir, "submit"), 0o755); err != nil {
-		return Images{}, err
-	}
-	for name, body := range map[string]string{"package.json": submitPackage, "package-lock.json": submitLock} {
-		if err := os.WriteFile(filepath.Join(ctxDir, "submit", name), []byte(body), 0o644); err != nil {
-			return Images{}, err
-		}
 	}
 	for _, base := range []string{NodeImage, stack} {
 		if base == NodeImage && nodePulled {
@@ -196,10 +180,7 @@ func (d *Driver) build(ctx context.Context, stack string, nodePulled bool) (Imag
 		}
 	}
 	args := func(target, tag string) []string {
-		return []string{"build", "--pull=never", "--target", target, "-t", tag, "-f", filepath.Join(ctxDir, "Containerfile"),
-			"--build-arg", "NODE_IMAGE=" + NodeImage, "--build-arg", "STACK_IMAGE=" + stack,
-			"--build-arg", "CLAUDE_CODE_VERSION=" + ClaudeCode, "--build-arg", "OPENCODE_VERSION=" + OpenCode, "--build-arg", "PI_VERSION=" + Pi,
-			"--build-arg", "GITLEAKS_VERSION=" + GitleaksVersion, "--build-arg", "GITLEAKS_SHA256=" + GitleaksSHA256, ctxDir}
+		return buildArgs(target, tag, ctxDir, stack)
 	}
 	for _, b := range []struct{ target, tag string }{{"fw", imgs.Firewall}, {"work", imgs.Work}} {
 		if _, err := d.run(ctx, d.Podman, args(b.target, b.tag)...); err != nil {
@@ -207,4 +188,36 @@ func (d *Driver) build(ctx context.Context, stack string, nodePulled bool) (Imag
 		}
 	}
 	return imgs, nil
+}
+
+// writeBuildContext writes the files the Containerfile copies into dir.
+func writeBuildContext(dir string) error {
+	for name, body := range map[string]string{"Containerfile": containerfile, "managed-settings.json": managedSettings, "ygg-submit.mjs": submitScript, "ygg-check-result.mjs": checkResultScript, "pi-bridge.js": piBridge} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+			return err
+		}
+	}
+	if err := os.Mkdir(filepath.Join(dir, "schemas"), 0o755); err != nil {
+		return err
+	}
+	if err := writeSchemas(filepath.Join(dir, "schemas")); err != nil {
+		return err
+	}
+	if err := os.Mkdir(filepath.Join(dir, "submit"), 0o755); err != nil {
+		return err
+	}
+	for name, body := range map[string]string{"package.json": submitPackage, "package-lock.json": submitLock} {
+		if err := os.WriteFile(filepath.Join(dir, "submit", name), []byte(body), 0o644); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// buildArgs is the podman build command line of one Containerfile target, built from the context dir.
+func buildArgs(target, tag, dir, stack string) []string {
+	return []string{"build", "--pull=never", "--target", target, "-t", tag, "-f", filepath.Join(dir, "Containerfile"),
+		"--build-arg", "NODE_IMAGE=" + NodeImage, "--build-arg", "STACK_IMAGE=" + stack,
+		"--build-arg", "CLAUDE_CODE_VERSION=" + ClaudeCode, "--build-arg", "OPENCODE_VERSION=" + OpenCode, "--build-arg", "PI_VERSION=" + Pi,
+		"--build-arg", "GITLEAKS_VERSION=" + GitleaksVersion, "--build-arg", "GITLEAKS_SHA256=" + GitleaksSHA256, dir}
 }
