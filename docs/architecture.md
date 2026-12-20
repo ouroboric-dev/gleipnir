@@ -14,6 +14,25 @@ The harness: agent adapters, the devcontainer sandbox driver, policies and the c
 
 - Turns a task into an agent session: assembles context, calls the adapter (`claude-code`,
   `opencode` or `scripted`) and captures usage.
+- Runs every agent session in one place, the `session` package (agent adapters spec §3). An adapter is a spec plus a
+  driver. The driver builds the command, reads each output line and turns the whole stream into the result. The
+  runner, `session.Run`, owns the rest, in this order: it refuses a task with no sandbox and bounds the context by the
+  task's timeout; it asks the driver for the command, so a refused task leaves no transcript; it opens the transcript
+  (mode 0750 folder, at most 16 MiB kept) and, if the driver is a `session.Starter`, calls `Start`; it runs the command
+  in the sandbox and watches each line for the token cap, the turn cap and the silence guard; it picks the failure
+  by a fixed order (token cap, silence, turn cap, infra or agent, truncated stream) and then asks the driver's `Finish`.
+  `session.Driver` and `session.Starter` are the port; an adapter implements them and nothing else.
+- Holds the silence guard while a tool runs. A driver reports `ToolStart` and `ToolEnd` on a line; while one or more
+  tools are in flight the timer is held, and it starts again, from the full limit, when the last tool ends. An adapter
+  whose tool never signals a start (`opencode` does not) is guarded on output alone. `session.ParseInactivity` reads a
+  role's `inactivity` (30 seconds to 1 hour).
+- Lists the adapters in `adapters.All`, in the order `claude-code`, `opencode`, `scripted`. Each entry is the adapter's
+  `Spec()`: its name, how to build it from a role, and what it is (paid, local, sandbox only, firewall hosts, the shape
+  of its `options:`). A new adapter is a new package with a spec and a driver, and one entry in the list.
+- Guards a `claude-code` session against silence when its role sets `inactivity` (`Agent.Inactivity`). It is off
+  unless the role sets it; a pointer to 0 or no value means no guard. The runner applies it, and holds it while a tool
+  runs.
+- Reads the script of a `scripted` role from its `options.script`, the path of the script file.
 - The `opencode` adapter names a reasoning effort on every request of a role: `Config.Reasoning` is `low`,
   `medium` or `high`, and unset means `high`. `off` names none, so the model runs on its own default effort;
   deepseek-v4-flash took its prompt for an empty message in that state (v0-H17). Another value is an error from
@@ -66,8 +85,8 @@ The harness: agent adapters, the devcontainer sandbox driver, policies and the c
   reported as any session at its cap: `turn-limit`, `ok` after a valid `submit`, or `ok` without `Output`. The cap
   counts the steps opencode prints. It does not count the request opencode makes for a session's title, a request
   it retries before a step starts, or a session that a shell command of the leaf starts.
-- Ends an `opencode` session that goes silent (UI-D11). The adapter measures the time since the last write on the
-  session's output stream; any output, even a part of a line, restarts it. Past `Config.Inactivity` (default 5
+- Ends an `opencode` session that goes silent (UI-D11). The runner applies the guard for the adapter and measures the
+  time since the last write on the session's output stream; any output, even a part of a line, restarts it. Past `Config.Inactivity` (default 5
   minutes; a pointer to 0 turns the guard off; a negative time is refused by `New`) it ends the session as it does at
   the turn cap, and reports a `SessionError` of kind `agent` that says `no output for <time>`, so the caller counts a
   failed attempt. A silent session had burned 45 minutes, to the node's timeout, in the dry run of the design stage.
