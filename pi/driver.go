@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"regexp"
 	"strconv"
@@ -66,11 +65,13 @@ func (d *driver) Command(t gungnir.Task) (runner.Command, error) {
 	if t.Model != "" && t.Model != ref {
 		return runner.Command{}, fmt.Errorf("pi: the task's model %q isn't the adapter's %q", t.Model, ref)
 	}
-	if t.ReadOnly {
-		return runner.Command{}, errors.New("pi: read-only roles are not yet supported")
-	}
 	if len(t.Images) > 0 {
-		return runner.Command{}, errors.New("pi: images are not yet supported")
+		if err := t.CheckImages(); err != nil {
+			return runner.Command{}, fmt.Errorf("pi: %w", err)
+		}
+		if !a.cfg.Images {
+			return runner.Command{}, fmt.Errorf("pi: the task has images and the role's model %s does not read images: set images: true on the role, or choose a model that does", ref)
+		}
 	}
 	models, err := a.modelsJSON()
 	if err != nil {
@@ -120,6 +121,9 @@ func (a *Agent) thinking() string {
 // args is the argv of a session: the script, its name and pi's flags (spec §3.2).
 func args(t gungnir.Task, ref, thinking string) []string {
 	tools := "read,bash,edit,write,grep,find,ls"
+	if t.ReadOnly {
+		tools = "read,grep,find,ls"
+	}
 	if t.Output != "" {
 		tools += ",ygg_submit,ygg_check"
 	}
@@ -128,6 +132,11 @@ func args(t gungnir.Task, ref, thinking string) []string {
 		"--no-mcp", "--no-approve", "--model", ref, "--thinking", thinking, "--tools", tools}
 	if t.Output != "" {
 		argv = append(argv, "-e", bridge)
+	}
+	// One @file for each image, in order, after the flags: pi resolves each from its working folder (the session's) and
+	// puts the picture in the first message. A path that CheckImages passed never starts with a dash.
+	for _, p := range t.Images {
+		argv = append(argv, "@"+p)
 	}
 	return argv
 }
