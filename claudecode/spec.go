@@ -3,20 +3,20 @@ package claudecode
 import (
 	"os"
 
-	"github.com/ouroboric-dev/gleipnir/session"
+	sess "github.com/ouroboric-dev/gleipnir/session"
 	"github.com/ouroboric-dev/gungnir"
-	"github.com/ouroboric-dev/gungnir/agent"
+	gagent "github.com/ouroboric-dev/gungnir/agent"
 	"github.com/ouroboric-dev/gungnir/schema"
 )
 
 // Spec describes the claude-code adapter.
-func Spec() agent.Spec {
-	return agent.Spec{
+func Spec() gagent.Spec {
+	return gagent.Spec{
 		Name: "claude-code",
-		New: func(role schema.Role, env agent.Env) (gungnir.Agent, error) {
+		New: func(role schema.Role, env gagent.Env) (gungnir.Agent, error) {
 			a := &Agent{Getenv: env.Getenv}
 			if role.Inactivity != "" {
-				d, err := session.ParseInactivity(role.Inactivity)
+				d, err := sess.ParseInactivity(role.Inactivity)
 				if err != nil {
 					return nil, err
 				}
@@ -28,7 +28,7 @@ func Spec() agent.Spec {
 		SandboxOnly: true,
 		Hosts:       func(schema.Role) []string { return Hosts },
 		// Doctor's warnings are "<what>: <message>"; odin prints each at the step that owns <what>.
-		Doctor: func(_ schema.Role, env agent.Env) []string {
+		Doctor: func(_ schema.Role, env gagent.Env) []string {
 			get := env.Getenv
 			if get == nil {
 				get = os.Getenv

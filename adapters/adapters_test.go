@@ -93,7 +93,7 @@ func spec(t *testing.T, name string) agent.Spec {
 
 func TestNewBuildsEachAdapter(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "s.yaml"), []byte("steps:\n  n:\n    - result: { status: ok, summary: done }\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "s.yaml"), []byte("steps:\n  n:\n    - result: { status: ok, summary: done }\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	roles := []schema.Role{
@@ -147,10 +147,10 @@ type fakeRunner struct{}
 
 func (fakeRunner) Run(_ context.Context, c gungnir.Cmd) (gungnir.ExecResult, error) {
 	if c.Argv[1] == "--version" {
-		c.Stdout.Write([]byte("1.18.32\n"))
+		_, _ = c.Stdout.Write([]byte("1.18.32\n"))
 		return gungnir.ExecResult{}, nil
 	}
-	c.Stdout.Write([]byte(`{"type":"text","sessionID":"s","part":{"type":"text","text":"ok"}}` + "\n" +
+	_, _ = c.Stdout.Write([]byte(`{"type":"text","sessionID":"s","part":{"type":"text","text":"ok"}}` + "\n" +
 		`{"type":"step_finish","sessionID":"s","part":{"type":"step-finish","reason":"stop","tokens":{"total":2000000,"input":1000000,"output":1000000,"reasoning":0,"cache":{"write":0,"read":0}},"cost":0}}` + "\n"))
 	return gungnir.ExecResult{}, nil
 }
