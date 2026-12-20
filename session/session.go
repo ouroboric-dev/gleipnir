@@ -17,13 +17,15 @@ import (
 	"github.com/ouroboric-dev/gungnir"
 )
 
-// Driver is what an adapter supplies for one session.
+// Driver is what an adapter supplies for one session. A Driver value serves one session; an adapter makes a new one for
+// each Run.
 type Driver interface {
 	// Command is what the sandbox runs. The runner adds nothing to Env. An error refuses the task before anything
 	// starts, and is returned as it is.
 	Command(t gungnir.Task) (Command, error)
 	// Observe is called once for each line of the session's standard output, in order, without its newline. A line
-	// longer than the stream limit, and an unfinished last line, are never observed.
+	// longer than the stream limit, and an unfinished last line, are never observed. The slice is valid only during the
+	// call: a driver that keeps the line must copy it.
 	Observe(line []byte) Signal
 	// Usage reads what a stream used so far; it is called on a stream that may end mid-line, and on failures.
 	Usage(stream []byte) gungnir.Usage

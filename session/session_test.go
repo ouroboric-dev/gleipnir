@@ -79,13 +79,16 @@ type step struct {
 }
 
 // fakeRunner is a sandbox that plays a script. Once its context ends it stops, as the sandbox kills the command, unless
-// deaf: then it plays on, as a tool whose output is still in the pipe. A set fail is returned whatever happened.
+// deaf: then it plays on, as a tool whose output is still in the pipe. A set fail is returned whatever happened. With
+// selfExit it ends by itself, with no error, even when its context ended: a command that finished as it was stopped.
 type fakeRunner struct {
 	clock *fakeClock
 	steps []step
 	exit  int
 	fail  error
 	deaf  bool
+	// selfExit: the command ends by itself, with its exit code and no error, whatever its context
+	selfExit bool
 
 	calls int
 	got   gungnir.Cmd
@@ -118,6 +121,9 @@ func (r *fakeRunner) Run(ctx context.Context, c gungnir.Cmd) (gungnir.ExecResult
 	}
 	if r.fail != nil {
 		return gungnir.ExecResult{ExitCode: r.exit}, r.fail
+	}
+	if r.selfExit {
+		return gungnir.ExecResult{ExitCode: r.exit}, nil
 	}
 	if ctx.Err() != nil {
 		return gungnir.ExecResult{ExitCode: 137}, ctx.Err()
@@ -565,7 +571,8 @@ func TestFailureOrder(t *testing.T) {
 		parent bool // the parent context ends during the session
 		kind   gungnir.FailureKind
 		text   string
-		ok     bool // the driver's result comes back
+		ok     bool   // the driver's result comes back
+		halted string // a stop the session must have had once
 	}{
 		{name: "token cap", steps: []step{{out: "tok=11\n"}},
 			kind: gungnir.FailureTokenLimit, text: "fake: the session used 11 tokens (input plus output, not cache reads), over its limit of 10"},
@@ -586,6 +593,8 @@ func TestFailureOrder(t *testing.T) {
 			setup: func(f *fixture) { f.runner.deaf = true },
 			kind:  gungnir.FailureAgent, text: "fake: context canceled"},
 		{name: "turn cap", steps: []step{{out: "cap\n"}}, ok: true},
+		{name: "turn cap on the last line, then the command exits by itself", steps: []step{{out: "a\n"}, {out: "cap\n"}},
+			setup: func(f *fixture) { f.runner.selfExit = true }, ok: true, halted: "turn cap"},
 		{name: "turn cap with the parent done", steps: []step{{out: "cap\n"}}, parent: true,
 			kind: gungnir.FailureAgent, text: "fake: context canceled"},
 		{name: "turn cap with another sandbox error", steps: []step{{out: "cap\n"}},
@@ -623,6 +632,9 @@ func TestFailureOrder(t *testing.T) {
 			stream := []byte(nil)
 			for _, s := range steps {
 				stream = append(stream, s.out...)
+			}
+			if tc.halted != "" && f.halts.count(tc.halted) != 1 {
+				t.Errorf("%s stops = %d, want 1", tc.halted, f.halts.count(tc.halted))
 			}
 			if tc.ok {
 				if err != nil {
