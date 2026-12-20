@@ -1,3 +1,10 @@
+---
+title: "Spike LX-T16: does OpenCode's stream mark a compaction?"
+status: accepted
+date: 2026-12-17
+style: reference
+---
+
 # Spike LX-T16: does OpenCode's stream mark a compaction?
 
 Verdict: **a marker exists.** Observed on OpenCode 1.18.32 (the engine's pin), a local model, `opencode run --format json --thinking --auto`.
