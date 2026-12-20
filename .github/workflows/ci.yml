@@ -14,7 +14,7 @@ jobs:
     timeout-minutes: 15
     container:
       image: >-
-        public.ecr.aws/docker/library/golang:1.26.12-bookworm@sha256:3b99e9aac875be108f84977411858dff8155b1ee26f154a4c025139f7b3353ff
+        ghcr.io/ouroboric-dev/mirror/golang:1.26.12-bookworm@sha256:3b99e9aac875be108f84977411858dff8155b1ee26f154a4c025139f7b3353ff
     env:
       GOWORK: "off"
       GOTOOLCHAIN: local
