@@ -189,6 +189,11 @@ type event struct {
 	FinalError string `json:"finalError"`
 }
 
+// errored says that the event holds an assistant message that ended in an error. Observe reads line by line and cannot
+// see the auto_retry_start that follows, so no errored turn is counted: a retried one is no turn of the work, and one
+// that ends the session (its retries used up) fails the session whatever its turn count.
+func (e event) errored() bool { return e.Message != nil && e.Message.StopReason == "error" }
+
 // decode reads one line as an event; ok is false for anything that is not a JSON object.
 func decode(line []byte) (e event, ok bool) {
 	line = bytes.TrimSpace(line)
@@ -241,6 +246,9 @@ func (d *driver) Observe(line []byte) runner.Signal {
 			return runner.Signal{Tokens: u.Input + u.Output + u.CacheWrite}
 		}
 	case e.Type == "turn_end":
+		if e.errored() {
+			return runner.Signal{} // a failed attempt: pi retries it, and a retry is no turn of the work
+		}
 		d.turnEnds++
 		s := runner.Signal{Turn: true}
 		// A turn at or over the cap that called a tool is followed by another one: pi asks again for as long as the model
@@ -290,7 +298,9 @@ func parse(stream []byte) (p parsed, err error) {
 		case e.Type == "agent_settled":
 			p.settled = true
 		case e.Type == "turn_end":
-			p.turnEnds++
+			if !e.errored() {
+				p.turnEnds++
+			}
 		case e.Type == "compaction_start":
 			inCompaction = true
 			p.compactions++
@@ -309,7 +319,9 @@ func parse(stream []byte) (p parsed, err error) {
 			if inCompaction {
 				continue // the harness's own call: its tokens were spent, but it is no turn and no answer
 			}
-			p.turns++
+			if !e.errored() {
+				p.turns++
+			}
 			ev := e
 			p.last = &ev
 			if txt := e.text(); strings.TrimSpace(txt) != "" {

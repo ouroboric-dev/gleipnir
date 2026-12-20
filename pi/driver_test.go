@@ -650,3 +650,30 @@ func TestOutputOfAFailedStartIsTheSandboxsFailure(t *testing.T) {
 		t.Errorf("err = %v (kind %s), want an infra failure", err, gungnir.FailureOf(err))
 	}
 }
+
+// turnEndError is the turn_end pi prints for an attempt that failed: its message has the stop reason "error".
+func turnEndError() string {
+	return line(map[string]any{"type": "turn_end", "message": map[string]any{"role": "assistant", "stopReason": "error"}, "toolResults": []any{}})
+}
+
+// A retried error is no turn: pi prints a turn_end for each failed attempt, and the retries must not use up the cap.
+func TestARetriedErrorIsNoTurn(t *testing.T) {
+	d := newDriver(localAgent(t), gungnir.Task{MaxTurns: 2})
+	if s := d.Observe([]byte(turnEndError())); s.Turn || s.TurnCap {
+		t.Errorf("an errored turn end said %+v, want no turn", s)
+	}
+	if s := d.Observe([]byte(turnEnd(1))); !s.Turn {
+		t.Errorf("a turn end without an error said %+v, want a turn", s)
+	}
+	retry := []string{assistantError("500: server_error"), turnEndError(), `{"type":"auto_retry_start","attempt":1,"maxAttempts":3,"delayMs":1,"errorMessage":"500"}`}
+	l := &live{turn: playing(toolTurn(), retry, closingTurn())}
+	r, err := runLive(t, l, func(tk *gungnir.Task) { tk.Output = "" })
+	if err != nil || r.Status != gungnir.StatusOK || r.Usage.Turns != 2 || r.Summary != "Closing answer." || l.asked != 3 {
+		t.Errorf("Run = %+v, %v after %d turns; want ok with 2 turns, the retry not halted", r, err, l.asked)
+	}
+	// The stream is counted the same way after the session: Usage and the turn limit of Finish.
+	stream := lines(append(append(toolTurn(), retry...), closingTurn()...)...)
+	if got := newDriver(localAgent(t), gungnir.Task{}).Usage([]byte(stream)); got.Turns != 2 {
+		t.Errorf("Usage.Turns = %d, want 2", got.Turns)
+	}
+}
