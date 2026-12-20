@@ -53,22 +53,25 @@ func TestCapabilityTable(t *testing.T) {
 		if got := All.SandboxOnly(c.name); got != c.only {
 			t.Errorf("%s: SandboxOnly = %v, want %v", c.name, got, c.only)
 		}
-		if s.Options != nil {
-			t.Errorf("%s: Options is set, want none", c.name)
+		if (s.Options != nil) != (c.name == "scripted") {
+			t.Errorf("%s: Options = %v, want one only for scripted", c.name, s.Options)
 		}
 	}
 }
 
 func TestHostsOfEachAdapter(t *testing.T) {
-	for role, want := range map[schema.Role][]string{
-		{Agent: "claude-code", Model: "sonnet"}:      {"api.anthropic.com"},
-		{Agent: "opencode", Model: "openrouter/x/y"}: {"openrouter.ai"},
-		{Agent: "opencode", Model: "local/qwen"}:     nil,
-		{Agent: "scripted"}:                          nil,
-		{Agent: "claude-code", Model: "local/qwen"}:  nil,
+	for _, c := range []struct {
+		role schema.Role
+		want []string
+	}{
+		{schema.Role{Agent: "claude-code", Model: "sonnet"}, []string{"api.anthropic.com"}},
+		{schema.Role{Agent: "opencode", Model: "openrouter/x/y"}, []string{"openrouter.ai"}},
+		{schema.Role{Agent: "opencode", Model: "local/qwen"}, nil},
+		{schema.Role{Agent: "scripted"}, nil},
+		{schema.Role{Agent: "claude-code", Model: "local/qwen"}, nil},
 	} {
-		if got := agent.Hosts(All, role); !slices.Equal(got, want) {
-			t.Errorf("Hosts(%+v) = %v, want %v", role, got, want)
+		if got := agent.Hosts(All, c.role); !slices.Equal(got, c.want) {
+			t.Errorf("Hosts(%+v) = %v, want %v", c.role, got, c.want)
 		}
 	}
 }
@@ -99,8 +102,8 @@ func TestNewBuildsEachAdapter(t *testing.T) {
 	roles := []schema.Role{
 		{Agent: "claude-code", Model: "sonnet"},
 		{Agent: "opencode", Model: "openrouter/x/y"},
-		{Agent: "scripted", Script: "s.yaml"},
-		{Agent: "scripted", Script: filepath.Join(dir, "s.yaml")},
+		{Agent: "scripted", Options: map[string]any{"script": "s.yaml"}},
+		{Agent: "scripted", Options: map[string]any{"script": filepath.Join(dir, "s.yaml")}},
 	}
 	for _, r := range roles {
 		a, err := spec(t, r.Agent).New(r, agent.Env{ConfigDir: dir})
@@ -111,7 +114,7 @@ func TestNewBuildsEachAdapter(t *testing.T) {
 			t.Errorf("Name() = %q, want %q", a.Name(), r.Agent)
 		}
 	}
-	if _, err := spec(t, "scripted").New(schema.Role{Agent: "scripted", Script: "missing.yaml"}, agent.Env{ConfigDir: dir}); err == nil {
+	if _, err := spec(t, "scripted").New(schema.Role{Agent: "scripted", Options: map[string]any{"script": "missing.yaml"}}, agent.Env{ConfigDir: dir}); err == nil {
 		t.Error("a missing script was accepted")
 	}
 }
@@ -238,5 +241,52 @@ func TestDoctorWarnings(t *testing.T) {
 	}
 	if spec(t, "scripted").Doctor != nil {
 		t.Error("scripted has a Doctor")
+	}
+}
+
+func TestAScriptedRoleTakesItsScriptFromOptions(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "s.yaml"), []byte("steps:\n  n:\n    - result: { status: ok, summary: done }\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := schema.Role{Agent: "scripted", Options: map[string]any{"script": "s.yaml"}}
+	a, err := spec(t, "scripted").New(r, agent.Env{ConfigDir: dir})
+	if err != nil {
+		t.Fatalf("New = %v", err)
+	}
+	if a.Name() != "scripted" {
+		t.Errorf("Name() = %q", a.Name())
+	}
+	for _, bad := range []schema.Role{{Agent: "scripted"}, {Agent: "scripted", Options: map[string]any{"script": 3}}} {
+		_, err := spec(t, "scripted").New(bad, agent.Env{ConfigDir: dir})
+		if err == nil || !strings.Contains(err.Error(), "options.script") {
+			t.Errorf("New(%+v) error = %v, want one naming options.script", bad.Options, err)
+		}
+	}
+}
+
+func TestCheckOptionsHoldsEachRoleToItsAdapter(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		role schema.Role
+		want string
+	}{
+		{"fine", schema.Role{Agent: "scripted", Options: map[string]any{"script": "s.yaml"}}, ""},
+		{"no script", schema.Role{Agent: "scripted"}, "options: missing script"},
+		{"unknown key", schema.Role{Agent: "scripted", Options: map[string]any{"script": "s.yaml", "x": 1}}, `options: unknown key "x"`},
+		{"claude-code", schema.Role{Agent: "claude-code", Options: map[string]any{"x": 1}}, `claude-code takes no options (got "x")`},
+		{"opencode", schema.Role{Agent: "opencode", Options: map[string]any{"x": 1}}, `opencode takes no options (got "x")`},
+		{"none needed", schema.Role{Agent: "opencode"}, ""},
+	} {
+		err := All.CheckOptions(c.role)
+		if c.want == "" {
+			if err != nil {
+				t.Errorf("%s: %v", c.name, err)
+			}
+			continue
+		}
+		if err == nil || err.Error() != c.want {
+			t.Errorf("%s: error = %v, want %q", c.name, err, c.want)
+		}
 	}
 }
