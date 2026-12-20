@@ -15,14 +15,13 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
-	"sync/atomic"
+	"time"
 	"unicode/utf8"
 
-	"github.com/ouroboric-dev/gleipnir/bounded"
 	"github.com/ouroboric-dev/gleipnir/failure"
+	runner "github.com/ouroboric-dev/gleipnir/session"
 	"github.com/ouroboric-dev/gleipnir/submit"
 	"github.com/ouroboric-dev/gungnir"
 )
@@ -46,6 +45,10 @@ var Hosts = []string{"api.anthropic.com"}
 type Agent struct {
 	// Getenv reads the host's environment; os.Getenv by default. Tests set it.
 	Getenv func(string) string
+
+	// Inactivity is how long a session may print no event before the adapter ends it. Nil, or a pointer to 0, means
+	// no guard; a negative time is refused by Run.
+	Inactivity *time.Duration
 }
 
 var _ gungnir.Agent = (*Agent)(nil)
@@ -159,106 +162,16 @@ func Args(t gungnir.Task) []string {
 	return args
 }
 
-// Run runs one session in the task's sandbox and reports how it ended and what it used.
+// Run runs one session in the task's sandbox, on the shared session runner, and reports how it ended and what it used.
+// Each session has a driver of its own.
 func (a *Agent) Run(ctx context.Context, t gungnir.Task) (gungnir.Result, error) {
-	if t.Sandbox == nil {
-		return gungnir.Result{}, gungnir.ErrNoSandbox
-	}
-	var stdin io.Reader = strings.NewReader(t.Prompt)
-	if len(t.Images) > 0 {
-		msg, err := firstMessage(t)
-		if err != nil {
-			return gungnir.Result{}, err
-		}
-		stdin = bytes.NewReader(append(msg, '\n'))
-	}
-	env := map[string]string{}
-	for _, k := range t.EnvAllowlist {
-		if slices.Contains(refused, k) {
-			return gungnir.Result{}, fmt.Errorf("claude-code: %s is never passed to a session: it would bill per token or change who is billed", k)
-		}
-		if v := a.getenv(k); v != "" {
-			env[k] = v
+	var limit time.Duration
+	if a.Inactivity != nil {
+		if limit = *a.Inactivity; limit < 0 {
+			return gungnir.Result{}, fmt.Errorf("claude-code: inactivity %v is negative; use 0 to turn the guard off", limit)
 		}
 	}
-	tok := a.getenv(TokenVar)
-	if tok == "" {
-		return gungnir.Result{}, fmt.Errorf("claude-code: %s is not set; make one with claude setup-token and put it in the environment of ygg", TokenVar)
-	}
-	env[TokenVar] = tok
-	if t.Timeout > 0 {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, t.Timeout)
-		defer cancel()
-	}
-	ctx, stop := context.WithCancel(ctx)
-	defer stop()
-	transcript, closeT, err := openTranscript(t)
-	if err != nil {
-		return gungnir.Result{}, err
-	}
-	defer closeT()
-	out, errOut := bounded.NewBuffer(maxStream), bounded.NewBuffer(maxStream)
-	tw := bounded.NewWriter(transcript, int64(maxStream))
-	// The session's tokens are added up as its messages arrive; the first message that takes them over
-	// the limit ends the session, as a timeout does: its context is cancelled and the sandbox kills the command.
-	var live tally
-	var over atomic.Bool
-	watch := bounded.NewLineWriter(func(line []byte) {
-		live.add(line)
-		if u := live.usage(); t.MaxTokens > 0 && u.InTok+u.OutTok > int64(t.MaxTokens) && !over.Swap(true) {
-			stop()
-		}
-	}, maxStream)
-	res, err := t.Sandbox.Run(ctx, gungnir.Cmd{Argv: Args(t), Env: env, Stdin: stdin,
-		Stdout: io.MultiWriter(out, tw, watch), Stderr: errOut})
-	used := partialUsage(out.Bytes())
-	if over.Load() {
-		return gungnir.Result{}, &gungnir.SessionError{Kind: gungnir.FailureTokenLimit, Usage: used,
-			Err: fmt.Errorf("claude-code: the session used %d tokens (input plus output, not cache reads), over its limit of %d", used.InTok+used.OutTok, t.MaxTokens)}
-	}
-	if err != nil {
-		// A session the timeout or the operator ended is the agent's; any other failure to run the
-		// command is the sandbox's (spec §12).
-		kind := gungnir.FailureInfra
-		if ctx.Err() != nil {
-			kind = gungnir.FailureAgent
-		}
-		return gungnir.Result{}, &gungnir.SessionError{Kind: kind, Err: fmt.Errorf("claude-code: %w", err), Usage: used}
-	}
-	if out.Truncated() || tw.Truncated() {
-		return gungnir.Result{}, &gungnir.SessionError{Kind: gungnir.FailureAgent, Usage: used,
-			Err: fmt.Errorf("claude-code: the session wrote more than %d MiB of output", maxStream>>20)}
-	}
-	r, end, seen, err := parse(bytes.NewReader(out.Bytes()))
-	if err != nil {
-		return gungnir.Result{}, &gungnir.SessionError{Kind: unfinished(seen, res.ExitCode, string(errOut.Bytes())), Usage: used,
-			Err: fmt.Errorf("claude-code: %w (exit %d; stderr: %s)", err, res.ExitCode, tail(string(errOut.Bytes())))}
-	}
-	r.TranscriptPath = transcriptPath(t)
-	r.Provider = "anthropic"
-	if t.Output != "" {
-		// A read failure is an error, not a nil Submitted: Result has no field to say why, and Odin would repair
-		// blind. The session's usage goes with it.
-		if r.Submitted, err = lastSubmit(ctx, t, out.Bytes()); err != nil {
-			return gungnir.Result{}, &gungnir.SessionError{Kind: gungnir.FailureAgent, Usage: r.Usage, Err: fmt.Errorf("claude-code: %w", err)}
-		}
-		// A session stopped at its cap handed its output back if it submitted a valid one before, and is a success, as
-		// in opencode; without one it is a turn limit. The result event of error_max_turns holds no text, so the last
-		// thing the session said is its output, or its notes.
-		if end.maxTurns && t.MaxTurns > 0 {
-			r.Output = strings.TrimSpace(end.last)
-			if r.Submitted != nil {
-				r.Status, r.Failure, r.Summary = gungnir.StatusOK, "", clip(end.last)
-			} else {
-				r = failure.TurnLimit(r, t.MaxTurns)
-			}
-			if err := r.Validate(); err != nil {
-				return gungnir.Result{}, &gungnir.SessionError{Kind: gungnir.FailureAgent, Usage: r.Usage, Err: fmt.Errorf("claude-code: %w", err)}
-			}
-		}
-	}
-	return r, nil
+	return runner.Run(ctx, t, newDriver(a), runner.Options{Name: "claude-code", Inactivity: limit, MaxStream: maxStream})
 }
 
 // lastSubmit is the output document of the last submit call of the stream that its tool result accepted, or nil.
@@ -341,28 +254,6 @@ func unfinished(seen bool, exit int, stderr string) gungnir.FailureKind {
 		return gungnir.FailureTransient
 	}
 	return gungnir.FailureAgent
-}
-
-func transcriptPath(t gungnir.Task) string {
-	if t.TranscriptDir == "" {
-		return ""
-	}
-	return filepath.Join(t.TranscriptDir, fmt.Sprintf("%s-%d.jsonl", t.Node, t.Attempt))
-}
-
-func openTranscript(t gungnir.Task) (io.Writer, func(), error) {
-	p := transcriptPath(t)
-	if p == "" {
-		return io.Discard, func() {}, nil
-	}
-	if err := os.MkdirAll(t.TranscriptDir, 0o755); err != nil {
-		return nil, nil, err
-	}
-	f, err := os.Create(p)
-	if err != nil {
-		return nil, nil, err
-	}
-	return f, func() { f.Close() }, nil
 }
 
 func tail(s string) string {
