@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -27,6 +28,7 @@ type Driver struct {
 	ReadyTimeout time.Duration // how long Up waits for the firewall; a minute by default
 	UpTimeout    time.Duration // how long one devcontainer up attempt may take; two minutes by default (a good start takes under 30 s; one that hangs is stopped and tried once more, so Up may take twice this)
 	DownTimeout  time.Duration // how long Down may take; two minutes by default
+	StopGrace    time.Duration // how long a call that timed out may run after SIGTERM before SIGKILL; 30 seconds by default
 
 	cfg    Config
 	engine string
@@ -58,7 +60,7 @@ func New(socket string, cfg Config, work string) (*Driver, error) {
 	if err := os.WriteFile(filepath.Join(auth, "auth.json"), []byte("{}\n"), 0o600); err != nil {
 		return nil, err
 	}
-	return &Driver{Podman: "podman", Devcontainer: "devcontainer", Compose: "podman-compose", ReadyTimeout: time.Minute, UpTimeout: 2 * time.Minute, DownTimeout: 2 * time.Minute,
+	return &Driver{Podman: "podman", Devcontainer: "devcontainer", Compose: "podman-compose", ReadyTimeout: time.Minute, UpTimeout: 2 * time.Minute, DownTimeout: 2 * time.Minute, StopGrace: 30 * time.Second,
 		cfg: cfg, engine: socket, work: work, auth: auth}, nil
 }
 
@@ -95,16 +97,74 @@ func (d *Driver) Env() []string {
 	return append(env, "CONTAINER_HOST="+d.engine, "REGISTRY_AUTH_FILE="+filepath.Join(d.auth, "auth.json"), "DOCKER_CONFIG="+d.auth)
 }
 
+// stopGrace is StopGrace, or 30 seconds when it is zero or less.
+func (d *Driver) stopGrace() time.Duration {
+	if d.StopGrace <= 0 {
+		return 30 * time.Second
+	}
+	return d.StopGrace
+}
+
+// toolCmd is a tool call that, when its context ends, gets SIGTERM to its process group and, if the
+// client has not exited after the grace, SIGKILL. Run it with Run, which tells the stop code when the
+// client has exited.
+type toolCmd struct {
+	*exec.Cmd
+	done  chan struct{}
+	mu    sync.Mutex
+	timer *time.Timer
+}
+
+// Run starts the call and waits for it.
+func (c *toolCmd) Run() error {
+	if err := c.Start(); err != nil {
+		return err
+	}
+	err := c.Wait()
+	close(c.done)
+	c.mu.Lock()
+	if c.timer != nil {
+		c.timer.Stop()
+	}
+	c.mu.Unlock()
+	return err
+}
+
 // command is a tool of the engine's, run in its own process group with the driver's environment.
-func (d *Driver) command(ctx context.Context, name string, args ...string) *exec.Cmd {
-	cmd := exec.CommandContext(ctx, name, args...)
-	cmd.Env = d.Env()
-	// The tools start children of their own (devcontainer runs podman-compose): a timeout kills the
+func (d *Driver) command(ctx context.Context, name string, args ...string) *toolCmd {
+	c := d.stoppable(ctx, true, name, args...)
+	// The tools start children of their own (devcontainer runs podman-compose): a timeout stops the
 	// whole group, and a child that outlives its parent can't hold the pipes open for long.
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
-	cmd.WaitDelay = 5 * time.Second
-	return cmd
+	c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	return c
+}
+
+// stoppable is a tool call that, when ctx ends, gets SIGTERM and, if it has not exited after the
+// grace, SIGKILL: to its process group when group is set, else to the process alone.
+func (d *Driver) stoppable(ctx context.Context, group bool, name string, args ...string) *toolCmd {
+	c := &toolCmd{Cmd: exec.CommandContext(ctx, name, args...), done: make(chan struct{})}
+	cmd := c.Cmd
+	cmd.Env = d.Env()
+	grace := d.stopGrace()
+	cmd.Cancel = func() error {
+		pid := cmd.Process.Pid
+		if group {
+			pid = -pid
+		}
+		err := syscall.Kill(pid, syscall.SIGTERM)
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		c.timer = time.AfterFunc(grace, func() {
+			select {
+			case <-c.done:
+			default:
+				_ = syscall.Kill(pid, syscall.SIGKILL)
+			}
+		})
+		return err
+	}
+	cmd.WaitDelay = grace + 5*time.Second
+	return c
 }
 
 func (d *Driver) run(ctx context.Context, name string, args ...string) ([]byte, error) {
@@ -283,10 +343,10 @@ func (d *Driver) Exec(ctx context.Context, env gungnir.Env, c gungnir.Cmd) (gung
 	if err := d.emptyHome(ctx, env); err != nil {
 		return gungnir.ExecResult{}, fmt.Errorf("emptying HOME in the sandbox before %s: %w", c.Argv[0], err)
 	}
-	cmd := exec.CommandContext(ctx, d.Podman, args...)
+	// podman exec is one process, and Exec keeps no process group: the stop goes to the client alone.
+	cmd := d.stoppable(ctx, false, d.Podman, args...)
 	cmd.Env = cmdEnv
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = c.Stdin, c.Stdout, c.Stderr
-	cmd.WaitDelay = 5 * time.Second
 	err := cmd.Run()
 	killErr := d.killAll(env)
 	if ctx.Err() != nil {
