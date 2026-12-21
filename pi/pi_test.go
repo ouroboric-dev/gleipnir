@@ -311,3 +311,28 @@ func TestInactivityDefaultsToFiveMinutes(t *testing.T) {
 		t.Errorf("set = %v, want 90s", got)
 	}
 }
+
+func TestSettingsCarryTheIdleTimeoutOfTheRole(t *testing.T) {
+	const base = `{"compaction":{"enabled":false},"retry":{"enabled":true,"maxRetries":3}`
+	for _, c := range []struct {
+		name       string
+		inactivity *time.Duration
+		want       string
+	}{
+		{"nil", nil, base + `}`},
+		{"zero", dur(0), base + `}`},
+		{"2m is raised to the default", dur(2 * time.Minute), base + `,"httpIdleTimeoutMs":300000}`},
+		{"30m", dur(30 * time.Minute), base + `,"httpIdleTimeoutMs":1800000}`},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			tk := task(&fake{}, t)
+			cmd, err := newDriver(agentWith(t, c.inactivity), tk).Command(tk)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := cmd.Env["YGG_PI_SETTINGS"]; got != c.want {
+				t.Errorf("settings.json = %s, want %s", got, c.want)
+			}
+		})
+	}
+}

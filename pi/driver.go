@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"time"
 	"unicode/utf8"
 
 	"github.com/ouroboric-dev/gleipnir/failure"
@@ -77,7 +78,11 @@ func (d *driver) Command(t gungnir.Task) (runner.Command, error) {
 	if err != nil {
 		return runner.Command{}, fmt.Errorf("pi: %w", err)
 	}
-	settings, err := settingsJSON()
+	var inactivity time.Duration
+	if a.cfg.Inactivity != nil && *a.cfg.Inactivity > 0 {
+		inactivity = *a.cfg.Inactivity
+	}
+	settings, err := settingsJSON(inactivity)
 	if err != nil {
 		return runner.Command{}, fmt.Errorf("pi: %w", err)
 	}

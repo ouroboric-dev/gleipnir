@@ -103,7 +103,7 @@ func TestKeyIsInTheEnvironmentOnly(t *testing.T) {
 	if env[KeyVar] != orKey {
 		t.Errorf("%s in Env = %q, want the host's value", KeyVar, env[KeyVar])
 	}
-	settings, _ := settingsJSON()
+	settings, _ := settingsJSON(0)
 	for name, text := range map[string]string{"models.json": models, "settings.json": settings, "the script": script, "the argv": strings.Join(argv, "\x00"), "the prompt": tk.Prompt} {
 		if strings.Contains(text, orKey) {
 			t.Errorf("%s holds the key", name)

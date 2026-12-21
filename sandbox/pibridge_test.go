@@ -83,7 +83,8 @@ func piRun(t *testing.T, dir, contract, pidfile string, scenario map[string]any)
 	return piRunWith(t, dir, contract, wrapper, pidfile, scenario)
 }
 
-func piRunWith(t *testing.T, dir, contract, bin, pidfile string, scenario map[string]any) piOut {
+// extraEnv is added to the bridge's environment as NAME=value entries.
+func piRunWith(t *testing.T, dir, contract, bin, pidfile string, scenario map[string]any, extraEnv ...string) piOut {
 	t.Helper()
 	sc, err := json.Marshal(scenario)
 	if err != nil {
@@ -100,6 +101,7 @@ func piRunWith(t *testing.T, dir, contract, bin, pidfile string, scenario map[st
 	cmd.WaitDelay = 2 * time.Second
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "YGG_OUTPUT_CONTRACT="+contract, "YGG_PI_SUBMIT_BIN="+bin, "YGG_TEST_PIDFILE="+pidfile)
+	cmd.Env = append(cmd.Env, extraEnv...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {
@@ -199,6 +201,7 @@ func TestPiBridgeARefusedSubmitDoesNot(t *testing.T) {
 }
 
 // The rule is submit.Tracker's: exactly the acceptance, or it and one " (note)" on the same line; an error never.
+// TestPiBridgeAnswersTheSharedAcceptanceTable is the shared proof: the same table the tracker is checked against.
 func TestPiBridgeTerminatesByTheTrackersRule(t *testing.T) {
 	dir := t.TempDir()
 	// A contract the server does not know is an error that is not the acceptance of the session's contract.
@@ -358,5 +361,54 @@ func TestPiBridgeAServerThatIsNotThereFailsTheFactory(t *testing.T) {
 	out, err := cmd.CombinedOutput()
 	if err == nil || !strings.Contains(string(out), "ygg-submit") {
 		t.Errorf("a missing server: err %v, output %q; want the factory to fail naming ygg-submit", err, out)
+	}
+}
+
+// The bridge answers every row of the table the tracker is checked against as the table says. The fake server's answer
+// is no error result, so only the text decides.
+func TestPiBridgeAnswersTheSharedAcceptanceTable(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("testdata", "submit", "acceptance", "table.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rows []struct {
+		Name     string `json:"name"`
+		Contract string `json:"contract"`
+		Text     string `json:"text"`
+		Accepted bool   `json:"accepted"`
+	}
+	if err := json.Unmarshal(raw, &rows); err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) == 0 {
+		t.Fatal("the acceptance table has no rows")
+	}
+	here, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fake := filepath.Join(here, "testdata", "pi-stub", "fake-submit.mjs")
+	for _, row := range rows {
+		t.Run(row.Name, func(t *testing.T) {
+			wrapper := filepath.Join(t.TempDir(), "ygg-submit")
+			if err := os.WriteFile(wrapper, []byte("#!/bin/sh\nexec node "+fake+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			chmod := exec.Command("chmod")
+			chmod.Args = append(chmod.Args, "u+x", wrapper)
+			if out, err := chmod.CombinedOutput(); err != nil {
+				t.Fatalf("chmod: %v\n%s", err, out)
+			}
+			out := piRunWith(t, t.TempDir(), row.Contract, wrapper, filepath.Join(t.TempDir(), "pid"), map[string]any{"steps": []any{
+				piCall("ygg_submit", map[string]any{"output": map[string]any{}}),
+			}}, "YGG_FAKE_SUBMIT_TEXT="+row.Text)
+			r := out.result(t, 0)
+			if r.IsError {
+				t.Errorf("row %q: the bridge gave an error result %+v", row.Name, r)
+			}
+			if r.Terminate != row.Accepted {
+				t.Errorf("row %q: terminate = %v, the table says accepted = %v (text %q)", row.Name, r.Terminate, row.Accepted, row.Text)
+			}
+		})
 	}
 }
