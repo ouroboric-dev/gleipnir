@@ -762,3 +762,171 @@ func TestToolEnvNamesNoCredential(t *testing.T) {
 		}
 	}
 }
+
+// stopStub writes a tool that logs each TERM it gets, and a child of its own that does the same;
+// body runs after the traps are set.
+func stopStub(t *testing.T, name, body string) (tool, log string) {
+	t.Helper()
+	dir := t.TempDir()
+	log = filepath.Join(dir, "signals.log")
+	tool = filepath.Join(dir, name)
+	script := "#!/bin/sh\nLOG=" + log + "\n" +
+		"(trap 'echo child TERM >> \"$LOG\"; exit 0' TERM; while :; do sleep 0.05; done) &\n" +
+		"echo started >> \"$LOG\"\n" + body
+	if err := os.WriteFile(tool, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return tool, log
+}
+
+func TestCommandStopsWithSIGTERMBeforeSIGKILL(t *testing.T) {
+	const grace = 500 * time.Millisecond
+	t.Run("a client that exits after TERM is never killed", func(t *testing.T) {
+		d, _, _ := fakeEngine(t)
+		d.StopGrace = grace
+		tool, log := stopStub(t, "podman", "trap 'echo TERM >> \"$LOG\"; sleep 0.2; exit 0' TERM\nwhile :; do sleep 0.05; done\n")
+		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+		defer cancel()
+		_, err := d.run(ctx, tool, "ps", "--all")
+		if err == nil || !strings.Contains(err.Error(), "podman ps --all") || !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("run() = %v; want an error naming the call and wrapping the deadline", err)
+		}
+		if err != nil && strings.Contains(err.Error(), "killed") {
+			t.Errorf("run() = %v; the client was killed", err)
+		}
+		time.Sleep(grace + 200*time.Millisecond) // a late kill would show now
+		got := logOf(t, log)
+		if strings.Count(got, "\nTERM\n") != 1 || !strings.Contains(got, "child TERM") {
+			t.Errorf("signals:\n%s\nwant one TERM for the client and one for its child", got)
+		}
+	})
+	t.Run("a client that ignores TERM is killed after the grace", func(t *testing.T) {
+		d, _, _ := fakeEngine(t)
+		d.StopGrace = grace
+		tool, log := stopStub(t, "podman", "trap 'echo TERM >> \"$LOG\"' TERM\nwhile :; do sleep 0.05; done\n")
+		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+		defer cancel()
+		began := time.Now()
+		_, err := d.run(ctx, tool, "ps")
+		took := time.Since(began)
+		if err == nil || !strings.Contains(err.Error(), "signal: killed") {
+			t.Errorf("run() = %v; want the client killed", err)
+		}
+		if took < 200*time.Millisecond+grace-50*time.Millisecond || took > 5*time.Second {
+			t.Errorf("run() took %v; want the kill about %v after the TERM", took, grace)
+		}
+		if !strings.Contains(logOf(t, log), "\nTERM\n") {
+			t.Errorf("signals:\n%s\nwant TERM before the kill", logOf(t, log))
+		}
+	})
+	t.Run("a zero grace is 30 seconds and New sets it", func(t *testing.T) {
+		d := &Driver{}
+		if d.stopGrace() != 30*time.Second {
+			t.Errorf("stopGrace() = %v; want 30s", d.stopGrace())
+		}
+		d.StopGrace = -time.Second
+		if d.stopGrace() != 30*time.Second {
+			t.Errorf("stopGrace() = %v; want 30s", d.stopGrace())
+		}
+		d, _, _ = fakeEngine(t)
+		n, err := New(socket, d.cfg, t.TempDir())
+		if err != nil || n.StopGrace != 30*time.Second {
+			t.Errorf("New() StopGrace = %v, %v; want 30s", n.StopGrace, err)
+		}
+	})
+	t.Run("Down with a hung podman", func(t *testing.T) {
+		d, _, sp := fakeEngine(t)
+		env := gungnir.Env{Container: "work123", Project: Project(sp)}
+		d.StopGrace, d.DownTimeout = grace, 200*time.Millisecond
+		tool, log := stopStub(t, "podman", "trap 'echo TERM >> \"$LOG\"' TERM\nwhile :; do sleep 0.05; done\n")
+		d.Podman = tool
+		began := time.Now()
+		_ = d.Down(context.Background(), env)
+		if time.Since(began) < grace || !strings.Contains(logOf(t, log), "\nTERM\n") {
+			t.Errorf("Down took %v, signals:\n%s\nwant TERM, then a kill after the grace", time.Since(began), logOf(t, log))
+		}
+	})
+	t.Run("Up with a hung devcontainer", func(t *testing.T) {
+		d, _, sp := fakeEngine(t)
+		d.StopGrace, d.UpTimeout = grace, 200*time.Millisecond
+		tool, log := stopStub(t, "devcontainer", "trap 'echo TERM >> \"$LOG\"' TERM\nwhile :; do sleep 0.05; done\n")
+		d.Devcontainer = tool
+		began := time.Now()
+		_, err := d.Up(context.Background(), sp)
+		if err == nil || time.Since(began) < grace || !strings.Contains(logOf(t, log), "\nTERM\n") {
+			t.Errorf("Up() = %v after %v, signals:\n%s\nwant TERM, then a kill after the grace", err, time.Since(began), logOf(t, log))
+		}
+	})
+}
+
+func TestExecStopsWithSIGTERMBeforeSIGKILL(t *testing.T) {
+	const grace = 500 * time.Millisecond
+	// The stub answers the HOME and kill calls (sh -c) at once; only the command's own exec hangs.
+	stub := func(t *testing.T, trap string) (tool, log string) {
+		t.Helper()
+		dir := t.TempDir()
+		log = filepath.Join(dir, "signals.log")
+		tool = filepath.Join(dir, "podman")
+		script := "#!/bin/sh\ncase \"$*\" in *'sh -c'*) exit 0 ;; esac\n" +
+			"echo started >> " + log + "\n" + trap + "\nwhile :; do sleep 0.05; done\n"
+		if err := os.WriteFile(tool, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return tool, log
+	}
+	env := gungnir.Env{Container: "work123", Workdir: "/u/repos/app"}
+	t.Run("a client that exits after TERM is never killed", func(t *testing.T) {
+		d, _, _ := fakeEngine(t)
+		d.StopGrace = grace
+		tool, _ := stub(t, "trap 'echo TERM >> $0.log; sleep 0.2; exit 0' TERM")
+		d.Podman = tool
+		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+		defer cancel()
+		res, err := d.Exec(ctx, env, gungnir.Cmd{Argv: []string{"sleep", "100"}})
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("Exec() = %+v, %v; want the deadline", res, err)
+		}
+		time.Sleep(grace + 200*time.Millisecond) // a late kill would show now
+		got := logOf(t, tool+".log")
+		if strings.Count(got, "TERM\n") != 1 || strings.Contains(got, "KILL") {
+			t.Errorf("signals:\n%s\nwant one TERM and no KILL", got)
+		}
+	})
+	t.Run("the stop goes to the client alone, not to a group", func(t *testing.T) {
+		d, _, _ := fakeEngine(t)
+		d.StopGrace = grace
+		tool, _ := stub(t, "(trap 'echo child TERM >> $0.log; exit 0' TERM; i=0; while [ $i -lt 60 ]; do sleep 0.05; i=$((i+1)); done) &\ntrap 'echo TERM >> $0.log; exit 0' TERM")
+		d.Podman = tool
+		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+		defer cancel()
+		_, err := d.Exec(ctx, env, gungnir.Cmd{Argv: []string{"sleep", "100"}})
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("Exec() = %v; want the deadline", err)
+		}
+		time.Sleep(200 * time.Millisecond)
+		got := logOf(t, tool+".log")
+		if !strings.Contains(got, "TERM\n") || strings.Contains(got, "child TERM") {
+			t.Errorf("signals:\n%s\nwant TERM for the client only", got)
+		}
+	})
+	t.Run("a client that never exits is killed after the grace", func(t *testing.T) {
+		d, _, _ := fakeEngine(t)
+		d.StopGrace = grace
+		tool, _ := stub(t, "trap 'echo TERM >> $0.log' TERM")
+		d.Podman = tool
+		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+		defer cancel()
+		began := time.Now()
+		_, err := d.Exec(ctx, env, gungnir.Cmd{Argv: []string{"sleep", "100"}})
+		took := time.Since(began)
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("Exec() = %v; want the deadline", err)
+		}
+		if took < 200*time.Millisecond+grace-50*time.Millisecond || took > 5*time.Second {
+			t.Errorf("Exec() took %v; want the kill about %v after the TERM", took, grace)
+		}
+		if !strings.Contains(logOf(t, tool+".log"), "TERM\n") {
+			t.Errorf("signals:\n%s\nwant TERM before the kill", logOf(t, tool+".log"))
+		}
+	})
+}
