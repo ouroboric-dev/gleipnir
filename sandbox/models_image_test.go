@@ -20,7 +20,7 @@ import (
 // entrypoint. The image itself is built by the founder's first start, on a GPU host; here BuildModels runs against
 // the fake engine.
 
-const llamaCommit = "59b716523f1ba73be12a9f0f51eb4c072b7fa523" // ggml-org/llama.cpp tag b12973, the first pin with Qwen4
+const llamaCommit = "a1b437e1217a3452d2dcfd073f135da3ca791fa6" // ggml-org/llama.cpp tag b13552: has the sparse q8_0 K/V decode of #33682 (b12973 lacked it)
 
 func TestModelsImageTagFollowsItsFiles(t *testing.T) {
 	tag := ModelsImage()
