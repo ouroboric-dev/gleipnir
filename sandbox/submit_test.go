@@ -1840,6 +1840,10 @@ func TestTrackerSeesTheAcceptanceOfEveryContract(t *testing.T) {
 	}
 	// The experiment retrospective's contract (B-483): its valid cases are in gungnir's own corpus.
 	docs[string(schema.ContractExperimentRetro)] = []byte(readText(t, filepath.Join(filepath.Dir(gungnirTestdata(t)), "experiment-retro", "ok", "experiment-retro.noise.json")))
+	// The tracker's contracts (B-525): no session returns them, and gungnir has no case files for them.
+	docs[string(schema.ContractTrackerItem)] = []byte(`{"ref":"1","key":"B-1","title":"t","body":"","state":"open","stage":"ready"}`)
+	docs[string(schema.ContractTrackerStages)] = []byte(`{"ready":["open"]}`)
+	docs[string(schema.ContractTrackerProtocol)] = []byte(`{"version":1,"op":"describe"}`)
 	for _, c := range schema.Contracts() {
 		contract := string(c)
 		data, ok := docs[contract]
