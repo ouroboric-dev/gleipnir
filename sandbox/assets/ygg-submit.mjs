@@ -62,6 +62,9 @@ const CONTRACTS = {
   'ygg.proposal/v1': 'proposal.schema.json',
   'ygg.delta/v1': 'delta.schema.json',
   'ygg.experiment-retro/v1': 'experiment-retro.schema.json',
+  'ygg.tracker-item/v1': 'tracker-item.schema.json',
+  'ygg.tracker-stages/v1': 'tracker-stages.schema.json',
+  'ygg.tracker-protocol/v1': 'tracker-protocol.schema.json',
 };
 
 const CONTRACT_API = 'ygg.contract/v1';
