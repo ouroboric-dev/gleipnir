@@ -197,7 +197,9 @@ func TestEgressAnswersDNSItselfForTheListedHostsAndTheServicesAndNothingElse(t *
 		}
 	}
 	for _, want := range []string{"conf: port=5353\n", "conf: listen-address=127.0.0.1\n", "conf: no-resolv\n", "conf: no-hosts\n", "conf: cache-size=0\n",
-		"conf: addn-hosts=" + filepath.Join(state, "hosts") + "\n", "conf: server=/postgres/10.89.0.1\n", "conf: user=nobody\n"} {
+		"conf: addn-hosts=" + filepath.Join(state, "hosts") + "\n", "conf: server=/postgres/10.89.0.1\n", "conf: user=nobody\n",
+		// Above the ports the kernel gives the work container's queries (32768 to 60999): see dns_conf.
+		"conf: min-port=61000\n"} {
 		if !strings.Contains(calls, want) {
 			t.Errorf("dnsmasq's configuration lacks %q:\n%s", want, calls)
 		}
