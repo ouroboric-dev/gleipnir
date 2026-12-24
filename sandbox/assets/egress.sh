@@ -144,6 +144,10 @@ answers() {
 
 # dns_conf writes dnsmasq's configuration: it answers from the file of addresses and from nothing else but the
 # services' names, which it asks the resolver that knows them.
+# Its own queries leave from ports above those the kernel gives the work container's (32768 to 60999). The kernel
+# decides on the redirection above once per flow, by its addresses and ports, and remembers a UDP flow for 30 s: a
+# query of dnsmasq from a port that a redirected query had just used came back to dnsmasq, in a loop, and every
+# lookup of a service waited until it timed out.
 dns_conf() {
   {
     echo "port=$DNSPORT"
@@ -152,6 +156,7 @@ dns_conf() {
     echo "no-resolv"
     echo "no-hosts"
     echo "cache-size=0"
+    echo "min-port=61000"
     echo "local-ttl=5"
     echo "user=nobody"
     echo "pid-file=$STATE/dnsmasq.pid"
