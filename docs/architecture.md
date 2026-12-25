@@ -332,6 +332,32 @@ Two things are written for `pi` alone and a second adapter that needs them shoul
   MCP-over-stdio client. Another tool with an extension API but no usable MCP client would need the same bridge, with the
   tool-registration calls changed.
 
+## Gateway
+
+The gateway of Claude Code (change credential-gateway-claude-code) holds the token outside the sandbox and checks what a
+session sends. The folder `gateway/` is guarded. It holds `lists/claude-code.json`, the program in `program/` (the
+standard library only, so that the image is built from its source) and the package that starts it, which shares no code
+with the program. The program has its lists and its check of a body; it takes no token and passes no request yet.
+
+- **The lists** say, for each path (`/v1/messages` and `/v1/messages/count_tokens`), the query, the request headers, the
+  values of `anthropic-beta`, the fields and types by place and the places of free data. They also hold the full name of
+  each alias and the full names a role may give (`gateway.Models`). Each entry says which part of the recording showed
+  it. `scripts/ygg-gateway-record.sh --lists` of yggdrasil writes the file; a move of the Claude Code pin needs new
+  lists (`TestTheListsNameThePinnedVersion`). A file with an unknown key, a key twice, an entry with no origin, or parts
+  of the recording that were not both made with its version does not load.
+- **The check** passes a body only when it can place all of it on the lists of its path: one JSON object in UTF-8, no
+  key twice and no more than 128 deep; every field, every type and every value of `anthropic-beta` listed; `model` one of
+  the session's names, and no other field that names a model. A place that the lists hold something under takes what
+  they hold, a list of objects, an object, or a string where they say so; any other place takes a plain value or an
+  empty list. A `role` is `user`, `assistant` or `system`, and `stream` a boolean.
+  The check does not go down into a field or a type that the lists do not have, so its time grows with the size of the
+  body alone; a key twice or a way out inside one is not looked for, and the body is refused for the field or the type.
+  An object outside free data with more than 64 members is refused.
+- **Free data** is the input of a `tool_use` and the schema of a tool: the check does not look into them, and the lists
+  can name no other place.
+- **The ways out** are refused whatever the lists say, and lists that hold one do not load: a tool with a type other
+  than none or `custom`, the fields `container` and `mcp_servers`, and a `source` of the type `url` or `file`.
+
 ## Depends on
 
 - Gungnir.
