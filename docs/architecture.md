@@ -101,11 +101,13 @@ The harness: agent adapters, the devcontainer sandbox driver, policies and the c
   consumes ask for (a database, object storage), and opens their ports, and only theirs, to the work
   container through the firewall. The firewall also answers the work container's DNS queries itself, from
   the addresses it allows, so a name served from a large pool never resolves to an address the rules do
-  not allow; it resolves nothing but the allowed hosts and the services' names. A service's name, the model server's
-  and the gateway's are answered exactly: a name below one of them gets the answer of a name on no list, and no query
-  for it is sent on. It asks one resolver for every
-  name, its own lookups and the services' names alike: the one inside the subnet of its default route, whatever
-  internal networks it also joins, and the firewall's own DNS to any other address is dropped. The services sit
+  not allow; it resolves nothing but the allowed hosts and the services' names, and sends no query of the work
+  container on. A service's name, the model server's and the gateway's are answered exactly: a name below one of them
+  gets the answer of a name on no list. A container that comes back with another address is found by its name after
+  the firewall's next refresh, which opens the address first. The firewall's own lookups ask one resolver for every
+  name: the one inside the subnet of its default route, whatever
+  internal networks it also joins, and the firewall's own DNS to any other address is dropped. So is all DNS
+  that leaves for port 53 and is not the firewall's own. The services sit
   on an internal network with no route out, which the firewall joins, so none of them can reach the internet for
   a client. A spec with `Models` names a shared model server: the firewall alone joins the server's network (`models`, external),
   which `Up` refuses unless `podman network inspect` says it is internal, and opens the server's name on its one

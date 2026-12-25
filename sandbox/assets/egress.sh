@@ -15,17 +15,17 @@
 # services', the model server's), each with a resolver of its own, listed in no fixed order. Each answers every name
 # the firewall can see (aardvark-dns answers by who asks), but an internal one answers outside names only by
 # forwarding them, which nothing promises. So this one resolver answers everything: the rules allow DNS to it alone,
-# dnsmasq forwards the services' names to it, and the script's own lookups ask it alone, because the script rewrites
+# and the script's own lookups, the only ones that leave this container, ask it alone, because the script rewrites
 # its resolv.conf to name it alone (keeping the search and options lines; the work container shares that file, and
 # its queries go to dnsmasq whatever it names). YGG_FW_RESOLV and YGG_FW_ROUTE name other files for tests.
 #
 # The work container asks the same resolver the firewall asked, and a name served from a large pool (the Go
 # proxy and the vulnerability databases are Google's) answers with another address from time to time, which
 # the rules would not allow. So the work container is not left to ask: every DNS query of a process that is
-# neither root (this script's own lookups) nor nobody (dnsmasq's) is redirected to a dnsmasq in this
-# namespace, which answers from the addresses the rules allow, forwards the names of the services to the
-# resolver that knows them, and answers nothing else: a name below a service's gets the answer of a name on no list.
-# The rules are swapped before the answers change.
+# not root (root's are this script's own lookups) is redirected to a dnsmasq in this
+# namespace, which answers from the addresses the rules allow, the hosts' and the services' alike, and asks nobody:
+# no query of the work container leaves this container. A name below a service's gets the answer of a name on no
+# list. The rules are swapped before the answers change.
 set -eu
 HOSTS="${1:?usage: egress.sh HOSTS [SERVICES]}"
 SERVICES="${2:-}"
@@ -94,7 +94,7 @@ resolve() {
   done < "$HOSTS"
 }
 
-# resolve_services prints "address port" for every port of every service, or fails on a service that
+# resolve_services prints "address port name" for every port of every service, or fails on a service that
 # has no address after WAIT tries.
 resolve_services() {
   [ -n "$SERVICES" ] && [ -s "$SERVICES" ] || return 0
@@ -108,11 +108,17 @@ resolve_services() {
       if [ "$tries" -ge "$WAIT" ]; then echo "egress: service $name does not resolve" >&2; return 1; fi
       sleep 1
     done
-    for ip in $found; do echo "$ip $port"; done
+    for ip in $found; do echo "$ip $port $name"; done
   done < "$SERVICES"
 }
 
 base() {
+  # Only root sends DNS out of this namespace. The kernel redirects a flow by its first packet, and here a redirected
+  # query already has dnsmasq's port: a packet to port 53 of anyone else belongs to a flow that root began. So this
+  # comes before the rule for established flows. Root in a user namespace of the work container is not this root.
+  for proto in udp tcp; do
+    iptables -A OUTPUT -p "$proto" --dport 53 -m owner ! --uid-owner 0 -j DROP
+  done
   for t in iptables ip6tables; do
     command -v "$t" >/dev/null 2>&1 || continue
     "$t" -P INPUT DROP
@@ -125,33 +131,32 @@ base() {
   done
   iptables -A OUTPUT -p udp -d "$ns_out" --dport 53 -j ACCEPT
   iptables -A OUTPUT -p tcp -d "$ns_out" --dport 53 -j ACCEPT
-  # A process that is not root and not nobody asks dnsmasq, not the resolvers. The kernel keeps the output
+  # A process that is not root asks dnsmasq, not the resolvers. The kernel keeps the output
   # interface of the route the packet had before its destination changed, so the filter does not see the
   # redirected query as loopback traffic, and the query to dnsmasq is allowed by its address and port.
   iptables -t nat -F OUTPUT
   for proto in udp tcp; do
     iptables -A OUTPUT -p "$proto" -d 127.0.0.1 --dport "$DNSPORT" -j ACCEPT
     iptables -t nat -A OUTPUT -p "$proto" --dport 53 -m owner --uid-owner 0 -j RETURN
-    iptables -t nat -A OUTPUT -p "$proto" --dport 53 -m owner --uid-owner 65534 -j RETURN
     iptables -t nat -A OUTPUT -p "$proto" --dport 53 -j REDIRECT --to-ports "$DNSPORT"
   done
 }
 
-# answers writes the addresses dnsmasq gives for the allowed hosts ("address host" lines), whole, in one move.
+# answers writes the addresses dnsmasq gives, whole, in one move: the allowed hosts' ("address host" lines) and the
+# services' ("address port name" lines), each address of a service once, whatever ports it has.
 answers() {
-  printf '%s\n' "$1" > "$STATE/hosts.new"
+  {
+    printf '%s\n' "$1"
+    printf '%s\n' "$2" | awk 'NF == 3 { print $1, $3 }' | sort -u
+  } > "$STATE/hosts.new"
   mv "$STATE/hosts.new" "$STATE/hosts"
 }
 
-# dns_conf writes dnsmasq's configuration: it answers from the file of addresses and from nothing else but the
-# services' names, which it asks the resolver that knows them.
-# A server line is for its name and for every name below it. The second line of each name is for the names below it
-# alone, and # sends those to the standard servers, of which there are none (no-resolv): so dnsmasq answers them as it
-# answers a name on no list, and asks nobody.
-# Its own queries leave from ports above those the kernel gives the work container's (32768 to 60999). The kernel
-# decides on the redirection above once per flow, by its addresses and ports, and remembers a UDP flow for 30 s: a
-# query of dnsmasq from a port that a redirected query had just used came back to dnsmasq, in a loop, and every
-# lookup of a service waited until it timed out.
+# dns_conf writes dnsmasq's configuration: it answers from the file of addresses and from nothing else, and has no
+# resolver to ask. For a service's name that a query asks another type of than an address, local=/NAME/ makes the
+# answer "there is none", which lets a client that asks for IPv6 go on with IPv4. Such a line is for the names below
+# it too, so a second one gives those the answer of a name on no list: # is the standard servers, of which there are
+# none (no-resolv).
 dns_conf() {
   {
     echo "port=$DNSPORT"
@@ -160,14 +165,13 @@ dns_conf() {
     echo "no-resolv"
     echo "no-hosts"
     echo "cache-size=0"
-    echo "min-port=61000"
     echo "local-ttl=5"
     echo "user=nobody"
     echo "pid-file=$STATE/dnsmasq.pid"
     echo "addn-hosts=$STATE/hosts"
     if [ -n "$SERVICES" ] && [ -s "$SERVICES" ]; then
       awk '{ print $1 }' "$SERVICES" | sort -u | while read -r name; do
-        [ -n "$name" ] && printf 'server=/%s/%s\nserver=/*.%s/#\n' "$name" "$ns_out" "$name"
+        [ -n "$name" ] && printf 'local=/%s/\nserver=/*.%s/#\n' "$name" "$name"
       done
     fi
   } > "$STATE/dnsmasq.conf"
@@ -195,7 +199,7 @@ apply() {
   for ip in $addrs; do
     iptables -A "$new" -p tcp -d "$ip" --dport 443 -j ACCEPT
   done
-  while read -r ip port; do
+  while read -r ip port _; do
     [ -n "$ip" ] || continue
     iptables -A "$new" -p tcp -d "$ip" --dport "$port" -j ACCEPT
   done <<EOF
@@ -213,7 +217,7 @@ hosts="$(resolve)"
 svcs="$(resolve_services)"
 base
 apply "$hosts" "$svcs"
-answers "$hosts"
+answers "$hosts" "$svcs"
 dns_conf
 start_dns
 touch "$STATE/ready"
@@ -223,7 +227,7 @@ while sleep "$REFRESH"; do
   # The rules are swapped first, then the answers: whatever dnsmasq gives out is already allowed.
   if hosts="$(resolve)" && svcs="$(resolve_services)"; then
     apply "$hosts" "$svcs"
-    answers "$hosts"
+    answers "$hosts" "$svcs"
     kill -HUP "$(cat "$STATE/dnsmasq.pid")"
   else
     echo "egress: keeping the earlier addresses" >&2

@@ -30,6 +30,7 @@ func stubs(t *testing.T) (bin, log string) {
   postgres) echo "10.89.0.5 STREAM postgres" ;;
   seaweedfs) echo "10.89.0.6 STREAM seaweedfs" ;;
   lmit-server) echo "10.89.7.2 STREAM lmit-server" ;;
+  pair) echo "10.89.0.8 STREAM pair"; echo "10.89.0.9 STREAM pair" ;;
   late) n="$(cat "$STUB_LATE" 2>/dev/null || echo 0)"; echo $((n+1)) > "$STUB_LATE"; [ "$n" -ge 2 ] && echo "10.89.0.7 STREAM late" ;;
   rotating.example.com) n="$(cat "$STUB_ROTATE" 2>/dev/null || echo 0)"; echo $((n+1)) > "$STUB_ROTATE"; echo "10.0.0.$((n+1)) STREAM rotating.example.com" ;;
 esac
@@ -43,6 +44,12 @@ sed 's/^/conf: /' "$conf" >> "$STUB_LOG"
 echo "$$" > "$(sed -n 's/^pid-file=//p' "$conf")"
 exec /bin/sleep 2
 `)
+	// mv is how the script puts new answers in place: it is logged among the rules, so a test sees the order.
+	mv, err := exec.LookPath("mv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	write("mv", `echo "mv $*" >> "$STUB_LOG"`+"\nexec "+mv+` "$@"`+"\n")
 	// sleep lets a second pass at once, but for dnsmasq's start: once the script has written dnsmasq's
 	// configuration, it waits until dnsmasq writes its pid file, for about 10 s at most (the script's 10 tries of a
 	// second each). Then a loaded machine, where the dnsmasq above is slow to get there, does not use the tries up.
@@ -191,27 +198,24 @@ func TestEgressAnswersDNSItselfForTheListedHostsAndTheServicesAndNothingElse(t *
 		t.Fatal(err)
 	}
 	hosts, _ := os.ReadFile(filepath.Join(state, "hosts"))
-	for _, want := range []string{"160.79.104.10 api.anthropic.com\n", "142.250.1.1 proxy.golang.org\n", "142.250.1.2 proxy.golang.org\n"} {
+	for _, want := range []string{"160.79.104.10 api.anthropic.com\n", "142.250.1.1 proxy.golang.org\n", "142.250.1.2 proxy.golang.org\n", "10.89.0.5 postgres\n"} {
 		if !strings.Contains(string(hosts), want) {
 			t.Errorf("the answers lack %q:\n%s", want, hosts)
 		}
 	}
 	for _, want := range []string{"conf: port=5353\n", "conf: listen-address=127.0.0.1\n", "conf: no-resolv\n", "conf: no-hosts\n", "conf: cache-size=0\n",
-		"conf: addn-hosts=" + filepath.Join(state, "hosts") + "\n", "conf: server=/postgres/10.89.0.1\n", "conf: server=/*.postgres/#\n", "conf: user=nobody\n",
-		// Above the ports the kernel gives the work container's queries (32768 to 60999): see dns_conf.
-		"conf: min-port=61000\n"} {
+		"conf: addn-hosts=" + filepath.Join(state, "hosts") + "\n", "conf: local=/postgres/\n", "conf: server=/*.postgres/#\n", "conf: user=nobody\n"} {
 		if !strings.Contains(calls, want) {
 			t.Errorf("dnsmasq's configuration lacks %q:\n%s", want, calls)
 		}
 	}
-	if strings.Contains(calls, "conf: server=/api.anthropic.com") || strings.Contains(calls, "server=10.89.0.1") {
-		t.Errorf("dnsmasq forwards more than the services' names:\n%s", calls)
+	if strings.Contains(calls, "conf: server=/api.anthropic.com") || strings.Contains(calls, "server=10.89.0.1") || strings.Contains(calls, "/10.89.0.1\n") {
+		t.Errorf("dnsmasq has a resolver to ask:\n%s", calls)
 	}
-	// What the work container asks is answered here: every DNS query of a process that is neither root (the
-	// script's own lookups) nor nobody (dnsmasq's) goes to dnsmasq's port.
+	// What the work container asks is answered here: every DNS query of a process that is not root (the script's own
+	// lookups) goes to dnsmasq's port.
 	for _, want := range []string{
 		"iptables -t nat -A OUTPUT -p udp --dport 53 -m owner --uid-owner 0 -j RETURN",
-		"iptables -t nat -A OUTPUT -p udp --dport 53 -m owner --uid-owner 65534 -j RETURN",
 		"iptables -A OUTPUT -p udp -d 127.0.0.1 --dport 5353 -j ACCEPT",
 		"iptables -A OUTPUT -p tcp -d 127.0.0.1 --dport 5353 -j ACCEPT",
 		"iptables -t nat -A OUTPUT -p udp --dport 53 -j REDIRECT --to-ports 5353",
@@ -226,11 +230,11 @@ func TestEgressAnswersDNSItselfForTheListedHostsAndTheServicesAndNothingElse(t *
 	}
 }
 
-// dnsmasq takes a name for itself and for every name below it, so each name it forwards has a second line that sends
-// the names below it to the standard servers. There are none (no-resolv, and no server for every name), so such a
-// name has the answer of a name on no list. The lines are for the names of SERVICES alone.
-func TestEgressForwardsAServicesNameExactly(t *testing.T) {
-	calls, _, err := runEgressWithServices(t, "api.anthropic.com\n", "seaweedfs 8333\nseaweedfs 9333\npostgres 5432\n")
+// dnsmasq answers a name of SERVICES from the addresses the rules allow, as it does a host. local=/NAME/ keeps every
+// other type of the name here too, and the second line gives the names below it the answer of a name on no list: # is
+// the standard servers, of which there are none (no-resolv, and no server for every name). So it asks nobody.
+func TestEgressAsksNobodyForTheWorkContainer(t *testing.T) {
+	calls, state, err := runEgressWithServices(t, "api.anthropic.com\n", "seaweedfs 8333\nseaweedfs 9333\npostgres 5432\n")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -240,12 +244,84 @@ func TestEgressForwardsAServicesNameExactly(t *testing.T) {
 			got = append(got, strings.TrimPrefix(line, "conf: "))
 		}
 	}
-	want := []string{"server=/postgres/10.89.0.1", "server=/*.postgres/#", "server=/seaweedfs/10.89.0.1", "server=/*.seaweedfs/#"}
+	want := []string{"local=/postgres/", "server=/*.postgres/#", "local=/seaweedfs/", "server=/*.seaweedfs/#"}
 	if !slices.Equal(got, want) {
-		t.Errorf("dnsmasq forwards by %q, want %q", got, want)
+		t.Errorf("dnsmasq's lines for the names are %q, want %q", got, want)
 	}
 	if !strings.Contains(calls, "conf: no-resolv\n") {
 		t.Errorf("dnsmasq has standard servers:\n%s", calls)
+	}
+	hosts, _ := os.ReadFile(filepath.Join(state, "hosts"))
+	if string(hosts) != "160.79.104.10 api.anthropic.com\n10.89.0.5 postgres\n10.89.0.6 seaweedfs\n" {
+		t.Errorf("the answers are %q, want each name's address once", hosts)
+	}
+}
+
+// A packet to port 53 that is not root's and was not redirected to dnsmasq is dropped before any rule can accept it, the
+// one for established flows included. The rules of base are made once, and a refresh does not touch them.
+func TestEgressLetsNobodyButRootSendDNS(t *testing.T) {
+	calls, _, err := runEgress(t, "rotating.example.com\n", "YGG_ONCE=0", "YGG_MAX_REFRESH=1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	accept := strings.Index(calls, "-j ACCEPT")
+	for _, proto := range []string{"udp", "tcp"} {
+		rule := "iptables -A OUTPUT -p " + proto + " --dport 53 -m owner ! --uid-owner 0 -j DROP\n"
+		if i := strings.Index(calls, rule); i < 0 || i > accept || strings.Count(calls, rule) != 1 {
+			t.Errorf("%q is not there once, before every rule that accepts:\n%s", rule, calls)
+		}
+	}
+	for _, line := range strings.Split(calls, "\n") {
+		if strings.Contains(line, " -F OUTPUT") && !strings.Contains(line, "-t nat") || strings.Contains(line, "-D OUTPUT") && !strings.Contains(line, "YGG_HOSTS") {
+			t.Errorf("a rule of OUTPUT is taken away: %s", line)
+		}
+	}
+}
+
+// At a refresh the rules open a new address before dnsmasq gives it out.
+func TestEgressChangesTheRulesBeforeTheAnswers(t *testing.T) {
+	calls, _, err := runEgressWithServices(t, "api.anthropic.com\n", "rotating.example.com 5432\n", "YGG_ONCE=0", "YGG_MAX_REFRESH=1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var order []string
+	for _, line := range strings.Split(calls, "\n") {
+		switch {
+		case strings.HasPrefix(line, "iptables -A OUTPUT -j YGG_HOSTS_"):
+			order = append(order, "rules")
+		case strings.HasPrefix(line, "mv ") && strings.HasSuffix(line, "/hosts"):
+			order = append(order, "answers")
+		}
+	}
+	if want := []string{"rules", "answers", "rules", "answers"}; !slices.Equal(order, want) {
+		t.Errorf("at the start and at a refresh the script changes %q, want %q", order, want)
+	}
+}
+
+func TestEgressAnswersEveryAddressOfAServiceAndOpensIt(t *testing.T) {
+	calls, state, err := runEgressWithServices(t, "api.anthropic.com\n", "pair 5432\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hosts, _ := os.ReadFile(filepath.Join(state, "hosts"))
+	for _, addr := range []string{"10.89.0.8", "10.89.0.9"} {
+		if !strings.Contains(string(hosts), addr+" pair\n") || !strings.Contains(calls, "iptables -A YGG_HOSTS_A -p tcp -d "+addr+" --dport 5432 -j ACCEPT\n") {
+			t.Errorf("%s is not both answered and open:\n%s\n%s", addr, hosts, calls)
+		}
+	}
+}
+
+func TestEgressFollowsAServiceAtARefresh(t *testing.T) {
+	calls, state, err := runEgressWithServices(t, "api.anthropic.com\n", "rotating.example.com 5432\n", "YGG_ONCE=0", "YGG_MAX_REFRESH=1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hosts, _ := os.ReadFile(filepath.Join(state, "hosts"))
+	if string(hosts) != "160.79.104.10 api.anthropic.com\n10.0.0.2 rotating.example.com\n" {
+		t.Errorf("after a refresh the answers are %q, want the service's new address alone", hosts)
+	}
+	if !strings.Contains(calls, "iptables -A YGG_HOSTS_B -p tcp -d 10.0.0.2 --dport 5432 -j ACCEPT\n") {
+		t.Errorf("after a refresh the rules lack the service's new address:\n%s", calls)
 	}
 }
 
@@ -410,7 +486,7 @@ func TestEgressAsksTheDefaultNetworksResolverAloneForEveryName(t *testing.T) {
 	}
 	for _, want := range []string{
 		"iptables -A OUTPUT -p udp -d 10.89.0.1 --dport 53 -j ACCEPT\n", "iptables -A OUTPUT -p tcp -d 10.89.0.1 --dport 53 -j ACCEPT\n",
-		"conf: server=/postgres/10.89.0.1\n", "conf: server=/lmit-server/10.89.0.1\n",
+		"conf: local=/postgres/\n", "conf: local=/lmit-server/\n",
 		"conf: server=/*.postgres/#\n", "conf: server=/*.lmit-server/#\n",
 	} {
 		if !strings.Contains(calls, want) {
