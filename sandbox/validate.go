@@ -107,6 +107,9 @@ func Validate(g Generated, spec gungnir.SandboxSpec, c Config) error {
 	for _, name := range sortedKeys(services) {
 		svc, _ := services[name].(map[string]any)
 		scanService(name, svc, say)
+		if name != "fw" && joins(svc, GatewayNetwork) {
+			say("compose.yaml: service %s joins the gateway's network; only the firewall sidecar does", name)
+		}
 	}
 	scanNetworks(cf, spec, say)
 	if spec.ReadOnly {
@@ -149,6 +152,18 @@ func scanService(name string, svc map[string]any, say func(string, ...any)) {
 	}
 }
 
+// joins reports whether the compose service svc lists network, as a list or as a map.
+func joins(svc map[string]any, network string) bool {
+	switch nets := svc["networks"].(type) {
+	case []any:
+		return slices.Contains(nets, any(network))
+	case map[string]any:
+		_, ok := nets[network]
+		return ok
+	}
+	return false
+}
+
 // scanReadOnly refuses a read-only sandbox (a loop's reviewer's) whose work container mounts the leaf without ro, or
 // does not mount it: on its own, apart from the comparison with what the factory renders, so the rule holds whatever
 // else the files say.
@@ -171,9 +186,9 @@ func scanReadOnly(services map[string]any, spec gungnir.SandboxSpec, say func(st
 }
 
 // scanNetworks refuses a declared network that joins one the factory did not make: one with external
-// set to anything, or with a name, which podman-compose joins if a network of that name exists. The one
-// exception is the model network of a spec with Models, external, under exactly the server's network
-// (local-models spec §3.7).
+// set to anything, or with a name, which podman-compose joins if a network of that name exists. The two
+// exceptions, external and under exactly the network the spec names, are the model network of a spec with Models
+// (local-models spec §3.7) and the gateway's network of a spec with Gateway (change credential-gateway-claude-code).
 func scanNetworks(cf map[string]any, spec gungnir.SandboxSpec, say func(string, ...any)) {
 	nets, _ := cf["networks"].(map[string]any)
 	for _, key := range sortedKeys(nets) {
@@ -186,7 +201,10 @@ func scanNetworks(cf map[string]any, spec gungnir.SandboxSpec, say func(string, 
 		if m := spec.Models; m != nil && key == ModelsNetwork && len(n) == 2 && external == true && name == m.Network {
 			continue
 		}
-		say("compose.yaml: network %s joins a network the factory did not make (external %v, name %v); only the model network is external", key, external, name)
+		if gw := spec.Gateway; gw != nil && key == GatewayNetwork && len(n) == 2 && external == true && name == gw.Network {
+			continue
+		}
+		say("compose.yaml: network %s joins a network the factory did not make (external %v, name %v); only the model network and the gateway's are external", key, external, name)
 	}
 }
 
