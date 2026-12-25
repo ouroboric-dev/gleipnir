@@ -337,7 +337,7 @@ Two things are written for `pi` alone and a second adapter that needs them shoul
 The gateway of Claude Code (change credential-gateway-claude-code) holds the token outside the sandbox and checks what a
 session sends. The folder `gateway/` is guarded. It holds `lists/claude-code.json`, the program in `program/` (the
 standard library only, so that the image is built from its source) and the package that starts it, which shares no code
-with the program. The program has its lists and its check of a body; it takes no token and passes no request yet.
+with the program. The program has its lists, its check of a body and its feeding; it passes no request yet.
 
 - **The lists** say, for each path (`/v1/messages` and `/v1/messages/count_tokens`), the query, the request headers, the
   values of `anthropic-beta`, the fields and types by place and the places of free data. They also hold the full name of
@@ -357,6 +357,20 @@ with the program. The program has its lists and its check of a body; it takes no
   can name no other place.
 - **The ways out** are refused whatever the lists say, and lists that hold one do not load: a tool with a type other
   than none or `custom`, the fields `container` and `mcp_servers`, and a `source` of the type `url` or `file`.
+- **Feeding.** The program is started as `ygg-gateway -network <the run's internal network> -port <port>`, and reads
+  one JSON object a line from standard input, each with one key: `token` (the first line, once), `addresses` (IPv4),
+  `begin` (`placeholder`, `name`, `models`), `end` (`name`) and `beat`. It writes `{"ready":{}}` and
+  `{"ended":{"name":...}}`. A token has at least 20 printable ASCII characters and no space; a placeholder 22 to 256
+  characters of base64url, and it is taken once. A line that is none of these, or breaks one of these rules, ends the
+  program. It gives a reason of its own on standard error and quotes nothing of the line.
+- **Listening.** At the first beat after the token and the addresses it listens on the machine's one address in the
+  network, and closes a connection from outside it with no answer. So a gateway that is started again takes the live
+  sessions before it says `ready`. A request without the placeholder of a live session, as `Bearer` in
+  `authorization`, gets 401 before any of its body is read. The comparison takes constant time. `end` cuts the
+  session's open requests, and then says `ended`. A request of a live session gets 503 until the program passes one.
+- **The end.** The program ends, and so cuts what is open, when its standard input closes or when no line came for
+  eight seconds. Before it reads a line it sets its core limit to 0 and makes itself not dumpable: no other process of
+  its user can open its memory, and no core handler gets it.
 
 ## Depends on
 
