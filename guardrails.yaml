@@ -6,3 +6,5 @@ guarded:
     why: how checks run and report
   - path: scan/**
     why: the secret scan
+  - path: gateway/**
+    why: what holds the token, and what a session may send
