@@ -80,7 +80,17 @@ func end(code int, reason string) {
 	})
 }
 
+// clearEnvironment takes away what of the environment changes how Go's TLS and HTTP work: the files and folders of
+// the authorities that are trusted, and the settings of GODEBUG, which Go takes again when it changes. No proxy of the
+// environment is used in any case (pass.go).
+func clearEnvironment() {
+	for _, name := range []string{"SSL_CERT_FILE", "SSL_CERT_DIR", "GODEBUG"} {
+		os.Unsetenv(name)
+	}
+}
+
 func main() {
+	clearEnvironment() // before anything can read the authorities
 	// Before anything is read: what comes on standard input is in this memory afterwards.
 	if err := closeMemory(); err != nil {
 		end(1, openMemory)

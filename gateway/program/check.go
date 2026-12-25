@@ -67,7 +67,8 @@ func (l *Lists) Check(ctx context.Context, path string, beta, models []string, b
 	}
 	for _, line := range beta {
 		for _, v := range strings.Split(line, ",") {
-			if v = strings.TrimSpace(v); v != "" && !p.beta[v] {
+			// Of space and tab alone, as a header is: the value goes on as it came.
+			if v = strings.Trim(v, " \t"); v != "" && !p.beta[v] {
 				return refusal(403, aBeta, v)
 			}
 		}

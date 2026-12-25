@@ -216,6 +216,15 @@ func TestABodyIsRefused(t *testing.T) {
 			refused(t, fmt.Sprintf("beta %q on %s", header, tc.path), l.Check(context.Background(), tc.path, header, []string{sonnet}, []byte(s)), 403, tc.value)
 		}
 	}
+	// A value is trimmed of space and tab, as a header is, and of nothing else: it goes on as it came.
+	for _, mark := range []string{"\u00a0", "\u0085", "\u2003", "\u3000", "\v", "\f"} {
+		for _, header := range []string{"effort-2025-11-24" + mark, mark + "effort-2025-11-24", "oauth-2025-04-20," + mark + "effort-2025-11-24"} {
+			refused(t, fmt.Sprintf("beta %q", header), l.Check(context.Background(), messages, []string{header}, []string{sonnet}, []byte(good)), 403, "effort")
+		}
+	}
+	if r := l.Check(context.Background(), messages, []string{" \toauth-2025-04-20\t,\t effort-2025-11-24 ,"}, []string{sonnet}, []byte(good)); r != nil {
+		t.Errorf("listed values with spaces and tabs: %v", r)
+	}
 	if r := l.Check(context.Background(), messages, []string{"oauth-2025-04-20, effort-2025-11-24,"}, []string{sonnet}, []byte(good)); r != nil {
 		t.Errorf("listed values in one header: %v", r)
 	}

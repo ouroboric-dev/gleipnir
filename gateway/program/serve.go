@@ -94,8 +94,9 @@ func (g *gateway) beginSession(name, placeholder string, models []string) string
 
 func (g *gateway) begun(name string) { g.report("begun", map[string]string{"name": name}) }
 
-// endSession takes the session's placeholder and cuts its open requests. It says "ended" once they are done with, so
-// that nothing of the session comes after it. It does not wait itself: the input goes on.
+// endSession takes the session's placeholder and cuts its open requests. It says "ended" once they are done with: no
+// request of the session is sent after that, though a dial that began before may finish. It does not wait itself: the
+// input goes on.
 func (g *gateway) endSession(name string) {
 	g.mu.Lock()
 	s := g.live[name]

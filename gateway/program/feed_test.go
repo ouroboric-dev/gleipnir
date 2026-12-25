@@ -53,7 +53,12 @@ func build(t *testing.T, ldflags string) string {
 
 func buildWith(t *testing.T, ldflags string, race bool) string {
 	t.Helper()
-	ldflags += testLinks
+	return buildLinked(t, ldflags+testLinks, race)
+}
+
+// buildLinked builds with exactly ldflags. Who calls it sees to it that the program can reach the stand-in alone.
+func buildLinked(t *testing.T, ldflags string, race bool) string {
+	t.Helper()
 	key := ldflags + strconv.FormatBool(race)
 	builds.Lock()
 	defer builds.Unlock()

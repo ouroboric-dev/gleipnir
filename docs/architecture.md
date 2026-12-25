@@ -386,13 +386,15 @@ with the program. The program passes the requests of a live session to the provi
   sixteenth, and shuts out no other.
 - **Reports.** `answered` (session, path, model, status, the error's type, and for a 429 the value of
   `anthropic-ratelimit-unified-status`), `refused`, `cut` (the connection to the provider broke) and, after `end` and
-  the session's requests, `ended` with the session's counts and last answer. For a session it does not know, `ended`
-  says `unknown` and holds neither.
+  the session's requests, `ended` with the session's counts and last answer. No request of the session is sent after
+  `ended`. For a session it does not know, `ended` says `unknown` and holds neither.
 - **A rejected token.** At a 401 the program counts the tokens of one word itself, at most once a minute. A 401 to
   that request, and nothing else, makes it say `rejected`.
 - **The end.** The program ends, and so cuts what is open, when its standard input closes or when no line came for
   eight seconds; it waits at most a second for who reads the reason. Before it reads a line it sets its core limit to
   0 and makes itself not dumpable: no other process of its user can open its memory, and no core handler gets it.
+- **Its environment** changes neither what it trusts nor where it goes: before anything else it clears
+  `SSL_CERT_FILE`, `SSL_CERT_DIR` and `GODEBUG`. It uses no proxy, and drops what Go's libraries would log.
 
 ## Depends on
 
