@@ -24,6 +24,8 @@ const (
 	aString   = "(a string)" // the lists' word for a place whose value may be a string
 	noType    = "(no type)"  // and for a block that has no type
 	maxNested = 128          // the recorded places go 8 deep; a tool's input and schema add their own
+	// maxMembers is the most members of an object outside free data. An object of the recording has at most a dozen.
+	maxMembers = 64
 )
 
 var roles = []string{"user", "assistant", "system"}
@@ -42,10 +44,14 @@ func (r *Refusal) Error() string {
 
 // Check says whether the body of a request to path may pass, for a session that may ask for models. beta holds the
 // values of the header anthropic-beta, each line of it as it came. A nil result passes; the body is then sent byte
-// for byte. Method, query, headers, size and encoding are not its matter.
+// for byte. Method, query, headers, size, encoding and time are not its matter: who sends the body on sets
+// content-type: application/json itself, so that no charset of the session makes the provider read another text than
+// the one checked here, and bounds the time of the check.
 //
 // What it cannot place on the lists it refuses. A body that is not such JSON is refused as that; else a way out is
-// named before anything else that the lists lack.
+// named before anything else that the lists lack. It does not go down into a field or a type that the lists do not
+// have, so its time grows with the size of the body alone: a key twice or a way out in there is not looked for, and
+// the body is refused for the field or the type.
 func (l *Lists) Check(path string, beta, models []string, body []byte) *Refusal {
 	refusal := func(status int, kind, name string) *Refusal { return &Refusal{status, kind, name, l.version} }
 	p := l.paths[path]
@@ -222,6 +228,14 @@ func (w *walker) object(i int, place string) {
 			return
 		}
 		seen[key] = true
+		if len(members) == maxMembers {
+			name := place
+			if name == "" {
+				name = "(the body)"
+			}
+			w.refuse(aField, fmt.Sprintf("%s (more than %d members)", name, maxMembers))
+			return
+		}
 		i = w.space(w.space(stringEnd(w.b, i)) + 1) // past the colon
 		members = append(members, member{key, i})
 		if key == "type" {
@@ -233,7 +247,10 @@ func (w *walker) object(i int, place string) {
 	}
 	at := place
 	if place != "" {
-		at = w.typed(place, typeAt)
+		var listed bool
+		if at, listed = w.typed(place, typeAt); !listed {
+			return
+		}
 	}
 	for _, m := range members {
 		if w.broken != "" {
@@ -244,8 +261,8 @@ func (w *walker) object(i int, place string) {
 }
 
 // typed checks the type of the object at place, whose value starts at i (-1 for none), and returns the place that its
-// fields are under.
-func (w *walker) typed(place string, i int) string {
+// fields are under. It returns false for a type that the lists do not have.
+func (w *walker) typed(place string, i int) (string, bool) {
 	known := w.p.types[place]
 	if i < 0 {
 		last := place[strings.LastIndexByte(place, '.')+1:]
@@ -253,7 +270,7 @@ func (w *walker) typed(place string, i int) string {
 		if needs && !known[noType] {
 			w.refuse(missing, place)
 		}
-		return place
+		return place, true
 	}
 	value, ok := w.text(i)
 	if !ok {
@@ -265,8 +282,9 @@ func (w *walker) typed(place string, i int) string {
 	// A value that begins with "(" is one of the lists' own words, never a type.
 	if strings.HasPrefix(value, "(") || !known[value] {
 		w.refuse(aType, place+" = "+value)
+		return "", false
 	}
-	return place + "<" + value + ">"
+	return place + "<" + value + ">", true
 }
 
 // field checks one field of an object at place, whose fields are under at.
@@ -280,13 +298,15 @@ func (w *walker) field(place, at string, m member) {
 	if closedField(m.key) {
 		w.way("the field " + p)
 	}
-	if spelled || !w.p.fields[p] {
+	listed := !spelled && w.p.fields[p]
+	if !listed {
 		w.refuse(aField, p)
 	}
 	if strings.Contains(strings.ToLower(m.key), "model") && !(place == "" && m.key == "model") {
 		w.refuse(aModel, p)
 	}
-	if !spelled && w.p.free[p] {
+	// What is under a field that the lists do not have is skipped as one value. json.Valid took it with the rest.
+	if !listed || w.p.free[p] {
 		return
 	}
 	switch {
@@ -331,7 +351,6 @@ func (w *walker) value(i int, p string) {
 				w.object(i, p+"[]")
 			case '[':
 				w.refuse(aValue, p+" (a list in a list)")
-				w.value(i, p+"[]")
 			default:
 				w.refuse(aValue, p+" (an element that is no object)")
 			}

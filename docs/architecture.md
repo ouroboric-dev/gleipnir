@@ -345,6 +345,9 @@ with the program. The program has its lists and its check of a body; it takes no
   the session's names, and no other field that names a model. A place that the lists hold something under takes what
   they hold, a list of objects, an object, or a string where they say so; any other place takes a plain value or an
   empty list. A `role` is `user`, `assistant` or `system`, and `stream` a boolean.
+  The check does not go down into a field or a type that the lists do not have, so its time grows with the size of the
+  body alone; a key twice or a way out inside one is not looked for, and the body is refused for the field or the type.
+  An object outside free data with more than 64 members is refused.
 - **Free data** is the input of a `tool_use` and the schema of a tool: the check does not look into them, and the lists
   can name no other place.
 - **The ways out** are refused whatever the lists say, and lists that hold one do not load: a tool with a type other

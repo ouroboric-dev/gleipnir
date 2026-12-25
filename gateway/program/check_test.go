@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 const (
@@ -154,6 +155,20 @@ func TestABodyIsRefused(t *testing.T) {
 		{"a content that is a number", func(m object) { in(m, "messages", 0)["content"] = 5 }, "messages[].content"},
 		{"a content that holds a string", func(m object) { in(m, "messages", 0)["content"] = []any{"hi"} }, "messages[].content"},
 		{"a content that holds a list", func(m object) { in(m, "messages", 0)["content"] = []any{[]any{}} }, "messages[].content"},
+		{"a type that spells the place of what is in it", func(m object) {
+			in(m, "messages", 0)["content"] = []any{object{"type": "tool_result>.content[]<text", "text": "x"}}
+		}, "tool_result>.content[]<text"},
+		{"an object with 65 members", func(m object) {
+			o := in(m, "messages", 0)
+			for i := len(o); i < 65; i++ {
+				o[fmt.Sprintf("novel%02d", i)] = 1
+			}
+		}, "messages[] (more than 64 members)"},
+		{"a body with 65 members", func(m object) {
+			for i := len(m); i < 65; i++ {
+				m[fmt.Sprintf("novel%02d", i)] = 1
+			}
+		}, "(the body) (more than 64 members)"},
 		{"a system that is a string", func(m object) { m["system"] = "x" }, "system"},
 		{"a source that is a string", func(m object) { in(m, append(result, "content", 1)...)["source"] = "https://example.invalid/" }, "source"},
 		{"a list where no list was recorded", func(m object) { in(m, "metadata")["user_id"] = []any{"a"} }, "metadata.user_id"},
@@ -206,6 +221,17 @@ func TestABodyIsRefused(t *testing.T) {
 	refused(t, "no list of the path", l.Check("/v1/files", nil, []string{sonnet}, []byte(good)), 403, "/v1/files")
 	refused(t, "a session with no models", l.Check(messages, nil, nil, []byte(good)), 403, sonnet)
 
+	// The check does not go down into what the lists do not have: a key twice in there is not looked for.
+	for _, s := range []string{
+		`{"model":"claude-sonnet-5-5","novel":{"a":1,"a":2}}`,
+		`{"model":"claude-sonnet-5-5","messages":[{"role":"user","content":[{"type":"novel","a":{"b":1,"b":2}}]}]}`,
+		`{"model":"claude-sonnet-5-5","messages":[{"role":"user","content":[[{"b":1,"b":2}]]}]}`,
+	} {
+		if r := check(t, messages, []byte(s)); r == nil || r.Status != 403 {
+			t.Errorf("a key twice in a refused value, %s: %v; want 403", s, r)
+		}
+	}
+
 	// Nothing that is no such JSON passes.
 	deep := func(n int) string { return strings.Repeat("[", n) + strings.Repeat("]", n) }
 	tail := goodCount[1:]
@@ -213,7 +239,6 @@ func TestABodyIsRefused(t *testing.T) {
 		"a key twice":                      `{"model":"claude-sonnet-5-5",` + tail,
 		"mod\\u0065l beside model":         `{"mod\u0065l":"claude-opus-4-1",` + tail,
 		"a key twice, deep":                `{"model":"claude-sonnet-5-5","messages":[{"role":"user","role":"user","content":"hi"}]}`,
-		"a key twice in a refused object":  `{"model":"claude-sonnet-5-5","novel":{"a":1,"a":2}}`,
 		"two objects":                      goodCount + goodCount,
 		"a list":                           "[" + goodCount + "]",
 		"a string":                         `"x"`,
@@ -300,10 +325,10 @@ var waysOut = []struct {
 		}},
 }
 
-// onTheLists returns the lists with the entries added for path, as a file.
-func onTheLists(t *testing.T, path string, fields []string, types map[string]string) []byte {
+// onTheLists returns the lists of base with the entries added for path, as a file.
+func onTheLists(t *testing.T, base []byte, path string, fields []string, types map[string]string) []byte {
 	t.Helper()
-	m := decode(t, string(listsBytes(t)))
+	m := decode(t, string(base))
 	p := in(m, "paths", path)
 	for _, f := range fields {
 		in(p, "fields")[strings.TrimPrefix(f, ".")] = "both"
@@ -341,19 +366,38 @@ func TestTheWaysOutAreClosed(t *testing.T) {
 	for path, at := range spots {
 		for _, s := range at {
 			for _, way := range waysOut {
-				src := good
+				src, base := good, listsBytes(t)
 				if path == count {
+					src = goodCount
+				}
+				// No tool's result was recorded on count_tokens, so for that spot the lists get one.
+				if path == count && len(s.steps) > 2 {
 					src = strings.Replace(goodCount, `"hi"}`, `"hi"},{"role":"user","content":[{"type":"tool_result","content":[{"type":"text","text":"r"}]}]}`, 1)
+					at := "messages[].content[]<tool_result>."
+					base = onTheLists(t, base, path, []string{at + "type", at + "content", at + "content[]<text>.type", at + "content[]<text>.text"},
+						map[string]string{"messages[].content[]": "tool_result", at + "content[]": "text"})
 				}
 				m := decode(t, src)
 				for k, v := range way.fields {
 					in(m, s.steps...)[k] = v
 				}
 				what := fmt.Sprintf("%s %s on %s", way.what, s.what, path)
-				refused(t, what, check(t, path, body(t, m)), 403, way.name)
+				// A way out is named where the check comes to it: a key of an object that it reads, or, on these lists, a
+				// tool at the top. Inside a field that the lists do not have, the field is named.
+				name := way.name
+				for key := range way.fields {
+					if (key == "source" || key == "tools") && !(key == "tools" && s.place == "") {
+						name = strings.TrimPrefix(s.place+"."+key, ".")
+					}
+				}
+				without, err := Load(base)
+				if err != nil {
+					t.Fatalf("%s: Load() = %v", what, err)
+				}
+				refused(t, what, without.Check(path, betas(t, path), []string{sonnet}, body(t, m)), 403, name)
 
 				fields, types := way.list(s.place)
-				file := onTheLists(t, path, fields, types)
+				file := onTheLists(t, base, path, fields, types)
 				if _, err := Load(file); err == nil {
 					t.Errorf("%s: Load() took lists that hold it", what)
 				}
@@ -397,9 +441,33 @@ func TestLoadRefuses(t *testing.T) {
 		"free data of a server's tool":     add("free", "messages[].content[]<server_tool_use>.input"),
 		"a field that names a model":       add("fields", "fallbacks[].model"),
 		"a field that names another model": add("fields", "advisor_model"),
+		"Container":                        add("fields", "Container"),
+		"Container in a message":           add("fields", "messages[].Container"),
 	} {
 		if _, err := Load(b); err == nil {
 			t.Errorf("%s: Load() took the lists", name)
+		}
+	}
+}
+
+// The time of a check grows with the size of the body: what the lists do not have is skipped as one value. When the
+// place of each thing below was built as a string, each of these two bodies took many seconds.
+func TestTheTimeOfACheck(t *testing.T) {
+	long := strings.Repeat("k", 1<<19)
+	many := "[" + strings.Repeat("{},", 1<<16) + "{}]"
+	l, beta := lists(t), betas(t, messages)
+	for what, s := range map[string]string{
+		"a long key over many objects": `{"model":"claude-sonnet-5-5","` + long + `":` + many + `}`,
+		"a long type over many objects": `{"model":"claude-sonnet-5-5","messages":[{"role":"user","content":[{"type":"` + long + long + `","content":` +
+			"[" + strings.Repeat("{},", 1<<17) + "{}]" + `}]}]}`,
+	} {
+		start := time.Now()
+		r := l.Check(messages, beta, []string{sonnet}, []byte(s))
+		if took := time.Since(start); took > 2*time.Second {
+			t.Errorf("%s: the check took %s", what, took)
+		}
+		if r == nil || r.Status != 403 {
+			t.Errorf("%s: it is not refused with 403", what)
 		}
 	}
 }
