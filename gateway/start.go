@@ -1,0 +1,211 @@
+package gateway
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"net/netip"
+	"os/exec"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// Label marks a gateway's container, with the run's id. It is not the label of a sandbox.
+const Label = "dev.ouroboric.ygg.gateway"
+
+// wayOut is the engine's default network, on which the gateway reaches the provider.
+const wayOut = "podman"
+
+// The exit codes of the program (program/main.go). The engine's own codes are others.
+const (
+	ExitClosed    = 0 // standard input was closed
+	ExitFailed    = 1
+	ExitArguments = 2
+)
+
+// UnknownReason stands for what the gateway said on standard error when it is none of the program's reasons.
+const UnknownReason = "unknown reason"
+
+// reasons are the program's reasons to end (program/main.go). None quotes anything that the program was given.
+var reasons = map[string]bool{
+	"the arguments are wrong: they are -network, an IPv4 network, -port and -lists": true,
+	"the lists cannot be loaded":                     true,
+	"its memory cannot be closed to other processes": true,
+	"the first line is not the token":                true,
+	"credentials.claude is not a token: it needs at least 20 printable ASCII characters and no space": true,
+	"a second token": true,
+	"a line that is not one of the protocol's":      true,
+	"a placeholder that was used":                   true,
+	"a session that is there already":               true,
+	"the machine has no one address in the network": true,
+	"it cannot listen, or stopped listening":        true,
+	"no line for too long":                          true,
+	"standard input closed":                         true,
+}
+
+// Spec says which gateway to start.
+type Spec struct {
+	Run      string // the run's id
+	Network  string // the run's internal network
+	Name     string // the name by which a sandbox reaches the gateway on that network
+	Port     int
+	Sessions int    // how many sessions can be live at once: it sets the limit on memory
+	Address  string // empty, or the address on Network that an earlier gateway of this run had
+}
+
+var plainName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*$`)
+
+func (s Spec) check() error {
+	for _, v := range []struct{ what, value string }{{"run", s.Run}, {"network", s.Network}, {"name", s.Name}} {
+		if !plainName.MatchString(v.value) {
+			return fmt.Errorf("the gateway's %s %q is not a plain name", v.what, v.value)
+		}
+	}
+	if s.Port < 1 || s.Port > 65535 || s.Sessions < 1 {
+		return fmt.Errorf("the gateway needs a port and at least one session, not port %d and %d sessions", s.Port, s.Sessions)
+	}
+	return nil
+}
+
+// arguments is the whole command of the start. The token, the placeholders and the provider's addresses are not in it:
+// they go to the program on its standard input.
+func arguments(name, image, subnet string, s Spec) []string {
+	network := s.Network + ":alias=" + s.Name
+	if s.Address != "" {
+		network += ",ip=" + s.Address
+	}
+	// 128 MiB, and 128 MiB for each session that can be live: a session's bodies are at most 32 MiB at once.
+	memory := strconv.Itoa(128+128*s.Sessions) + "m"
+	return []string{
+		"run", "--rm", "-i", "--pull=never", "--name", name,
+		"--label", Label + "=" + s.Run,
+		"--network", network, "--network", wayOut,
+		"--http-proxy=false", "--unsetenv-all",
+		"--user", "65534:65534", "--cap-drop", "all", "--security-opt", "no-new-privileges",
+		"--read-only", "--read-only-tmpfs=false",
+		"--memory", memory, "--memory-swap", memory, "--pids-limit", "256",
+		"--ulimit", "core=0", "--log-driver", "none",
+		image, "-network", subnet, "-port", strconv.Itoa(s.Port), "-lists", "/lists.json",
+	}
+}
+
+// Gateway is a started gateway. Its protocol is that of the program: lines of JSON on Stdin and Stdout.
+type Gateway struct {
+	Name   string // the container's, new at each start
+	Stdin  io.WriteCloser
+	Stdout io.Reader // read it to its end before Wait
+
+	engine  Engine
+	network string
+	cmd     *exec.Cmd
+	stderr  *tail
+}
+
+// Start starts the gateway's container on the image of a run, which it neither builds nor pulls. ctx bounds the calls
+// that Start makes, not the gateway's life: it ends when Stdin is closed, or by Remove.
+func Start(ctx context.Context, e Engine, s Spec) (*Gateway, error) { return start(ctx, e, Image(), s) }
+
+func start(ctx context.Context, e Engine, image string, s Spec) (*Gateway, error) {
+	if err := s.check(); err != nil {
+		return nil, err
+	}
+	subnet, err := subnetOf(ctx, e, s.Network)
+	if err != nil {
+		return nil, err
+	}
+	if s.Address != "" {
+		if a, err := netip.ParseAddr(s.Address); err != nil || !subnet.Contains(a) {
+			return nil, fmt.Errorf("the gateway's address %q is not in the network %s", s.Address, subnet)
+		}
+	}
+	var random [6]byte
+	_, _ = rand.Read(random[:])
+	g := &Gateway{Name: "ygg-gateway-" + s.Run + "-" + hex.EncodeToString(random[:]), engine: e, network: s.Network,
+		stderr: &tail{}}
+	g.cmd = e.command(context.WithoutCancel(ctx), arguments(g.Name, image, subnet.String(), s)...)
+	g.cmd.Stderr = g.stderr
+	g.cmd.WaitDelay = 10 * time.Second
+	if g.Stdin, err = g.cmd.StdinPipe(); err != nil {
+		return nil, err
+	}
+	if g.Stdout, err = g.cmd.StdoutPipe(); err != nil {
+		return nil, err
+	}
+	if err := g.cmd.Start(); err != nil {
+		return nil, err
+	}
+	return g, nil
+}
+
+// subnetOf returns the one IPv4 subnet of a network.
+func subnetOf(ctx context.Context, e Engine, network string) (netip.Prefix, error) {
+	out, err := e.run(ctx, "network", "inspect", "--format", "{{range .Subnets}}{{.Subnet}} {{end}}", network)
+	if err != nil {
+		return netip.Prefix{}, err
+	}
+	var v4 []netip.Prefix
+	for _, f := range strings.Fields(out) {
+		if p, err := netip.ParsePrefix(f); err == nil && p.Addr().Is4() {
+			v4 = append(v4, p)
+		}
+	}
+	if len(v4) != 1 {
+		return netip.Prefix{}, fmt.Errorf("the network %s has %d IPv4 subnets, not one", network, len(v4))
+	}
+	return v4[0], nil
+}
+
+// Address returns the gateway's address on the run's network, which a later Start takes in Spec.Address. Ask once
+// the gateway said that it is ready.
+func (g *Gateway) Address(ctx context.Context) (string, error) {
+	out, err := g.engine.run(ctx, "inspect", "--format", `{{(index .NetworkSettings.Networks "`+g.network+`").IPAddress}}`, g.Name)
+	if err != nil {
+		return "", err
+	}
+	if _, err := netip.ParseAddr(out); err != nil {
+		return "", fmt.Errorf("the engine gives the gateway no address on %s", g.network)
+	}
+	return out, nil
+}
+
+// Remove removes the container, running or not.
+func (g *Gateway) Remove(ctx context.Context) error {
+	_, err := g.engine.run(ctx, "rm", "-f", "-i", "-t", "0", g.Name)
+	return err
+}
+
+// Wait waits for the gateway to end and returns the exit code, or -1 when there is none.
+func (g *Gateway) Wait() int {
+	err := g.cmd.Wait()
+	var exit *exec.ExitError
+	if err != nil && !errors.As(err, &exit) {
+		return -1
+	}
+	return g.cmd.ProcessState.ExitCode()
+}
+
+// Reason returns why the program ended, from the last line of its standard error, after Wait. It is one of the
+// program's reasons, or UnknownReason: no other text of the standard error is ever given out.
+func (g *Gateway) Reason() string {
+	lines := strings.Split(strings.TrimSuffix(string(g.stderr.b), "\n"), "\n")
+	if r, ok := strings.CutPrefix(lines[len(lines)-1], "ygg-gateway: "); ok && reasons[r] {
+		return r
+	}
+	return UnknownReason
+}
+
+// tail keeps the last 4 KiB of what is written to it.
+type tail struct{ b []byte }
+
+func (t *tail) Write(p []byte) (int, error) {
+	const keep = 4 << 10
+	n := len(p)
+	p = p[max(0, n-keep):]
+	t.b = append(t.b[max(0, len(t.b)+len(p)-keep):], p...)
+	return n, nil
+}
