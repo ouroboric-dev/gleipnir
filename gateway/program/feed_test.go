@@ -36,6 +36,7 @@ var builds struct {
 }
 
 func TestMain(m *testing.M) {
+	setUpTheStandIn()
 	code := m.Run()
 	if builds.dir != "" {
 		os.RemoveAll(builds.dir)
@@ -43,12 +44,20 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
-// build returns the program built with ldflags.
+// build returns the program built with ldflags. Every build of a test reaches the stand-in in place of the
+// provider: nothing may leave this machine.
 func build(t *testing.T, ldflags string) string {
 	t.Helper()
+	return buildWith(t, ldflags, raceBuild)
+}
+
+func buildWith(t *testing.T, ldflags string, race bool) string {
+	t.Helper()
+	ldflags += testLinks
+	key := ldflags + strconv.FormatBool(race)
 	builds.Lock()
 	defer builds.Unlock()
-	if bin, ok := builds.done[ldflags]; ok {
+	if bin, ok := builds.done[key]; ok {
 		return bin
 	}
 	if builds.dir == "" {
@@ -60,13 +69,13 @@ func build(t *testing.T, ldflags string) string {
 	}
 	bin := filepath.Join(builds.dir, "gateway"+strconv.Itoa(len(builds.done)))
 	args := []string{"build", "-buildvcs=false", "-o", bin, "-ldflags", ldflags}
-	if raceBuild {
+	if race {
 		args = append(args, "-race")
 	}
 	if out, err := exec.Command("go", append(args, ".")...).CombinedOutput(); err != nil {
 		t.Fatalf("go build: %v\n%s", err, out)
 	}
-	builds.done[ldflags] = bin
+	builds.done[key] = bin
 	return bin
 }
 
@@ -97,6 +106,8 @@ type program struct {
 	exited         chan struct{}
 	port           int
 	stopBeats      func()
+	token          string
+	answers        buffer // everything that a session was answered
 }
 
 func freePort(t *testing.T) int {
@@ -112,7 +123,7 @@ func freePort(t *testing.T) int {
 // run starts cmd as a gateway and reads what it writes.
 func run(t *testing.T, cmd *exec.Cmd, port int) *program {
 	t.Helper()
-	g := &program{t: t, cmd: cmd, lines: make(chan string, 100), exited: make(chan struct{}), port: port, stopBeats: func() {}}
+	g := &program{t: t, cmd: cmd, lines: make(chan string, 10000), exited: make(chan struct{}), port: port, stopBeats: func() {}}
 	in, err := cmd.StdinPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -130,6 +141,7 @@ func run(t *testing.T, cmd *exec.Cmd, port int) *program {
 	}
 	go func() {
 		s := bufio.NewScanner(out)
+		s.Buffer(nil, 1<<20)
 		for s.Scan() {
 			g.stdout.Write([]byte(s.Text() + "\n"))
 			g.lines <- s.Text()
@@ -142,6 +154,10 @@ func run(t *testing.T, cmd *exec.Cmd, port int) *program {
 		g.stopBeats()
 		cmd.Process.Kill() // SIGKILL leaves no core
 		<-g.exited
+		// The program is built with the race detector when the test is, and only its standard error says what it found.
+		if errs := g.stderr.String(); strings.Contains(errs, "DATA RACE") {
+			t.Errorf("a data race in the program:\n%s", errs)
+		}
 	})
 	return g
 }
@@ -155,7 +171,11 @@ func start(t *testing.T, ldflags string) *program {
 func startOn(t *testing.T, ldflags, network string) *program {
 	t.Helper()
 	port := freePort(t)
-	return run(t, exec.Command(build(t, ldflags), "-network", network, "-port", strconv.Itoa(port)), port)
+	return run(t, command(build(t, ldflags), network, port), port)
+}
+
+func command(bin, network string, port int) *exec.Cmd {
+	return exec.Command(bin, "-network", network, "-port", strconv.Itoa(port), "-lists", listsFile)
 }
 
 func (g *program) raw(line string) {
@@ -207,7 +227,8 @@ func (g *program) line() string {
 // ready feeds a made-up token, an address and a beat, and waits for "ready".
 func (g *program) ready() {
 	g.t.Helper()
-	g.send("token", "made-up-"+rand.Text())
+	g.token = "made-up-" + rand.Text()
+	g.send("token", g.token)
 	g.send("addresses", []string{"127.0.0.1"})
 	g.send("beat", true)
 	if l := g.line(); l != `{"ready":{}}` {
@@ -319,7 +340,7 @@ func TestFeed(t *testing.T) {
 		t.Error("it listens before the token")
 	}
 	g.send("token", "made-up-"+rand.Text())
-	g.send("addresses", []string{"127.0.0.1", "203.0.113.7"})
+	g.send("addresses", []string{"127.0.0.1", "127.0.0.3"})
 	g.sendBegin("given-before-ready") // a restarted gateway gets the live sessions before it says ready
 	time.Sleep(200 * time.Millisecond)
 	if g.listens() {
@@ -336,9 +357,7 @@ func TestFeed(t *testing.T) {
 	g.send("addresses", []string{"127.0.0.2"})
 	g.send("beat", true)
 	g.send("end", map[string]any{"name": "given-before-ready"})
-	if l := g.line(); l != `{"ended":{"name":"given-before-ready"}}` {
-		t.Errorf("got %s", l)
-	}
+	g.ended("given-before-ready")
 	g.in.Close()
 	if code := g.wait(); code != 0 {
 		t.Errorf("exit %d when standard input closes, want 0", code)
@@ -425,7 +444,7 @@ func TestPlaceholders(t *testing.T) {
 	g.beats(time.Second)
 	p, gone := g.begin("a"), g.begin("ended")
 	g.send("end", map[string]any{"name": "ended"})
-	g.line()
+	g.ended("ended")
 	last := byte('A')
 	if p[len(p)-1] == last {
 		last = 'B'
@@ -486,8 +505,8 @@ func TestPlaceholders(t *testing.T) {
 	// Control: with the placeholder of a live session the program asks for the body.
 	c := open(t, g, p)
 	io.WriteString(c, "  ")
-	if s := c.status(t); s != 503 {
-		t.Errorf("a live session: %d; this build passes no request, so 503", s)
+	if s := c.status(t); s != 403 {
+		t.Errorf("a live session: %d; the body is no request of a model, so 403", s)
 	}
 	if out := g.stdout.String() + g.stderr.String(); strings.Contains(out, p) || strings.Contains(out, gone) {
 		t.Errorf("the output holds a placeholder: %q", out)
@@ -501,9 +520,7 @@ func TestEndCutsASession(t *testing.T) {
 	a, b := g.begin("a"), g.begin("b")
 	a1, a2, other := open(t, g, a), open(t, g, a), open(t, g, b)
 	g.send("end", map[string]any{"name": "a"})
-	if l := g.line(); l != `{"ended":{"name":"a"}}` {
-		t.Fatalf("got %s", l)
-	}
+	g.ended("a")
 	// Both facts hold when "ended" is here: the requests are cut, and the placeholder is no longer taken.
 	for i, c := range []*conn{a1, a2} {
 		c.SetReadDeadline(time.Now().Add(2 * time.Second))
@@ -517,19 +534,17 @@ func TestEndCutsASession(t *testing.T) {
 		t.Errorf("after ended: %d, want 401", s)
 	}
 	io.WriteString(other, "  ")
-	if s := other.status(t); s != 503 {
+	if s := other.status(t); s != 403 {
 		t.Errorf("the other session's request: %d, want its answer", s)
 	}
 	// An end of a session that the program does not know gets its answer too: a gateway that was started again may
 	// never have had it. Both facts are true of it.
 	g.send("end", map[string]any{"name": "never-begun"})
-	if l := g.line(); l != `{"ended":{"name":"never-begun"}}` {
-		t.Errorf("got %s", l)
-	}
+	g.ended("never-begun")
 	// The name is free for the next try, which has its own placeholder.
 	c := open(t, g, g.begin("a"))
 	io.WriteString(c, "  ")
-	if s := c.status(t); s != 503 {
+	if s := c.status(t); s != 403 {
 		t.Errorf("the next try: %d", s)
 	}
 }
@@ -574,6 +589,9 @@ func TestItListensOnOneAddress(t *testing.T) {
 		{"-network", "127.0.0.1/32", "-port", "0"}, {"-network", "127.0.0.1/32", "-port", "65536"}, {"-network", "127.0.0.1/32", "-port", "1", "x"},
 		{"-network", "127.0.0.1/32", "-port", "1", "-upstream", "x"},
 	} {
+		if len(args) > 4 {
+			args = append([]string{"-lists", listsFile}, args...)
+		}
 		g := run(t, exec.Command(build(t, ""), args...), 0)
 		if code := g.wait(); code != 2 || !strings.Contains(g.stderr.String(), "the arguments are wrong") {
 			t.Errorf("%q: exit %d, %q", args, code, g.stderr.String())
@@ -685,7 +703,7 @@ func TestItEndsWithAFullStandardError(t *testing.T) {
 	} {
 		t.Run(what, func(t *testing.T) {
 			port := freePort(t)
-			cmd := exec.Command(build(t, c.links), "-network", "127.0.0.1/32", "-port", strconv.Itoa(port))
+			cmd := command(build(t, c.links), "127.0.0.1/32", port)
 			cmd.Stderr = fullPipe(t)
 			g := run(t, cmd, port)
 			g.ready()
@@ -748,7 +766,7 @@ func TestItsMemoryIsClosed(t *testing.T) {
 		t.Logf("the program is started with the core limit %s", got)
 	}
 	bin, port := build(t, ""), freePort(t)
-	args := []string{bin, "-network", "127.0.0.1/32", "-port", strconv.Itoa(port)}
+	args := command(bin, "127.0.0.1/32", port).Args
 	crashing := exec.Command("sh", append([]string{"-c", unlimited}, args...)...)
 	crashing.Env = []string{"GOTRACEBACK=crash"}
 	for name, cmd := range map[string]*exec.Cmd{"as it is started": exec.Command(args[0], args[1:]...), "with no limit and GOTRACEBACK=crash": crashing} {

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -19,6 +20,7 @@ const (
 	aField    = "a field"
 	aType     = "a type"
 	missing   = "a block with no type at"
+	tooSlow   = "a check that took too long"
 	aModel    = "a model"
 	aValue    = "a value at"
 	aString   = "(a string)" // the lists' word for a place whose value may be a string
@@ -35,11 +37,12 @@ type Refusal struct {
 	Status  int    // 400 for a body that is not such JSON, else 403
 	Kind    string // what was refused
 	Name    string // which: it may come from the session, so it is quoted wherever it is shown
+	Note    string // what the gateway adds from its own knowledge, shown whole
 	Version string // the version of the lists
 }
 
 func (r *Refusal) Error() string {
-	return fmt.Sprintf("ygg-gateway refused %s: %s (lists for Claude Code %s)", r.Kind, strconv.Quote(r.Name), r.Version)
+	return fmt.Sprintf("ygg-gateway refused %s: %s (lists for Claude Code %s)", r.Kind, strconv.Quote(r.Name)+r.Note, r.Version)
 }
 
 // Check says whether the body of a request to path may pass, for a session that may ask for models. beta holds the
@@ -52,8 +55,12 @@ func (r *Refusal) Error() string {
 // named before anything else that the lists lack. It does not go down into a field or a type that the lists do not
 // have, so its time grows with the size of the body alone: a key twice or a way out in there is not looked for, and
 // the body is refused for the field or the type.
-func (l *Lists) Check(path string, beta, models []string, body []byte) *Refusal {
-	refusal := func(status int, kind, name string) *Refusal { return &Refusal{status, kind, name, l.version} }
+// The check ends when ctx does, and the body is then refused: who calls it gives it the time that a check may take.
+func (l *Lists) Check(ctx context.Context, path string, beta, models []string, body []byte) *Refusal {
+	refusal := func(status int, kind, name string) *Refusal {
+		return &Refusal{Status: status, Kind: kind, Name: name, Version: l.version}
+	}
+	late := func() *Refusal { return refusal(413, tooSlow, "the body") }
 	p := l.paths[path]
 	if p == nil {
 		return refusal(403, aPath, path)
@@ -73,13 +80,18 @@ func (l *Lists) Check(path string, beta, models []string, body []byte) *Refusal 
 	case !json.Valid(body):
 		return refusal(400, notJSON, "not one JSON value")
 	}
-	w := &walker{p: p, b: body, models: models}
+	if ctx.Err() != nil {
+		return late()
+	}
+	w := &walker{ctx: ctx, p: p, b: body, models: models}
 	at := w.space(0)
 	if body[at] != '{' {
 		return refusal(400, notJSON, "not an object")
 	}
 	w.object(at, "")
 	switch {
+	case ctx.Err() != nil:
+		return late()
 	case w.broken != "":
 		return refusal(400, notJSON, w.broken)
 	case w.out != "":
@@ -131,6 +143,8 @@ func stringEnd(b []byte, i int) int {
 // walker goes through a body that json.Valid took, in place: it makes no copy of it. A block's type may come after
 // its other fields, so it reads each object twice, once for its keys and its type and once for its values.
 type walker struct {
+	ctx    context.Context
+	steps  int // the things read, to look at ctx from time to time
 	p      *pathLists
 	b      []byte
 	models []string
@@ -138,6 +152,12 @@ type walker struct {
 	broken string   // why the body is not the JSON it must be
 	out    string   // the first way out
 	first  *Refusal // the first other thing that the lists lack
+}
+
+// stop says whether to read no further: the body is broken already, or the check has had its time.
+func (w *walker) stop() bool {
+	w.steps++
+	return w.broken != "" || w.steps%256 == 0 && w.ctx.Err() != nil
 }
 
 func (w *walker) refuse(kind, name string) {
@@ -238,6 +258,9 @@ func (w *walker) object(i int, place string) {
 		}
 		i = w.space(w.space(stringEnd(w.b, i)) + 1) // past the colon
 		members = append(members, member{key, i})
+		if w.stop() {
+			return
+		}
 		if key == "type" {
 			typeAt = i
 		}
@@ -253,7 +276,7 @@ func (w *walker) object(i int, place string) {
 		}
 	}
 	for _, m := range members {
-		if w.broken != "" {
+		if w.stop() {
 			return
 		}
 		w.field(place, at, m)
@@ -313,7 +336,11 @@ func (w *walker) field(place, at string, m member) {
 	case place == "" && m.key == "model":
 		name, ok := w.text(m.at)
 		if !ok || !slices.Contains(w.models, name) {
-			w.refuse(aModel, "model = "+name+"; the session may ask for "+strings.Join(w.models, ", "))
+			first := w.first == nil
+			w.refuse(aModel, "model = "+name)
+			if first {
+				w.first.Note = "; the session may ask for " + strings.Join(w.models, ", ")
+			}
 			return
 		}
 		w.model = true
@@ -345,7 +372,7 @@ func (w *walker) value(i int, p string) {
 		if !list && (object || w.b[i] != ']') {
 			w.refuse(aValue, p+" (a list)")
 		}
-		for w.b[i] != ']' && w.broken == "" {
+		for w.b[i] != ']' && !w.stop() {
 			switch w.b[i] {
 			case '{':
 				w.object(i, p+"[]")

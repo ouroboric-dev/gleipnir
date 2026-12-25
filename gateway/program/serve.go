@@ -18,32 +18,55 @@ import (
 	"time"
 )
 
-const maxBody = 32 << 20 // 32 MiB
+// The limits on connections (R11 limits what a session has open; these hold also for who has no placeholder). Each
+// sandbox reaches the program from an address of its own, so one sandbox that opens all it may shuts out no other.
+const (
+	maxFromOne     = 64              // connections from one address; a session has at most 4 requests open
+	maxConnections = 1024            // and in all
+	headerTime     = 5 * time.Second // for the head of a request
+	headerBytes    = 8 << 10         // of the head; Go's server adds 4 KiB to it. A session's head is below 2 KiB
+)
 
-// gateway holds what the input gave and the sessions that are live. The fields up to mu belong to the reader of the
-// input alone.
+// gateway holds what the input gave and the sessions that are live.
 type gateway struct {
 	network   netip.Prefix
 	port      uint16
-	out       io.Writer
-	token     string
-	addresses []netip.Addr // where the provider is
-	listening bool
+	lists     *Lists
+	token     string // set before the program listens
+	listening bool   // of the reader of the input alone
+	transport *http.Transport
 
-	mu   sync.Mutex
-	live map[string]*session // by name
-	used map[[sha256.Size]byte]bool
+	outMu sync.Mutex
+	out   io.Writer
+
+	mu        sync.Mutex
+	addresses []netip.Addr        // where the provider is; the slice is replaced, never changed
+	live      map[string]*session // by name
+	used      map[[sha256.Size]byte]bool
+	given     []string // every placeholder, to take out of the names that are shown
+	confirm   *confirmation
 }
 
 // session is one try of one session.
 type session struct {
+	name        string
 	placeholder [sha256.Size]byte // its hash, so that a comparison takes the same time whatever is given
 	models      []string
+	ctx         context.Context // ends with the session
+	cancel      context.CancelFunc
 	open        map[net.Conn]bool // the connections of its open requests
+	handlers    sync.WaitGroup    // "ended" waits for them
+
+	requests int   // whose bodies are taken
+	held     int64 // the bytes of those bodies
+	counts   map[tally]int
+	last     *answer
 }
 
-func newGateway(network netip.Prefix, port uint16, out io.Writer) *gateway {
-	return &gateway{network: network, port: port, out: out, live: map[string]*session{}, used: map[[sha256.Size]byte]bool{}}
+func newGateway(network netip.Prefix, port uint16, lists *Lists, out io.Writer) *gateway {
+	g := &gateway{network: network, port: port, lists: lists, out: out, live: map[string]*session{}, used: map[[sha256.Size]byte]bool{}}
+	g.transport = g.provider()
+	return g
 }
 
 // beginSession adds a session. A placeholder serves one try of one session, so none is taken twice. It says "begun"
@@ -59,7 +82,10 @@ func (g *gateway) beginSession(name, placeholder string, models []string) string
 		return liveAgain
 	}
 	g.used[sum] = true
-	g.live[name] = &session{placeholder: sum, models: models, open: map[net.Conn]bool{}}
+	g.given = append(g.given, placeholder)
+	s := &session{name: name, placeholder: sum, models: models, open: map[net.Conn]bool{}, counts: map[tally]int{}}
+	s.ctx, s.cancel = context.WithCancel(context.Background())
+	g.live[name] = s
 	if g.listening {
 		g.begun(name)
 	}
@@ -68,17 +94,31 @@ func (g *gateway) beginSession(name, placeholder string, models []string) string
 
 func (g *gateway) begun(name string) { g.report("begun", map[string]string{"name": name}) }
 
-// endSession takes the session's placeholder and cuts its open requests, and then says so.
+// endSession takes the session's placeholder and cuts its open requests. It says "ended" once they are done with, so
+// that nothing of the session comes after it. It does not wait itself: the input goes on.
 func (g *gateway) endSession(name string) {
 	g.mu.Lock()
-	if s := g.live[name]; s != nil {
+	s := g.live[name]
+	if s != nil {
 		delete(g.live, name)
+		s.cancel()
 		for c := range s.open {
 			c.Close()
 		}
 	}
 	g.mu.Unlock()
-	g.report("ended", map[string]string{"name": name})
+	if s == nil {
+		// Without counts and a last answer: it cannot be read as a session that had none.
+		g.report("ended", map[string]any{"name": name, "unknown": true})
+		return
+	}
+	go func() {
+		s.handlers.Wait()
+		g.mu.Lock()
+		counts, last := s.counted(), s.last
+		g.mu.Unlock()
+		g.report("ended", map[string]any{"name": name, "counts": counts, "last": last})
+	}()
 }
 
 // take returns the live session whose placeholder the authorization holds, and counts c among its open requests; nil
@@ -102,14 +142,16 @@ func (g *gateway) take(authorization []string, c net.Conn) *session {
 	}
 	if found != nil {
 		found.open[c] = true
+		found.handlers.Add(1)
 	}
 	return found
 }
 
 func (g *gateway) release(s *session, c net.Conn) {
 	g.mu.Lock()
-	defer g.mu.Unlock()
 	delete(s.open, c)
+	g.mu.Unlock()
+	s.handlers.Done()
 }
 
 // beat starts to listen at the first beat that follows the token and addresses.
@@ -127,7 +169,7 @@ func (g *gateway) beat() string {
 	}
 	g.listening = true
 	go func() {
-		g.server().Serve(&inside{l, g.network})
+		g.server().Serve(&inside{Listener: l, network: g.network, from: map[netip.Addr]int{}})
 		end(1, noListener)
 	}()
 	g.report("ready", struct{}{})
@@ -159,10 +201,14 @@ func ownAddress(network netip.Prefix) (netip.Addr, bool) {
 	return own[0], true
 }
 
-// inside closes a connection from an address outside the network, with no answer.
+// inside closes, with no answer, a connection from an address outside the network and one past a limit.
 type inside struct {
 	net.Listener
 	network netip.Prefix
+
+	mu   sync.Mutex
+	from map[netip.Addr]int // the open connections of each address
+	all  int
 }
 
 func (l *inside) Accept() (net.Conn, error) {
@@ -171,11 +217,52 @@ func (l *inside) Accept() (net.Conn, error) {
 		if err != nil {
 			return nil, err
 		}
-		if from, err := netip.ParseAddrPort(c.RemoteAddr().String()); err == nil && l.network.Contains(from.Addr().Unmap()) {
-			return c, nil
+		if from, err := netip.ParseAddrPort(c.RemoteAddr().String()); err == nil {
+			if a := from.Addr().Unmap(); l.network.Contains(a) && l.open(a) {
+				return &slot{Conn: c, closed: sync.OnceFunc(func() { l.close(a) })}, nil
+			}
 		}
 		c.Close()
 	}
+}
+
+func (l *inside) open(a netip.Addr) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.from[a] >= maxFromOne || l.all >= maxConnections {
+		return false
+	}
+	l.from[a]++
+	l.all++
+	return true
+}
+
+func (l *inside) close(a netip.Addr) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.from[a]--; l.from[a] == 0 {
+		delete(l.from, a)
+	}
+	l.all--
+}
+
+// slot gives its place back when it is closed.
+type slot struct {
+	net.Conn
+	closed func()
+}
+
+func (c *slot) Close() error {
+	c.closed()
+	return c.Conn.Close()
+}
+
+// CloseWrite lets Go's server end its answer before it closes, so that a sender that is still writing gets it.
+func (c *slot) CloseWrite() error {
+	if w, ok := c.Conn.(interface{ CloseWrite() error }); ok {
+		return w.CloseWrite()
+	}
+	return nil
 }
 
 type connKey struct{}
@@ -184,8 +271,8 @@ func (g *gateway) server() *http.Server {
 	return &http.Server{
 		Handler:                      g,
 		DisableGeneralOptionsHandler: true, // OPTIONS * needs a placeholder as every request does
-		ReadHeaderTimeout:            30 * time.Second,
-		MaxHeaderBytes:               64 << 10,
+		ReadHeaderTimeout:            shorten(headerOverride, headerTime),
+		MaxHeaderBytes:               headerBytes,
 		ErrorLog:                     log.New(io.Discard, "", 0), // its lines can hold what a session sent
 		ConnContext: func(ctx context.Context, c net.Conn) context.Context {
 			return context.WithValue(ctx, connKey{}, c)
@@ -193,23 +280,10 @@ func (g *gateway) server() *http.Server {
 	}
 }
 
-func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	c := r.Context().Value(connKey{}).(net.Conn)
-	s := g.take(r.Header.Values("Authorization"), c)
-	if s == nil {
-		// Nothing of the body is read, also not to throw it away before the connection closes.
-		http.NewResponseController(w).SetReadDeadline(time.Unix(1, 0))
-		refuse(w, http.StatusUnauthorized, "authentication_error", "ygg-gateway refused the authorization of this request")
-		return
-	}
-	defer g.release(s, c)
-	// This build passes no request.
-	io.Copy(io.Discard, http.MaxBytesReader(w, r.Body, maxBody))
-	refuse(w, http.StatusServiceUnavailable, "api_error", "ygg-gateway passes no request in this build")
-}
-
-// refuse answers in the provider's form of an error, and closes the connection. message holds nothing of the request.
-func refuse(w http.ResponseWriter, status int, kind, message string) {
+// refuse answers in the provider's form of an error, and closes the connection.
+func refuse(w http.ResponseWriter, status int, message string) {
+	kind := map[int]string{400: "invalid_request_error", 401: "authentication_error", 403: "permission_error",
+		408: "timeout_error", 413: "request_too_large", 503: "overloaded_error"}[status]
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Connection", "close")
 	w.WriteHeader(status)
