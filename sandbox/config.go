@@ -53,6 +53,11 @@ const ServicesNetwork = "services"
 // created; Up checks that it is internal before the sandbox starts. Only the firewall joins it.
 const ModelsNetwork = "models"
 
+// GatewayNetwork is the compose network through which a sandbox reaches its run's gateway (change
+// credential-gateway-claude-code). It is external: the run's own internal network, which the caller created; Up
+// checks that it is internal before the sandbox starts. Only the firewall joins it.
+const GatewayNetwork = "gateway"
+
 // PathMap says that the engine sees the host path Host as Engine.
 type PathMap struct{ Host, Engine string }
 
@@ -135,7 +140,7 @@ type composeFile struct {
 }
 
 // network is a compose network. Internal ones have no route out. An external one is a network the
-// factory does not make, joined by its Name: the model network alone (Validate refuses any other).
+// factory does not make, joined by its Name: the model network and the gateway's alone (Validate refuses any other).
 type network struct {
 	Internal bool   `yaml:"internal,omitempty"`
 	External bool   `yaml:"external,omitempty"`
@@ -283,7 +288,9 @@ func render(dir string, spec gungnir.SandboxSpec, c Config) (map[string][]byte, 
 	// The model server's network (local-models spec §3.7) is joined by the firewall alone, so the work
 	// container reaches the server through the firewall's rules, which open the server's name on its one
 	// port. Neither the work container nor a service joins it.
-	if len(names) > 0 || spec.Models != nil {
+	// The gateway's network (change credential-gateway-claude-code) is joined by the firewall alone too, and the
+	// firewall opens the gateway's name on its one port.
+	if len(names) > 0 || spec.Models != nil || spec.Gateway != nil {
 		// default is declared too: a compose file that declares one network makes it the default one
 		// for podman-compose, so the firewall's default would otherwise be missing.
 		cf.Networks = map[string]network{"default": {}}
@@ -295,6 +302,10 @@ func render(dir string, spec gungnir.SandboxSpec, c Config) (map[string][]byte, 
 		if m := spec.Models; m != nil {
 			cf.Networks[ModelsNetwork] = network{External: true, Name: m.Network}
 			fwSvc.Networks = append(fwSvc.Networks, ModelsNetwork)
+		}
+		if gw := spec.Gateway; gw != nil {
+			cf.Networks[GatewayNetwork] = network{External: true, Name: gw.Network}
+			fwSvc.Networks = append(fwSvc.Networks, GatewayNetwork)
 		}
 	}
 	cf.Services["fw"], cf.Services["work"] = fwSvc, workSvc
@@ -323,6 +334,9 @@ func render(dir string, spec gungnir.SandboxSpec, c Config) (map[string][]byte, 
 	}
 	if m := spec.Models; m != nil {
 		fmt.Fprintf(&ports, "%s %d\n", m.Name, m.Port) // the gate's port: the one port of the server the work container reaches
+	}
+	if gw := spec.Gateway; gw != nil {
+		fmt.Fprintf(&ports, "%s %d\n", gw.Name, gw.Port) // the one port of the gateway the work container reaches
 	}
 	return map[string][]byte{
 		g.Compose: composeYAML, g.Devcontainer: append(dcJSON, '\n'), g.Hosts: []byte(hosts), g.Services: []byte(ports.String()),
