@@ -10,8 +10,8 @@ package sandbox
 // touches nothing else on the engine.
 //
 // The firewall resolves the listed hosts again every YGG_REFRESH seconds, as root, through one resolver: the
-// nameserver inside the subnet of its default route, which its resolv.conf names alone. dnsmasq forwards the
-// services' names and the server's to that same resolver. An internal network's resolver answers outside names
+// nameserver inside the subnet of its default route, which its resolv.conf names alone. dnsmasq answers the
+// services' names and the server's from the addresses found so. An internal network's resolver answers outside names
 // only by forwarding them, so if the firewall asked it, a refresh could keep the old addresses with no error. So the
 // test runs the refresh's own lookup (getent ahostsv4, as root in the firewall) for a listed host, and checks that
 // the rules and the firewall's DNS name the default network's resolver alone, with the model network alone and
@@ -344,8 +344,8 @@ func probeResolvers(t *testing.T, ctx context.Context, d *Driver, fw string, spe
 // askTheDefaultResolver checks, in the firewall of env, the rule of the firewall resolvers change: one resolver,
 // the default network's (its gateway), answers every name. Every listed host, service and the model server
 // resolves in the work container; the firewall's resolv.conf (which its own lookups read) names that resolver
-// alone; the rules allow port 53 to it alone; and the DNS the firewall sends (its own lookups, as root, and
-// dnsmasq's forwarding of the services' names, as nobody) reaches no other address. That last is counted with
+// alone; the rules allow port 53 to it alone; and the DNS the firewall sends (its own lookups, as root:
+// dnsmasq sends none) reaches no other address. That last is counted with
 // rules the test inserts at the top of OUTPUT, which match and count but decide nothing, and removes after.
 func askTheDefaultResolver(t *testing.T, ctx context.Context, d *Driver, env gungnir.Env, fw string, spec gungnir.SandboxSpec) {
 	t.Helper()
@@ -445,7 +445,7 @@ func askTheDefaultResolver(t *testing.T, ctx context.Context, d *Driver, env gun
 			t.Errorf("the firewall's own lookup of %s answers nothing", name)
 		}
 		if spec.Models != nil && name == spec.Models.Name || slices.ContainsFunc(spec.Services, func(s gungnir.Service) bool { return s.Name == name }) {
-			inSandbox(t, ctx, d, env, "getent", "ahostsv4", name) // through dnsmasq, which forwards it as nobody
+			inSandbox(t, ctx, d, env, "getent", "ahostsv4", name) // dnsmasq answers it, and sends nothing
 		}
 	}
 	counted := inFW("iptables", "-v", "-S", "OUTPUT")

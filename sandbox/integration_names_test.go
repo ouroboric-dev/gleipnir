@@ -16,6 +16,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -25,17 +26,18 @@ import (
 )
 
 // namesProbe is node in the work container: it sends one DNS query for each name and type of its arguments
-// (NAME/TYPE) to the nameserver of resolv.conf, and prints a JSON object of the answers. An answer is its flags,
+// (NAME/TYPE, and /CH for that class, /edns for an EDNS option of its own or /tcp) to the nameserver of resolv.conf,
+// and prints a JSON object of the answers. An answer is its flags,
 // status and counts, and the text of each address in it. It holds nothing of the question, so the answers to two
 // names compare. Node's own resolver hides the status, so the query is made by hand.
-const namesProbe = `const dgram = require("dgram"), fs = require("fs");
+const namesProbe = `const dgram = require("dgram"), net = require("net"), fs = require("fs");
 const server = /^nameserver\s+(\S+)/m.exec(fs.readFileSync("/etc/resolv.conf", "utf8"))[1];
-const types = { A: 1, TXT: 16, AAAA: 28 }, status = { 0: "NOERROR", 2: "SERVFAIL", 3: "NXDOMAIN", 5: "REFUSED" };
+const types = { A: 1, SOA: 6, TXT: 16, AAAA: 28, SRV: 33, HTTPS: 65, ANY: 255, TYPE65280: 65280 }, status = { 0: "NOERROR", 2: "SERVFAIL", 3: "NXDOMAIN", 5: "REFUSED" };
 const skip = (b, o) => { while (b[o] && b[o] < 192) o += b[o] + 1; return o + (b[o] ? 2 : 1); };
-const ask = (name, type) => new Promise(done => {
-  const s = dgram.createSocket("udp4"), timer = setTimeout(() => { s.close(); done("no answer"); }, 5000);
-  s.on("message", b => {
-    clearTimeout(timer); s.close();
+const ask = (name, type, how) => new Promise(done => {
+  const timer = setTimeout(() => done("no answer"), 5000);
+  const read = b => {
+    clearTimeout(timer);
     const addresses = []; let o = skip(b, 12) + 4;
     for (let i = b.readUInt16BE(6); i > 0; i--) {
       o = skip(b, o);
@@ -44,14 +46,27 @@ const ask = (name, type) => new Promise(done => {
     }
     done([status[b[3] & 15] || b[3] & 15, "flags " + b[2].toString(16) + (b[3] >> 4).toString(16),
       "counts " + [6, 8, 10].map(i => b.readUInt16BE(i)).join(" "), ...addresses.sort()].join(", "));
-  });
+  };
   const labels = name.split(".").map(l => Buffer.concat([Buffer.from([l.length]), Buffer.from(l)]));
-  s.send(Buffer.concat([Buffer.from([1, 2, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0]), ...labels, Buffer.from([0, 0, types[type], 0, 1])]), 53, server);
+  const option = how == "edns" ? [Buffer.from([0, 0, 41, 16, 0, 0, 0, 0, 0, 0, 8, 0xfd, 0xe9, 0, 4]), Buffer.from("made")] : [];
+  const query = Buffer.concat([Buffer.from([1, 2, 1, 0, 0, 1, 0, 0, 0, 0, 0, option.length ? 1 : 0]), ...labels,
+    Buffer.from([0, types[type] >> 8, types[type] & 255, 0, how == "CH" ? 3 : 1]), ...option]);
+  if (how == "tcp") {
+    let all = Buffer.alloc(0);
+    const s = net.connect(53, server, () => s.write(Buffer.concat([Buffer.from([query.length >> 8, query.length & 255]), query])));
+    s.on("data", b => { all = Buffer.concat([all, b]); if (all.length > 1 && all.length >= 2 + all.readUInt16BE(0)) { s.destroy(); read(all.subarray(2)); } });
+    s.on("error", e => { clearTimeout(timer); done(e.code); });
+  } else {
+    const s = dgram.createSocket("udp4");
+    s.on("message", b => { s.close(); read(b); });
+    s.send(query, 53, server);
+  }
 });
 (async () => {
   const answers = {};
   for (const q of process.argv.slice(1)) answers[q] = await ask(...q.split("/"));
   console.log(JSON.stringify(answers));
+  process.exit();
 })();`
 
 func TestTheListedNamesAnswerExactly(t *testing.T) {
@@ -109,9 +124,13 @@ func TestTheListedNamesAnswerExactly(t *testing.T) {
 		}
 		remove("rm", "-f", "-t", "0", name)
 	}
-	if _, err := podman("start", models); err != nil {
+	// A second container of the model server's name, so that the name has two addresses.
+	second := models + "-second"
+	if _, err := podman("run", "-d", "--pull=never", "--name", second, "--cpus", "1", "--memory", "1g", "--network", models+"-net:alias="+models,
+		"--entrypoint", "node", d.cfg.Images.Firewall, "-e", serve); err != nil {
 		t.Fatal(err)
 	}
+	remove("rm", "-f", "-t", "0", second)
 
 	spec := itTree(t, tree)
 	spec.Run = prefix + suffix
@@ -125,6 +144,9 @@ func TestTheListedNamesAnswerExactly(t *testing.T) {
 	}
 
 	// The gateway starts only when the firewall already runs, so the firewall has to wait for its name.
+	if _, err := podman("start", models); err != nil {
+		t.Fatal(err)
+	}
 	late := make(chan string, 1)
 	go func() {
 		for container("fw") == "" {
@@ -168,7 +190,9 @@ func TestTheListedNamesAnswerExactly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	listed := map[string]string{gateway: address(gateway, gateway+"-net"), models: address(models, models+"-net"), "svc": address(svc, svcNet)}
+	listed := map[string][]string{gateway: {address(gateway, gateway+"-net")}, "svc": {address(svc, svcNet)},
+		models: {address(models, models+"-net"), address(second, models+"-net")}}
+	slices.Sort(listed[models])
 
 	ask := func(queries ...string) map[string]string {
 		t.Helper()
@@ -184,68 +208,94 @@ func TestTheListedNamesAnswerExactly(t *testing.T) {
 		return code
 	}
 
-	// What dnsmasq (nobody) sends to a resolver is counted, by a rule that decides nothing.
+	// The DNS that leaves the firewall's container is counted after every other rule: root's, which is the script's own
+	// look-ups, and anyone else's, which is the work container's and dnsmasq's.
 	fw := container("fw")
-	rule := []string{"OUTPUT", "-p", "udp", "--dport", "53", "-m", "owner", "--uid-owner", "65534"}
-	if _, err := podman(append([]string{"exec", fw, "iptables", "-I", rule[0], "1"}, rule[1:]...)...); err != nil {
-		t.Fatal(err)
+	owners := map[string][]string{"root": {"--uid-owner", "0"}, "others": {"!", "--uid-owner", "0"}}
+	for _, owner := range owners {
+		for _, proto := range []string{"udp", "tcp"} {
+			if _, err := podman(append([]string{"exec", fw, "iptables", "-t", "mangle", "-A", "POSTROUTING", "-p", proto, "--dport", "53", "-m", "owner"}, owner...)...); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
-	sent := func() int {
+	// packets sums the counts of the rules of a chain that hold the words, and wants two rules, for udp and for tcp.
+	packets := func(table, chain, words string) int {
 		t.Helper()
-		out, err := podman("exec", fw, "iptables", "-v", "-S", "OUTPUT")
+		out, err := podman("exec", fw, "iptables", "-t", table, "-v", "-S", chain)
 		if err != nil {
 			t.Fatal(err)
 		}
+		rules, total := 0, 0
 		for _, line := range strings.Split(out, "\n") {
 			_, counts, found := strings.Cut(line, " -c ")
-			if found && strings.Contains(line, "--uid-owner 65534") && !strings.Contains(line, " -j ") {
-				n, err := strconv.Atoi(strings.Fields(counts)[0])
-				if err != nil {
-					t.Fatalf("the count in %q: %v", line, err)
-				}
-				return n
+			if !found || !strings.Contains(line, "--dport 53 ") || !strings.Contains(line, words) {
+				continue
 			}
+			n, err := strconv.Atoi(strings.Fields(counts)[0])
+			if err != nil {
+				t.Fatalf("the count in %q: %v", line, err)
+			}
+			rules, total = rules+1, total+n
 		}
-		t.Fatalf("the counting rule is not there:\n%s", out)
-		return 0
+		if rules != 2 {
+			t.Fatalf("%d rules of %s with %q, want 2:\n%s", rules, chain, words, out)
+		}
+		return total
 	}
-
-	types := []string{"A", "AAAA", "TXT"}
+	sent := func() int { t.Helper(); return packets("mangle", "POSTROUTING", "owner ! --uid-owner 0") }
+	byRoot := packets("mangle", "POSTROUTING", "owner --uid-owner 0")
+	if _, err := podman("exec", fw, "getent", "ahostsv4", "svc"); err != nil || packets("mangle", "POSTROUTING", "owner --uid-owner 0") == byRoot {
+		t.Fatalf("control: the count does not see a query that leaves: %v", err)
+	}
+	kinds := []string{"A", "AAAA", "TXT", "SOA", "SRV", "HTTPS", "ANY", "TYPE65280", "TXT/CH", "A/edns", "TXT/edns", "A/tcp", "TXT/tcp"}
+	queriesFor := func(name string) (queries []string) {
+		for _, kind := range kinds {
+			queries = append(queries, name+"/"+kind)
+		}
+		return queries
+	}
 	unlisted := "unlisted-" + suffix + ".example"
-	want := ask(unlisted+"/A", unlisted+"/AAAA", unlisted+"/TXT")
+	want := ask(queriesFor(unlisted)...)
 	t.Logf("a name on no list: %v", want)
 	exact := func(when string) {
 		t.Helper()
-		for name, addr := range listed {
+		for name, addrs := range listed {
 			before := sent()
-			got := ask(name+"/A", name+"/AAAA")
+			got := ask(queriesFor(name)...)
 			t.Logf("%s, %s: %v", when, name, got)
-			if a := got[name+"/A"]; !strings.HasPrefix(a, "NOERROR") || !strings.HasSuffix(a, ", "+addr) {
-				t.Errorf("%s, %s: %q; want its address %s", when, name, a, addr)
+			for kind, extra := range map[string]string{"A": " 0 0, ", "A/edns": " 0 1, ", "A/tcp": " 0 0, "} { // 1: the option's record
+				if a := got[name+"/"+kind]; !strings.HasPrefix(a, "NOERROR") || !strings.HasSuffix(a, strconv.Itoa(len(addrs))+extra+strings.Join(addrs, ", ")) {
+					t.Errorf("%s, %s/%s: %q; want its addresses %v", when, name, kind, a, addrs)
+				}
 			}
-			// The networks have no IPv6. "No such address" is an answer, and a client goes on with the other one.
-			if a := got[name+"/AAAA"]; !strings.HasPrefix(a, "NOERROR") {
-				t.Errorf("%s, %s for AAAA: %q; want NOERROR", when, name, a)
+			// "No such address" is an answer, and a client goes on with the other one.
+			for _, kind := range []string{"AAAA", "TXT", "HTTPS"} {
+				if a := got[name+"/"+kind]; !strings.HasPrefix(a, "NOERROR") || !strings.HasSuffix(a, "counts 0 0 0") {
+					t.Errorf("%s, %s/%s: %q; want NOERROR and nothing in it", when, name, kind, a)
+				}
 			}
-			if sent() == before {
-				t.Errorf("control: the count of dnsmasq's queries did not see those for %s", name)
+			if n := sent() - before; n != 0 {
+				t.Errorf("%s, %s: %d packets of its queries were sent on; want none", when, name, n)
 			}
-			if code := connect(name, port); code != 0 {
-				t.Errorf("%s, %s:%d: exit %d; want a connection", when, name, port, code)
+			for _, host := range append([]string{name}, addrs...) {
+				if code := connect(host, port); code != 0 {
+					t.Errorf("%s, %s:%d: exit %d; want a connection", when, host, port, code)
+				}
 			}
 		}
 	}
 	refused := func(name string) {
 		t.Helper()
 		before := sent()
-		for _, kind := range types {
-			q := name + "/" + kind
-			if got := ask(q)[q]; got != want[unlisted+"/"+kind] {
-				t.Errorf("%s: %q; want the answer of a name on no list, %q", q, got, want[unlisted+"/"+kind])
+		got := ask(queriesFor(name)...)
+		for _, kind := range kinds {
+			if a := got[name+"/"+kind]; a != want[unlisted+"/"+kind] {
+				t.Errorf("%s/%s: %q; want the answer of a name on no list, %q", name, kind, a, want[unlisted+"/"+kind])
 			}
 		}
 		if n := sent() - before; n != 0 {
-			t.Errorf("%s: dnsmasq sent %d queries on; want none", name, n)
+			t.Errorf("%s: %d packets of its queries were sent on; want none", name, n)
 		}
 	}
 
@@ -264,26 +314,60 @@ func TestTheListedNamesAnswerExactly(t *testing.T) {
 	}
 	refused("below." + host)
 
-	// The service gets another address. After the firewall's next refresh the name leads there.
+	// A query from the port of a look-up that root has just made belongs to the same flow for the kernel. It does not
+	// leave either. Here root asks from ports that the test chose, as a look-up of the script does from any.
+	const joined = `const dgram = require("dgram"), server = /^nameserver\s+(\S+)/m.exec(require("fs").readFileSync("/etc/resolv.conf", "utf8"))[1];
+const query = Buffer.concat([Buffer.from([1, 2, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 3]), Buffer.from("svc"), Buffer.from([0, 0, 1, 0, 1])]);
+let answers = 0;
+for (let port = 40000; port < 40040; port++) {
+  const s = dgram.createSocket("udp4").on("message", () => answers++).on("error", () => {});
+  s.bind(port, () => s.send(query, 53, server));
+}
+setTimeout(() => { console.log(answers); process.exit(); }, 1500);`
+	if out, err := podman("exec", fw, "node", "-e", joined); err != nil || out == "0" {
+		t.Fatalf("control: root's own queries have no answer: %q, %v", out, err)
+	}
+	before := sent()
+	code, out := inSandbox(t, ctx, d, env, "node", "-e", joined)
+	if n := sent() - before; code != 0 || n != 0 {
+		t.Errorf("from the ports of root's look-ups: exit %d, %d packets left, %s answers; want none", code, n, out)
+	} else if packets("filter", "OUTPUT", " -j DROP") == 0 {
+		t.Error("control: no query came to the rule that drops it")
+	}
+
+	// The service gets another address. The firewall's next refresh opens it, and then the name leads there. While the
+	// service is away, its name keeps its address, and no query goes looking for it.
 	if _, err := podman("network", "disconnect", svcNet, svc); err != nil {
 		t.Fatal(err)
+	}
+	before = sent()
+	if a := ask("svc/A")["svc/A"]; !strings.HasSuffix(a, ", "+listed["svc"][0]) {
+		t.Errorf("the service is away: %q; want its address %s", a, listed["svc"][0])
+	}
+	if n := sent() - before; n != 0 {
+		t.Errorf("the service is away: %d packets of the queries for it were sent on; want none", n)
 	}
 	if _, err := podman("network", "connect", "--alias", "svc", svcNet, svc); err != nil {
 		t.Fatal(err)
 	}
 	moved := address(svc, svcNet)
-	if moved == listed["svc"] {
+	old := listed["svc"][0]
+	if moved == old {
 		t.Fatalf("control: the service still has the address %s", moved)
 	}
-	old := listed["svc"]
-	listed["svc"] = moved
+	listed["svc"] = []string{moved}
 	opens := func(rules, addr string) bool { return strings.Contains(rules, "-d "+addr+"/32 ") }
 	for deadline := time.Now().Add(time.Minute); ; time.Sleep(time.Second) {
+		// The name is asked first, then the rules are read: what it leads to is open by then.
+		leads := strings.HasSuffix(ask("svc/A")["svc/A"], ", "+moved)
 		rules, err := podman("exec", fw, "iptables", "-S")
 		if err != nil {
 			t.Fatal(err)
 		}
-		if opens(rules, moved) && !opens(rules, old) {
+		if leads && !opens(rules, moved) {
+			t.Fatalf("the name leads to %s, which the rules do not open:\n%s", moved, rules)
+		}
+		if leads && !opens(rules, old) {
 			break
 		}
 		if time.Now().After(deadline) {
