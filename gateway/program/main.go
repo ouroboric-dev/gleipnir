@@ -51,10 +51,19 @@ func silenceFor(override string) time.Duration {
 
 var ending sync.Once
 
-// end writes the reason and ends the process, which cuts every open request.
+// end writes the reason and ends the process, which cuts every open request. It ends after a second also when nobody
+// takes the reason: a write to a full pipe waits for its reader.
 func end(code int, reason string) {
 	ending.Do(func() {
-		fmt.Fprintln(os.Stderr, "ygg-gateway: "+reason)
+		written := make(chan struct{})
+		go func() {
+			fmt.Fprintln(os.Stderr, "ygg-gateway: "+reason)
+			close(written)
+		}()
+		select {
+		case <-written:
+		case <-time.After(time.Second):
+		}
 		os.Exit(code)
 	})
 }

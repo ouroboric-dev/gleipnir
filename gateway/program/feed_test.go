@@ -122,7 +122,9 @@ func run(t *testing.T, cmd *exec.Cmd, port int) *program {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd.Stderr = &g.stderr
+	if cmd.Stderr == nil {
+		cmd.Stderr = &g.stderr
+	}
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -213,12 +215,27 @@ func (g *program) ready() {
 	}
 }
 
-// begin starts a session and returns its placeholder.
+// begin starts a session of a gateway that is ready, waits until a request with its placeholder is accepted, and
+// returns the placeholder.
 func (g *program) begin(name string) string {
+	g.t.Helper()
+	p := g.sendBegin(name)
+	g.begun(name)
+	return p
+}
+
+func (g *program) sendBegin(name string) string {
 	g.t.Helper()
 	p := rand.Text()
 	g.send("begin", map[string]any{"placeholder": p, "name": name, "models": []string{"claude-sonnet-5-5"}})
 	return p
+}
+
+func (g *program) begun(name string) {
+	g.t.Helper()
+	if l := g.line(); l != `{"begun":{"name":"`+name+`"}}` {
+		g.t.Fatalf("got %s, want begun of %s", l, name)
+	}
 }
 
 // wait returns the program's exit code.
@@ -303,7 +320,7 @@ func TestFeed(t *testing.T) {
 	}
 	g.send("token", "made-up-"+rand.Text())
 	g.send("addresses", []string{"127.0.0.1", "203.0.113.7"})
-	g.begin("given-before-ready") // a restarted gateway gets the live sessions before it says ready
+	g.sendBegin("given-before-ready") // a restarted gateway gets the live sessions before it says ready
 	time.Sleep(200 * time.Millisecond)
 	if g.listens() {
 		t.Error("it listens before the first beat")
@@ -312,6 +329,7 @@ func TestFeed(t *testing.T) {
 	if l := g.line(); l != `{"ready":{}}` {
 		t.Fatalf("got %s, want ready", l)
 	}
+	g.begun("given-before-ready") // only now is a request with its placeholder accepted
 	if !g.listens() {
 		t.Fatal("ready, and it does not listen")
 	}
@@ -611,6 +629,79 @@ func TestSilenceEndsIt(t *testing.T) {
 			t.Error("the open request is not cut")
 		}
 	})
+}
+
+// A begin that is refused gets no "begun": who sends it must not take the session for accepted.
+func TestABeginIsAnswered(t *testing.T) {
+	g := start(t, "")
+	g.ready()
+	p := g.begin("a")
+	g.send("begin", map[string]any{"placeholder": p, "name": "b", "models": []string{"m"}})
+	if code := g.wait(); code != 1 {
+		t.Errorf("exit %d", code)
+	}
+	if out := g.stdout.String(); strings.Count(out, "begun") != 1 {
+		t.Errorf("standard output %q; want one begun", out)
+	}
+}
+
+// fullPipe returns the write end of a pipe that takes no more, and that nobody reads.
+func fullPipe(t *testing.T) *os.File {
+	t.Helper()
+	var p [2]int
+	if err := syscall.Pipe(p[:]); err != nil {
+		t.Fatal(err)
+	}
+	r, w := os.NewFile(uintptr(p[0]), "r"), p[1]
+	if err := syscall.SetNonblock(w, true); err != nil {
+		t.Fatal(err)
+	}
+	for _, chunk := range [][]byte{make([]byte, 4096), make([]byte, 1)} {
+		for {
+			if _, err := syscall.Write(w, chunk); errors.Is(err, syscall.EAGAIN) {
+				break
+			} else if err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := syscall.SetNonblock(w, false); err != nil {
+		t.Fatal(err)
+	}
+	f := os.NewFile(uintptr(w), "w")
+	t.Cleanup(func() { f.Close(); r.Close() })
+	return f
+}
+
+// The program ends also when nobody takes the reason that it writes.
+func TestItEndsWithAFullStandardError(t *testing.T) {
+	for what, c := range map[string]struct {
+		links string
+		close bool
+		code  int
+	}{
+		"silence":        {"-X main.silenceOverride=" + short.String(), false, 1},
+		"a closed input": {"", true, 0},
+	} {
+		t.Run(what, func(t *testing.T) {
+			port := freePort(t)
+			cmd := exec.Command(build(t, c.links), "-network", "127.0.0.1/32", "-port", strconv.Itoa(port))
+			cmd.Stderr = fullPipe(t)
+			g := run(t, cmd, port)
+			g.ready()
+			if c.close {
+				g.in.Close()
+			}
+			select {
+			case <-g.exited:
+			case <-time.After(5 * time.Second):
+				t.Fatal("the program did not end")
+			}
+			if code := g.cmd.ProcessState.ExitCode(); code != c.code {
+				t.Errorf("exit %d, want %d", code, c.code)
+			}
+		})
+	}
 }
 
 // coreLimit returns the soft and the hard core limit of a process.

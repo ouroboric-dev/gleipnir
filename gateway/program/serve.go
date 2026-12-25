@@ -7,9 +7,11 @@ import (
 	"encoding/json"
 	"io"
 	"log"
+	"maps"
 	"net"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -44,7 +46,8 @@ func newGateway(network netip.Prefix, port uint16, out io.Writer) *gateway {
 	return &gateway{network: network, port: port, out: out, live: map[string]*session{}, used: map[[sha256.Size]byte]bool{}}
 }
 
-// beginSession adds a session. A placeholder serves one try of one session, so none is taken twice.
+// beginSession adds a session. A placeholder serves one try of one session, so none is taken twice. It says "begun"
+// once a request with the placeholder is accepted: at once, or when the program starts to listen.
 func (g *gateway) beginSession(name, placeholder string, models []string) string {
 	sum := sha256.Sum256([]byte(placeholder))
 	g.mu.Lock()
@@ -57,8 +60,13 @@ func (g *gateway) beginSession(name, placeholder string, models []string) string
 	}
 	g.used[sum] = true
 	g.live[name] = &session{placeholder: sum, models: models, open: map[net.Conn]bool{}}
+	if g.listening {
+		g.begun(name)
+	}
 	return ""
 }
+
+func (g *gateway) begun(name string) { g.report("begun", map[string]string{"name": name}) }
 
 // endSession takes the session's placeholder and cuts its open requests, and then says so.
 func (g *gateway) endSession(name string) {
@@ -123,6 +131,11 @@ func (g *gateway) beat() string {
 		end(1, noListener)
 	}()
 	g.report("ready", struct{}{})
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for _, name := range slices.Sorted(maps.Keys(g.live)) {
+		g.begun(name)
+	}
 	return ""
 }
 

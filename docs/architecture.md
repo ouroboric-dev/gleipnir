@@ -359,8 +359,9 @@ with the program. The program has its lists, its check of a body and its feeding
   than none or `custom`, the fields `container` and `mcp_servers`, and a `source` of the type `url` or `file`.
 - **Feeding.** The program is started as `ygg-gateway -network <the run's internal network> -port <port>`, and reads
   one JSON object a line from standard input, each with one key: `token` (the first line, once), `addresses` (IPv4),
-  `begin` (`placeholder`, `name`, `models`), `end` (`name`) and `beat`. It writes `{"ready":{}}` and
-  `{"ended":{"name":...}}`. A token has at least 20 printable ASCII characters and no space; a placeholder 22 to 256
+  `begin` (`placeholder`, `name`, `models`), `end` (`name`) and `beat`. It writes `{"ready":{}}`,
+  `{"begun":{"name":...}}` once a request with the placeholder of that `begin` is accepted, so who sends a `begin` waits
+  for it before the session starts, and `{"ended":{"name":...}}`. A token has at least 20 printable ASCII characters and no space; a placeholder 22 to 256
   characters of base64url, and it is taken once. A line that is none of these, or breaks one of these rules, ends the
   program. It gives a reason of its own on standard error and quotes nothing of the line.
 - **Listening.** At the first beat after the token and the addresses it listens on the machine's one address in the
@@ -368,8 +369,10 @@ with the program. The program has its lists, its check of a body and its feeding
   sessions before it says `ready`. A request without the placeholder of a live session, as `Bearer` in
   `authorization`, gets 401 before any of its body is read. The comparison takes constant time. `end` cuts the
   session's open requests, and then says `ended`. A request of a live session gets 503 until the program passes one.
+  Go's server answers some malformed requests itself (400, 417, 431, 501, 505) with fixed texts, before the
+  placeholder is looked at, and closes the connection.
 - **The end.** The program ends, and so cuts what is open, when its standard input closes or when no line came for
-  eight seconds. Before it reads a line it sets its core limit to 0 and makes itself not dumpable: no other process of
+  eight seconds; it waits at most a second for who reads the reason. Before it reads a line it sets its core limit to 0 and makes itself not dumpable: no other process of
   its user can open its memory, and no core handler gets it.
 
 ## Depends on
