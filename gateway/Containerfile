@@ -1,0 +1,20 @@
+# The gateway's image (change credential-gateway-claude-code, R14): the gateway's program, its lists and the
+# certificates of the public authorities, and nothing else. No shell, no package and no variable.
+# The base is pinned by digest and given by Build, which pulls it and builds with --pull=never. LINK is empty in every
+# image of a run: a test gives the values that its stand-in provider needs, and gets an image with another tag.
+ARG BASE
+FROM ${BASE} AS build
+ARG LINK
+COPY go.mod lists.json *.go /src/
+WORKDIR /src
+RUN CGO_ENABLED=0 GOTOOLCHAIN=local go build -trimpath -ldflags "-s -w -buildid= ${LINK}" -o /ygg-gateway .
+# The program that was built loads the lists with its own loader, then finds its input closed and ends with 0. Lists
+# that it would not take, such as lists with a way out, end it with 1, and no image is made.
+RUN /ygg-gateway -network 127.0.0.0/8 -port 1 -lists /src/lists.json </dev/null
+
+FROM scratch
+COPY --from=build /ygg-gateway /ygg-gateway
+COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+COPY --from=build /src/lists.json /lists.json
+USER 65534:65534
+ENTRYPOINT ["/ygg-gateway"]
