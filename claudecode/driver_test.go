@@ -182,3 +182,17 @@ func TestTwoSessionsOfOneAgentShareNothing(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+// The streams are what Claude Code 2.1.284 printed against a stand-in provider, cut to the fields that say how the
+// session went: a used-up five-hour quota pauses the run, and a busy server is tried again.
+func TestARecordedLimitSaysHowTheSessionFailed(t *testing.T) {
+	for name, want := range map[string]gungnir.FailureKind{
+		"stream-session-limit.jsonl": gungnir.FailureQuota,
+		"stream-busy-server.jsonl":   gungnir.FailureTransient,
+	} {
+		r, err := newDriver(&Agent{}).Finish(context.Background(), gungnir.Task{}, []byte(fixture(t, name)), 1, "")
+		if err != nil || r.Status != gungnir.StatusFailed || r.Failure != want {
+			t.Errorf("%s: Finish() = %+v, %v; want a failed result of kind %q", name, r, err, want)
+		}
+	}
+}

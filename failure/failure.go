@@ -13,8 +13,13 @@ import (
 )
 
 // quota matches the words providers use when a quota, a credit balance or a plan's usage limit is
-// used up. A plain rate limit is not here: it clears in seconds, and is transient.
-var quota = regexp.MustCompile(`(?i)usage limit|(?:key|credit|spend|monthly|daily|weekly) limit|limit reached|reached (?:your|the) (?:\w+ )?limit|hit your limit|quota|insufficient (?:credits|funds)|out of credits|credit balance|billing|payment required`)
+// used up. A plain rate limit is not here: it clears in seconds, and is transient. So the limits a message says
+// were hit are named one by one: Claude Code ends with "You've hit your session limit", or Opus or Sonnet limit.
+var quota = regexp.MustCompile(`(?i)usage limit|(?:key|credit|spend|monthly|daily|weekly) limit|limit reached|reached (?:your|the) (?:\w+ )?limit|hit your (?:(?:session|opus|sonnet) )?limit|quota|insufficient (?:credits|funds)|out of credits|credit balance|billing|payment required`)
+
+// notCause matches the parts of a message whose words are no cause: a limit the message says was not the one, as in
+// Claude Code's "(not your usage limit)" for a busy server, and the path of a request it names.
+var notCause = regexp.MustCompile(`(?i:\bnot (?:your|the|an?) (?:[\w-]+ )?(?:limit|quota)\b)|\b(?:GET|HEAD|POST|PUT|PATCH|DELETE) /\S*`)
 
 // transient matches the words of a network or capacity failure that reports no status.
 var transient = regexp.MustCompile(`(?i)overloaded|rate.?limit|too many requests|temporarily unavailable|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|socket hang up|fetch failed|connection (?:reset|refused|closed)|service unavailable|bad gateway|gateway time-?out`)
@@ -23,6 +28,7 @@ var transient = regexp.MustCompile(`(?i)overloaded|rate.?limit|too many requests
 // reported) and the message the tool printed. Quota wins over every status, since providers report a
 // used-up quota with a 429.
 func Classify(status int, message string) gungnir.FailureKind {
+	message = notCause.ReplaceAllString(message, "…")
 	switch {
 	case status == 402 || quota.MatchString(message):
 		return gungnir.FailureQuota
