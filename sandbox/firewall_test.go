@@ -197,7 +197,7 @@ func TestEgressAnswersDNSItselfForTheListedHostsAndTheServicesAndNothingElse(t *
 		}
 	}
 	for _, want := range []string{"conf: port=5353\n", "conf: listen-address=127.0.0.1\n", "conf: no-resolv\n", "conf: no-hosts\n", "conf: cache-size=0\n",
-		"conf: addn-hosts=" + filepath.Join(state, "hosts") + "\n", "conf: server=/postgres/10.89.0.1\n", "conf: user=nobody\n",
+		"conf: addn-hosts=" + filepath.Join(state, "hosts") + "\n", "conf: server=/postgres/10.89.0.1\n", "conf: server=/*.postgres/#\n", "conf: user=nobody\n",
 		// Above the ports the kernel gives the work container's queries (32768 to 60999): see dns_conf.
 		"conf: min-port=61000\n"} {
 		if !strings.Contains(calls, want) {
@@ -223,6 +223,29 @@ func TestEgressAnswersDNSItselfForTheListedHostsAndTheServicesAndNothingElse(t *
 	}
 	if _, err := os.Stat(filepath.Join(state, "ready")); err != nil {
 		t.Error("the firewall never said it was ready")
+	}
+}
+
+// dnsmasq takes a name for itself and for every name below it, so each name it forwards has a second line that sends
+// the names below it to the standard servers. There are none (no-resolv, and no server for every name), so such a
+// name has the answer of a name on no list. The lines are for the names of SERVICES alone.
+func TestEgressForwardsAServicesNameExactly(t *testing.T) {
+	calls, _, err := runEgressWithServices(t, "api.anthropic.com\n", "seaweedfs 8333\nseaweedfs 9333\npostgres 5432\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, line := range strings.Split(calls, "\n") {
+		if strings.HasPrefix(line, "conf: server=") || strings.HasPrefix(line, "conf: local=") || strings.HasPrefix(line, "conf: address=") {
+			got = append(got, strings.TrimPrefix(line, "conf: "))
+		}
+	}
+	want := []string{"server=/postgres/10.89.0.1", "server=/*.postgres/#", "server=/seaweedfs/10.89.0.1", "server=/*.seaweedfs/#"}
+	if !slices.Equal(got, want) {
+		t.Errorf("dnsmasq forwards by %q, want %q", got, want)
+	}
+	if !strings.Contains(calls, "conf: no-resolv\n") {
+		t.Errorf("dnsmasq has standard servers:\n%s", calls)
 	}
 }
 
@@ -388,6 +411,7 @@ func TestEgressAsksTheDefaultNetworksResolverAloneForEveryName(t *testing.T) {
 	for _, want := range []string{
 		"iptables -A OUTPUT -p udp -d 10.89.0.1 --dport 53 -j ACCEPT\n", "iptables -A OUTPUT -p tcp -d 10.89.0.1 --dport 53 -j ACCEPT\n",
 		"conf: server=/postgres/10.89.0.1\n", "conf: server=/lmit-server/10.89.0.1\n",
+		"conf: server=/*.postgres/#\n", "conf: server=/*.lmit-server/#\n",
 	} {
 		if !strings.Contains(calls, want) {
 			t.Errorf("the rules or dnsmasq's configuration lack %q:\n%s", want, calls)

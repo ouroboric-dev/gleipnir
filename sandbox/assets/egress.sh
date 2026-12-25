@@ -24,7 +24,8 @@
 # the rules would not allow. So the work container is not left to ask: every DNS query of a process that is
 # neither root (this script's own lookups) nor nobody (dnsmasq's) is redirected to a dnsmasq in this
 # namespace, which answers from the addresses the rules allow, forwards the names of the services to the
-# resolver that knows them, and answers nothing else. The rules are swapped before the answers change.
+# resolver that knows them, and answers nothing else: a name below a service's gets the answer of a name on no list.
+# The rules are swapped before the answers change.
 set -eu
 HOSTS="${1:?usage: egress.sh HOSTS [SERVICES]}"
 SERVICES="${2:-}"
@@ -144,6 +145,9 @@ answers() {
 
 # dns_conf writes dnsmasq's configuration: it answers from the file of addresses and from nothing else but the
 # services' names, which it asks the resolver that knows them.
+# A server line is for its name and for every name below it. The second line of each name is for the names below it
+# alone, and # sends those to the standard servers, of which there are none (no-resolv): so dnsmasq answers them as it
+# answers a name on no list, and asks nobody.
 # Its own queries leave from ports above those the kernel gives the work container's (32768 to 60999). The kernel
 # decides on the redirection above once per flow, by its addresses and ports, and remembers a UDP flow for 30 s: a
 # query of dnsmasq from a port that a redirected query had just used came back to dnsmasq, in a loop, and every
@@ -163,7 +167,7 @@ dns_conf() {
     echo "addn-hosts=$STATE/hosts"
     if [ -n "$SERVICES" ] && [ -s "$SERVICES" ]; then
       awk '{ print $1 }' "$SERVICES" | sort -u | while read -r name; do
-        [ -n "$name" ] && echo "server=/$name/$ns_out"
+        [ -n "$name" ] && printf 'server=/%s/%s\nserver=/*.%s/#\n' "$name" "$ns_out" "$name"
       done
     fi
   } > "$STATE/dnsmasq.conf"
