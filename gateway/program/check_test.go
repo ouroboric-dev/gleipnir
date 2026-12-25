@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -88,7 +89,7 @@ func body(t testing.TB, m object) []byte {
 
 func check(t testing.TB, path string, b []byte) *Refusal {
 	t.Helper()
-	return lists(t).Check(path, betas(t, path), []string{sonnet}, b)
+	return lists(t).Check(context.Background(), path, betas(t, path), []string{sonnet}, b)
 }
 
 // in returns the object that the steps lead to: a string is a key, an int an index.
@@ -212,14 +213,23 @@ func TestABodyIsRefused(t *testing.T) {
 	} {
 		s := map[string]string{messages: good, count: goodCount}[tc.path]
 		for _, header := range [][]string{{tc.value}, {"oauth-2025-04-20," + tc.value}, {"oauth-2025-04-20", " " + tc.value}} {
-			refused(t, fmt.Sprintf("beta %q on %s", header, tc.path), l.Check(tc.path, header, []string{sonnet}, []byte(s)), 403, tc.value)
+			refused(t, fmt.Sprintf("beta %q on %s", header, tc.path), l.Check(context.Background(), tc.path, header, []string{sonnet}, []byte(s)), 403, tc.value)
 		}
 	}
-	if r := l.Check(messages, []string{"oauth-2025-04-20, effort-2025-11-24,"}, []string{sonnet}, []byte(good)); r != nil {
+	// A value is trimmed of space and tab, as a header is, and of nothing else: it goes on as it came.
+	for _, mark := range []string{"\u00a0", "\u0085", "\u2003", "\u3000", "\v", "\f"} {
+		for _, header := range []string{"effort-2025-11-24" + mark, mark + "effort-2025-11-24", "oauth-2025-04-20," + mark + "effort-2025-11-24"} {
+			refused(t, fmt.Sprintf("beta %q", header), l.Check(context.Background(), messages, []string{header}, []string{sonnet}, []byte(good)), 403, "effort")
+		}
+	}
+	if r := l.Check(context.Background(), messages, []string{" \toauth-2025-04-20\t,\t effort-2025-11-24 ,"}, []string{sonnet}, []byte(good)); r != nil {
+		t.Errorf("listed values with spaces and tabs: %v", r)
+	}
+	if r := l.Check(context.Background(), messages, []string{"oauth-2025-04-20, effort-2025-11-24,"}, []string{sonnet}, []byte(good)); r != nil {
 		t.Errorf("listed values in one header: %v", r)
 	}
-	refused(t, "no list of the path", l.Check("/v1/files", nil, []string{sonnet}, []byte(good)), 403, "/v1/files")
-	refused(t, "a session with no models", l.Check(messages, nil, nil, []byte(good)), 403, sonnet)
+	refused(t, "no list of the path", l.Check(context.Background(), "/v1/files", nil, []string{sonnet}, []byte(good)), 403, "/v1/files")
+	refused(t, "a session with no models", l.Check(context.Background(), messages, nil, nil, []byte(good)), 403, sonnet)
 
 	// The check does not go down into what the lists do not have: a key twice in there is not looked for.
 	for _, s := range []string{
@@ -394,7 +404,7 @@ func TestTheWaysOutAreClosed(t *testing.T) {
 				if err != nil {
 					t.Fatalf("%s: Load() = %v", what, err)
 				}
-				refused(t, what, without.Check(path, betas(t, path), []string{sonnet}, body(t, m)), 403, name)
+				refused(t, what, without.Check(context.Background(), path, betas(t, path), []string{sonnet}, body(t, m)), 403, name)
 
 				fields, types := way.list(s.place)
 				file := onTheLists(t, base, path, fields, types)
@@ -406,7 +416,7 @@ func TestTheWaysOutAreClosed(t *testing.T) {
 				if err != nil {
 					t.Fatalf("%s: parse() = %v", what, err)
 				}
-				r := l.Check(path, betas(t, path), []string{sonnet}, body(t, m))
+				r := l.Check(context.Background(), path, betas(t, path), []string{sonnet}, body(t, m))
 				if r == nil || r.Kind != wayOut {
 					t.Errorf("%s, on the lists: %v; want the refusal of a way out", what, r)
 				}
@@ -462,7 +472,7 @@ func TestTheTimeOfACheck(t *testing.T) {
 			"[" + strings.Repeat("{},", 1<<17) + "{}]" + `}]}]}`,
 	} {
 		start := time.Now()
-		r := l.Check(messages, beta, []string{sonnet}, []byte(s))
+		r := l.Check(context.Background(), messages, beta, []string{sonnet}, []byte(s))
 		if took := time.Since(start); took > 2*time.Second {
 			t.Errorf("%s: the check took %s", what, took)
 		}
@@ -660,7 +670,7 @@ func TestTheRecordingPasses(t *testing.T) {
 				describe(got, o, "", r.Body.Free)
 				raw := body(t, o)
 				model := strings.TrimPrefix(r.Body.Models[0], "model = ")
-				if refusal := l.Check(r.Path, r.Beta, []string{model}, raw); refusal != nil {
+				if refusal := l.Check(context.Background(), r.Path, r.Beta, []string{model}, raw); refusal != nil {
 					t.Errorf("%s: %v\n%s", where, refusal, raw)
 				}
 			}
@@ -761,7 +771,7 @@ func FuzzCheck(f *testing.F) {
 		if counting {
 			path = count
 		}
-		if l.Check(path, all[path], []string{sonnet}, b) != nil {
+		if l.Check(context.Background(), path, all[path], []string{sonnet}, b) != nil {
 			return
 		}
 		if got := unlisted(t, path, b); len(got) > 0 {

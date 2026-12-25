@@ -2,16 +2,18 @@
 // sandbox, holds the token and checks what a session sends. It uses the standard library only: its source is what
 // the image is built from.
 //
-//	ygg-gateway -network <the run's internal network, such as 10.89.3.0/24> -port <port>
+//	ygg-gateway -network <the run's internal network, such as 10.89.3.0/24> -port <port> -lists <the lists file>
 //
 // It is fed over standard input and answers over standard output, one JSON object a line (feed.go). The token comes
-// there and nowhere else. This build passes no request yet.
+// there and nowhere else. A request of a live session whose body is on the lists goes to the provider with the token
+// (pass.go). The provider's name and port are fixed.
 package main
 
 import (
 	"flag"
 	"fmt"
 	"io"
+	"log"
 	"net/netip"
 	"os"
 	"sync"
@@ -21,7 +23,8 @@ import (
 // The reasons for which the program ends. Standard error holds one of them, and no other text of the program's: who
 // starts it shows a reason only when it is one of these. None of them quotes anything that the program was given.
 const (
-	badArguments = "the arguments are wrong: they are -network, an IPv4 network, and -port"
+	badArguments = "the arguments are wrong: they are -network, an IPv4 network, -port and -lists"
+	badLists     = "the lists cannot be loaded"
 	openMemory   = "its memory cannot be closed to other processes"
 	badFirst     = "the first line is not the token"
 	badToken     = "credentials.claude is not a token: it needs at least 20 printable ASCII characters and no space"
@@ -38,16 +41,25 @@ const (
 // silence is how long the program waits for a line before it ends.
 const silence = 8 * time.Second
 
-// silenceOverride is empty in every build of the image. A test sets it at link time (-X main.silenceOverride=700ms)
-// to wait less; it can only shorten the time, and no flag, variable or line can set it.
-var silenceOverride string
+// The provider. No flag, variable or line changes its name or its port.
+const (
+	providerName = "api.anthropic.com"
+	providerPort = "443"
+)
 
-func silenceFor(override string) time.Duration {
-	if d, err := time.ParseDuration(override); err == nil && d > 0 && d < silence {
-		return d
+// These are empty in every build of the image. A test sets them at link time (-X main.silenceOverride=700ms), and no
+// flag, variable or line can. The times can only be made shorter. A stand-in takes the provider's place with another
+// port and an authority of its own, a certificate in base64.
+var silenceOverride, bodyOverride, checkOverride, headerOverride, portOverride, authorityOverride string
+
+func shorten(override string, d time.Duration) time.Duration {
+	if o, err := time.ParseDuration(override); err == nil && o > 0 && o < d {
+		return o
 	}
-	return silence
+	return d
 }
+
+func silenceFor(override string) time.Duration { return shorten(override, silence) }
 
 var ending sync.Once
 
@@ -68,30 +80,51 @@ func end(code int, reason string) {
 	})
 }
 
+// clearEnvironment takes away what of the environment changes how Go's TLS and HTTP work: the files and folders of
+// the authorities that are trusted, and the settings of GODEBUG, which Go takes again when it changes. No proxy of the
+// environment is used in any case (pass.go).
+func clearEnvironment() {
+	for _, name := range []string{"SSL_CERT_FILE", "SSL_CERT_DIR", "GODEBUG"} {
+		os.Unsetenv(name)
+	}
+}
+
 func main() {
+	clearEnvironment() // before anything can read the authorities
 	// Before anything is read: what comes on standard input is in this memory afterwards.
 	if err := closeMemory(); err != nil {
 		end(1, openMemory)
 	}
-	network, port, ok := arguments(os.Args[1:])
+	log.SetOutput(io.Discard) // what Go's libraries would log can hold the provider's bytes; standard error is for the reason
+	network, port, file, ok := arguments(os.Args[1:])
 	if !ok {
 		end(2, badArguments)
 	}
-	code, reason := newGateway(network, port, os.Stdout).feed(os.Stdin, silenceFor(silenceOverride))
+	b, err := os.ReadFile(file)
+	if err != nil {
+		end(1, badLists)
+	}
+	lists, err := Load(b)
+	if err != nil {
+		end(1, badLists)
+	}
+	g := newGateway(network, port, lists, os.Stdout)
+	code, reason := g.feed(os.Stdin, silenceFor(silenceOverride))
 	end(code, reason)
 }
 
-func arguments(args []string) (netip.Prefix, uint16, bool) {
+func arguments(args []string) (netip.Prefix, uint16, string, bool) {
 	flags := flag.NewFlagSet("ygg-gateway", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	cidr := flags.String("network", "", "")
 	port := flags.Uint("port", 0, "")
-	if flags.Parse(args) != nil || flags.NArg() != 0 || *port < 1 || *port > 65535 {
-		return netip.Prefix{}, 0, false
+	lists := flags.String("lists", "", "")
+	if flags.Parse(args) != nil || flags.NArg() != 0 || *port < 1 || *port > 65535 || *lists == "" {
+		return netip.Prefix{}, 0, "", false
 	}
 	network, err := netip.ParsePrefix(*cidr)
 	if err != nil || !network.Addr().Is4() {
-		return netip.Prefix{}, 0, false
+		return netip.Prefix{}, 0, "", false
 	}
-	return network.Masked(), uint16(*port), true
+	return network.Masked(), uint16(*port), *lists, true
 }

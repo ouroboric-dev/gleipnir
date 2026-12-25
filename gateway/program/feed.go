@@ -116,10 +116,11 @@ func (g *gateway) setAddresses(v any) string {
 	if !ok {
 		return badLine
 	}
-	g.addresses = g.addresses[:0]
-	for _, s := range list {
-		g.addresses = append(g.addresses, netip.MustParseAddr(s))
+	addresses := make([]netip.Addr, len(list))
+	for i, s := range list {
+		addresses[i] = netip.MustParseAddr(s)
 	}
+	g.setProvider(addresses) // a request reads them while this line is taken
 	return ""
 }
 
@@ -141,6 +142,8 @@ func (g *gateway) begin(v any) string {
 func (g *gateway) report(kind string, value any) {
 	b, err := json.Marshal(map[string]any{kind: value})
 	if err == nil {
+		g.outMu.Lock()
+		defer g.outMu.Unlock()
 		g.out.Write(append(b, '\n')) // who reads it is gone when this fails, and then standard input closes
 	}
 }

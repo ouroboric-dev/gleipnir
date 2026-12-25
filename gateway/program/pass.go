@@ -1,0 +1,394 @@
+package main
+
+import (
+	"bytes"
+	"compress/gzip"
+	"compress/zlib"
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"net/netip"
+	"os"
+	"slices"
+	"strings"
+	"time"
+)
+
+const (
+	maxBody     = 32 << 20 // of one body, and of all that are held for one session
+	maxRequests = 4        // of one session at once
+	bodyTime    = 60 * time.Second
+	checkTime   = 30 * time.Second
+	errorBytes  = 64 << 10 // of the provider's error that are read for its type
+)
+
+// The kinds of the refusals that are not the check's (check.go).
+const (
+	anAuthorization = "the authorization of this request"
+	aRequest        = "a method, path or query"
+	anEncoding      = "an encoding"
+	anUpgrade       = "an upgrade"
+	aLargeBody      = "a body over 32 MiB"
+	aSlowBody       = "a body that took more than 60 seconds"
+	tooMany         = "a request past what a session may have open"
+)
+
+// ServeHTTP passes a request of a live session to the provider, or refuses it. The order is: the placeholder, the
+// method and path, the limits, and only then the body.
+func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	c := r.Context().Value(connKey{}).(net.Conn)
+	// HEAD /api/hello is what the program sends with no credential. It gets 401 and is never named.
+	hello := r.Method == http.MethodHead && r.RequestURI == "/api/hello"
+	s := g.take(r.Header.Values("Authorization"), c)
+	if s == nil {
+		// Nothing of the body is read, also not to throw it away before the connection closes.
+		http.NewResponseController(w).SetReadDeadline(time.Unix(1, 0))
+		if !hello {
+			path, _, _ := strings.Cut(r.RequestURI, "?")
+			g.report("refused", answer{Path: g.shown(path), Status: 401, Kind: anAuthorization})
+		}
+		refuse(w, http.StatusUnauthorized, "ygg-gateway refused "+anAuthorization+g.version())
+		return
+	}
+	defer g.release(s, c)
+	path := ""
+	for _, p := range []string{pathMessages, pathCount} {
+		if r.Method == http.MethodPost && r.RequestURI == p+"?beta=true" && g.lists.paths[p] != nil {
+			path = p
+		}
+	}
+	// deny refuses a request, of which nothing goes to the provider. name came from the session.
+	deny := func(status int, kind, name, note string) {
+		at := path
+		if at == "" {
+			p, _, _ := strings.Cut(r.RequestURI, "?")
+			at = g.shown(p)
+		}
+		what := g.shown(name)
+		a := answer{Name: s.name, Path: at, Status: status, Kind: kind, Refused: what + note}
+		g.note(s, a, true)
+		g.report("refused", a)
+		text := "ygg-gateway refused " + kind
+		if what != "" {
+			text += `: "` + what + `"`
+		}
+		http.NewResponseController(w).SetReadDeadline(time.Unix(1, 0))
+		refuse(w, status, text+note+g.version())
+	}
+	upgrade := r.Header.Get("Upgrade")
+	for _, v := range r.Header.Values("Connection") {
+		for _, token := range strings.Split(v, ",") {
+			if strings.EqualFold(strings.TrimSpace(token), "upgrade") && upgrade == "" {
+				upgrade = v
+			}
+		}
+	}
+	encoding := strings.Join(r.Header.Values("Content-Encoding"), ", ")
+	switch {
+	case hello:
+		g.note(s, answer{Name: s.name, Path: "/api/hello", Status: 401}, false)
+		http.NewResponseController(w).SetReadDeadline(time.Unix(1, 0))
+		refuse(w, http.StatusUnauthorized, "ygg-gateway refused "+anAuthorization+g.version())
+		return
+	case path == "":
+		deny(403, aRequest, r.Method+" "+r.RequestURI, "")
+		return
+	case upgrade != "":
+		deny(403, anUpgrade, upgrade, "")
+		return
+	case encoding != "" && !strings.EqualFold(encoding, "identity"):
+		deny(403, anEncoding, encoding, "")
+		return
+	case r.ContentLength > maxBody:
+		deny(413, aLargeBody, "", "")
+		return
+	}
+	size := r.ContentLength
+	if size < 0 {
+		size = maxBody // a body that does not say its size counts as the largest
+	}
+	if !g.reserve(s, size) {
+		deny(503, tooMany, "", "")
+		return
+	}
+	defer g.unreserve(s, size)
+	body, err := readBody(w, r)
+	var large *http.MaxBytesError
+	switch {
+	case s.ctx.Err() != nil:
+		panic(http.ErrAbortHandler)
+	case errors.As(err, &large):
+		deny(413, aLargeBody, "", "")
+		return
+	case errors.Is(err, os.ErrDeadlineExceeded):
+		deny(408, aSlowBody, "", "")
+		return
+	case err != nil: // the sender is gone
+		panic(http.ErrAbortHandler)
+	}
+	// The request to the provider ends with the session, and with the sender's connection.
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	defer context.AfterFunc(s.ctx, cancel)()
+	checking, done := context.WithTimeout(ctx, shorten(checkOverride, checkTime))
+	refusal := g.lists.Check(checking, path, r.Header.Values("Anthropic-Beta"), s.models, body)
+	done()
+	switch {
+	case s.ctx.Err() != nil || ctx.Err() != nil:
+		panic(http.ErrAbortHandler) // ended: the token is added to nothing of this session any more
+	case refusal != nil && refusal.Kind == tooSlow:
+		deny(413, tooSlow, "", "")
+		return
+	case refusal != nil:
+		deny(refusal.Status, refusal.Kind, refusal.Name, refusal.Note)
+		return
+	}
+	g.pass(ctx, w, r, s, path, body)
+}
+
+// version says which lists refused.
+func (g *gateway) version() string { return " (lists for Claude Code " + g.lists.version + ")" }
+
+func (g *gateway) reserve(s *session, size int64) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if s.requests >= maxRequests || s.held+size > maxBody {
+		return false
+	}
+	s.requests++
+	s.held += size
+	return true
+}
+
+func (g *gateway) unreserve(s *session, size int64) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	s.requests--
+	s.held -= size
+}
+
+// readBody reads the body in the time that it may take. It takes no more memory than the body's size when that is said.
+func readBody(w http.ResponseWriter, r *http.Request) (body []byte, err error) {
+	control := http.NewResponseController(w)
+	control.SetReadDeadline(time.Now().Add(shorten(bodyOverride, bodyTime)))
+	if r.ContentLength >= 0 {
+		body = make([]byte, r.ContentLength)
+		_, err = io.ReadFull(r.Body, body)
+	} else {
+		body, err = io.ReadAll(http.MaxBytesReader(w, r.Body, maxBody))
+	}
+	if err == nil {
+		control.SetReadDeadline(time.Time{})
+	}
+	return body, err
+}
+
+// ownHeaders are the headers that the gateway drops or makes itself, whatever the lists say.
+var ownHeaders = []string{"authorization", "x-api-key", "proxy-authorization", "cookie", "host", "content-type", "content-length", "connection"}
+
+// hopHeaders belong to one connection, so the provider's are not the session's.
+var hopHeaders = []string{"Connection", "Keep-Alive", "Proxy-Authenticate", "Proxy-Connection", "Te", "Trailer", "Transfer-Encoding", "Upgrade"}
+
+// request makes a request to the provider with the token. It is the one place that the token goes to.
+func (g *gateway) request(ctx context.Context, path string, body []byte) (*http.Request, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://"+providerName+path+"?beta=true", bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+g.token)
+	req.Header.Set("Content-Type", "application/json")
+	return req, nil
+}
+
+// oauth is the value of anthropic-beta that a subscription's token is used with, as the lists of path hold it.
+func (g *gateway) oauth(path string) string {
+	var out []string
+	if p := g.lists.paths[path]; p != nil {
+		for v := range p.beta {
+			if strings.HasPrefix(v, "oauth-") {
+				out = append(out, v)
+			}
+		}
+	}
+	slices.Sort(out)
+	return strings.Join(out, ",")
+}
+
+// pass sends the checked body to the provider, and the answer to the session.
+func (g *gateway) pass(ctx context.Context, w http.ResponseWriter, r *http.Request, s *session, path string, body []byte) {
+	var said struct{ Model string }
+	json.Unmarshal(body, &said) // the check took it: the model is one of the session's
+	a := answer{Name: s.name, Path: path, Model: said.Model}
+	// broken reports a connection to the provider that did not give a whole answer, and cuts the session's.
+	broken := func() {
+		if ctx.Err() == nil {
+			g.report("cut", answer{Name: a.Name, Path: a.Path, Model: a.Model})
+		}
+		panic(http.ErrAbortHandler)
+	}
+	req, err := g.request(ctx, path, body)
+	if err != nil {
+		broken()
+	}
+	listed := g.lists.paths[path].headers
+	for name, values := range r.Header {
+		if low := strings.ToLower(name); listed[low] && !slices.Contains(ownHeaders, low) {
+			req.Header[name] = slices.Clone(values)
+		}
+	}
+	if beta := strings.Join(req.Header.Values("Anthropic-Beta"), ","); !strings.Contains(","+strings.ReplaceAll(beta, " ", ""), ",oauth-") {
+		req.Header.Set("Anthropic-Beta", strings.TrimPrefix(beta+","+g.oauth(path), ","))
+	}
+	if _, ok := req.Header["User-Agent"]; !ok {
+		req.Header.Set("User-Agent", "") // or Go puts its own
+	}
+	res, err := g.transport.RoundTrip(req) // it follows no redirect
+	if err != nil {
+		broken()
+	}
+	defer res.Body.Close()
+	a.Status = res.StatusCode
+	var start []byte
+	if res.StatusCode >= 400 {
+		if start, err = io.ReadAll(io.LimitReader(res.Body, errorBytes)); err != nil {
+			broken()
+		}
+		a.Type = errorType(res.Header.Get("Content-Encoding"), start)
+	}
+	if res.StatusCode == http.StatusTooManyRequests {
+		a.Ratelimit = ratelimit(res.Header.Get("Anthropic-Ratelimit-Unified-Status"))
+	}
+	g.note(s, a, true)
+	g.report("answered", a)
+	if res.StatusCode == http.StatusUnauthorized {
+		g.ask(s, said.Model)
+	}
+	header := w.Header()
+	for name, values := range res.Header {
+		header[name] = values
+	}
+	for _, v := range res.Header.Values("Connection") {
+		for _, name := range strings.Split(v, ",") {
+			header.Del(strings.TrimSpace(name))
+		}
+	}
+	for _, name := range hopHeaders {
+		header.Del(name)
+	}
+	for _, name := range []string{"Content-Type", "Date"} {
+		if _, ok := header[name]; !ok {
+			header[name] = nil // or Go's server makes one up
+		}
+	}
+	w.WriteHeader(res.StatusCode)
+	control := http.NewResponseController(w)
+	from := io.MultiReader(bytes.NewReader(start), res.Body)
+	piece := make([]byte, 32<<10)
+	for {
+		n, err := from.Read(piece)
+		if n > 0 {
+			if _, gone := w.Write(piece[:n]); gone != nil {
+				return
+			}
+			control.Flush() // a streamed answer goes on as it comes
+		}
+		if err == io.EOF {
+			return
+		}
+		if err != nil {
+			broken()
+		}
+	}
+}
+
+// word reports whether s is 1 to n lower case letters and '_': what may be reported of the provider's words.
+func word(s string, n int) bool {
+	return s != "" && len(s) <= n && !strings.ContainsFunc(s, func(r rune) bool { return (r < 'a' || r > 'z') && r != '_' })
+}
+
+// errorType returns the type of the provider's error, when the start of its body shows one.
+func errorType(encoding string, body []byte) string {
+	var from io.Reader = bytes.NewReader(body)
+	var err error
+	switch strings.ToLower(encoding) {
+	case "", "identity":
+	case "gzip":
+		from, err = gzip.NewReader(from)
+	case "deflate":
+		from, err = zlib.NewReader(from)
+	default:
+		return "" // br and zstd are not in the standard library
+	}
+	var said struct{ Error struct{ Type string } }
+	if err != nil || json.NewDecoder(io.LimitReader(from, errorBytes)).Decode(&said) != nil || !word(said.Error.Type, 64) {
+		return ""
+	}
+	return said.Error.Type
+}
+
+// ratelimit is what is reported of anthropic-ratelimit-unified-status (R20).
+func ratelimit(value string) string {
+	switch {
+	case value == "":
+		return "absent"
+	case word(value, 32):
+		return value
+	case strings.HasPrefix(value, "allowed"):
+		return "allowed"
+	}
+	return "other"
+}
+
+// provider returns the way to the provider: to the addresses that were given and no other, with no proxy and no name
+// server, and only when the certificate is the provider's name's.
+func (g *gateway) provider() *http.Transport {
+	port := providerPort
+	if portOverride != "" {
+		port = portOverride
+	}
+	config := &tls.Config{ServerName: providerName, MinVersion: tls.VersionTLS12}
+	if authorityOverride != "" {
+		config.RootCAs = x509.NewCertPool()
+		pem, _ := base64.StdEncoding.DecodeString(authorityOverride)
+		config.RootCAs.AppendCertsFromPEM(pem)
+	}
+	dialer := &net.Dialer{Timeout: 10 * time.Second}
+	return &http.Transport{
+		Proxy:               nil, // whatever the environment says
+		TLSClientConfig:     config,
+		TLSHandshakeTimeout: 10 * time.Second,
+		DisableCompression:  true, // an answer goes on as it came
+		MaxIdleConnsPerHost: 16,
+		IdleConnTimeout:     90 * time.Second,
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			g.mu.Lock()
+			addresses := g.addresses
+			g.mu.Unlock()
+			err := errors.New("no address")
+			for _, a := range addresses {
+				var c net.Conn
+				if c, err = dialer.DialContext(ctx, "tcp4", net.JoinHostPort(a.String(), port)); err == nil {
+					return c, nil
+				}
+			}
+			return nil, err
+		},
+	}
+}
+
+// setProvider takes new addresses. A connection to an old one that waits to be used again is closed.
+func (g *gateway) setProvider(addresses []netip.Addr) {
+	g.mu.Lock()
+	same := slices.Equal(g.addresses, addresses)
+	g.addresses = addresses
+	g.mu.Unlock()
+	if !same {
+		g.transport.CloseIdleConnections()
+	}
+}

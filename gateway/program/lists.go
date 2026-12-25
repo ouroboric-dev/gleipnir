@@ -25,6 +25,7 @@ type Lists struct {
 // pathLists are the lists of one path. A place is written as the recorder writes it, such as
 // messages[].content[]<tool_use>.input.
 type pathLists struct {
+	headers            map[string]bool // the request headers that are passed on, in lower case
 	beta, fields, free map[string]bool
 	types              map[string]map[string]bool
 	list, object       map[string]bool // the places that hold a list, or an object, by what the lists hold under them
@@ -143,7 +144,7 @@ func parse(b []byte) (*Lists, error) {
 				return nil, err
 			}
 		}
-		p := &pathLists{beta: sets["beta"], fields: sets["fields"], free: sets["free"],
+		p := &pathLists{headers: sets["headers"], beta: sets["beta"], fields: sets["fields"], free: sets["free"],
 			types: map[string]map[string]bool{}, list: map[string]bool{}, object: map[string]bool{}}
 		types, err := keyed(kinds["types"], path+" types")
 		if err != nil {
