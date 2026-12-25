@@ -22,7 +22,7 @@ var quota = regexp.MustCompile(`(?i)usage limit|(?:key|credit|spend|monthly|dail
 var notCause = regexp.MustCompile(`(?i:\bnot (?:your|the|an?) (?:[\w-]+ )?(?:limit|quota)\b)|\b(?:GET|HEAD|POST|PUT|PATCH|DELETE) /\S*`)
 
 // transient matches the words of a network or capacity failure that reports no status.
-var transient = regexp.MustCompile(`(?i)overloaded|rate.?limit|too many requests|temporarily unavailable|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|socket hang up|fetch failed|connection (?:reset|refused|closed)|service unavailable|bad gateway|gateway time-?out`)
+var transient = regexp.MustCompile(`(?i)overloaded|rate.?limit|too many requests|temporarily unavailable|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EHOSTUNREACH|no route to host|EAI_AGAIN|ENOTFOUND|socket hang up|fetch failed|connection (?:reset|refused|closed)|service unavailable|bad gateway|gateway time-?out`)
 
 // Classify returns how a session failed, given the HTTP status the provider returned (0 when none was
 // reported) and the message the tool printed. Quota wins over every status, since providers report a
