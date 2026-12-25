@@ -59,7 +59,7 @@ func build(t *testing.T, ldflags string) string {
 		builds.dir, builds.done = dir, map[string]string{}
 	}
 	bin := filepath.Join(builds.dir, "gateway"+strconv.Itoa(len(builds.done)))
-	args := []string{"build", "-o", bin, "-ldflags", ldflags}
+	args := []string{"build", "-buildvcs=false", "-o", bin, "-ldflags", ldflags}
 	if raceBuild {
 		args = append(args, "-race")
 	}
