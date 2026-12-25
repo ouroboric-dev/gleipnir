@@ -1,0 +1,235 @@
+{
+  "aliases": {
+    "opus": {
+      "model": "claude-opus-5-5",
+      "origin": "both"
+    },
+    "sonnet": {
+      "model": "claude-sonnet-5-5",
+      "origin": "both"
+    }
+  },
+  "models": {
+    "claude-opus-5-5": "stand-in",
+    "claude-sonnet-5": "both",
+    "claude-sonnet-5-5": "stand-in"
+  },
+  "parts": {
+    "provider": "2.1.284",
+    "stand-in": "2.1.284"
+  },
+  "paths": {
+    "/v1/messages": {
+      "beta": {
+        "claude-code-20250219": "both",
+        "context-management-2025-06-27": "both",
+        "effort-2025-11-24": "both",
+        "extended-cache-ttl-2025-04-11": "both",
+        "fallback-credit-2026-06-01": "both",
+        "interleaved-thinking-2025-05-14": "both",
+        "mid-conversation-system-2026-04-07": "both",
+        "mid-conversation-tool-changes-2026-07-01": "both",
+        "oauth-2025-04-20": "both",
+        "per-turn-control-2026-07-01": "both",
+        "prompt-caching-scope-2026-01-05": "both",
+        "thinking-token-count-2026-05-13": "both"
+      },
+      "fields": {
+        "context_management": "both",
+        "context_management.edits": "both",
+        "context_management.edits[]<clear_thinking_20251015>.keep": "both",
+        "context_management.edits[]<clear_thinking_20251015>.type": "both",
+        "max_tokens": "both",
+        "messages": "both",
+        "messages[].content": "both",
+        "messages[].content[]<image>.source": "both",
+        "messages[].content[]<image>.source<base64>.data": "both",
+        "messages[].content[]<image>.source<base64>.media_type": "both",
+        "messages[].content[]<image>.source<base64>.type": "both",
+        "messages[].content[]<image>.type": "both",
+        "messages[].content[]<redacted_thinking>.data": "stand-in",
+        "messages[].content[]<redacted_thinking>.type": "stand-in",
+        "messages[].content[]<text>.cache_control": "both",
+        "messages[].content[]<text>.cache_control<ephemeral>.ttl": "both",
+        "messages[].content[]<text>.cache_control<ephemeral>.type": "both",
+        "messages[].content[]<text>.text": "both",
+        "messages[].content[]<text>.type": "both",
+        "messages[].content[]<thinking>.signature": "stand-in",
+        "messages[].content[]<thinking>.thinking": "stand-in",
+        "messages[].content[]<thinking>.type": "stand-in",
+        "messages[].content[]<tool_result>.content": "both",
+        "messages[].content[]<tool_result>.content[]<document>.source": "stand-in",
+        "messages[].content[]<tool_result>.content[]<document>.source<base64>.data": "stand-in",
+        "messages[].content[]<tool_result>.content[]<document>.source<base64>.media_type": "stand-in",
+        "messages[].content[]<tool_result>.content[]<document>.source<base64>.type": "stand-in",
+        "messages[].content[]<tool_result>.content[]<document>.type": "stand-in",
+        "messages[].content[]<tool_result>.content[]<image>.source": "both",
+        "messages[].content[]<tool_result>.content[]<image>.source<base64>.data": "both",
+        "messages[].content[]<tool_result>.content[]<image>.source<base64>.media_type": "both",
+        "messages[].content[]<tool_result>.content[]<image>.source<base64>.type": "both",
+        "messages[].content[]<tool_result>.content[]<image>.type": "both",
+        "messages[].content[]<tool_result>.content[]<text>.text": "both",
+        "messages[].content[]<tool_result>.content[]<text>.type": "both",
+        "messages[].content[]<tool_result>.is_error": "both",
+        "messages[].content[]<tool_result>.tool_use_id": "both",
+        "messages[].content[]<tool_result>.type": "both",
+        "messages[].content[]<tool_use>.cache_control": "both",
+        "messages[].content[]<tool_use>.cache_control<ephemeral>.type": "both",
+        "messages[].content[]<tool_use>.id": "both",
+        "messages[].content[]<tool_use>.input": "both",
+        "messages[].content[]<tool_use>.name": "both",
+        "messages[].content[]<tool_use>.type": "both",
+        "messages[].output_config": "both",
+        "messages[].output_config.effort": "both",
+        "messages[].role": "both",
+        "metadata": "both",
+        "metadata.user_id": "both",
+        "model": "both",
+        "output_config": "both",
+        "output_config.effort": "both",
+        "stream": "both",
+        "system": "both",
+        "system[]<text>.cache_control": "both",
+        "system[]<text>.cache_control<ephemeral>.ttl": "both",
+        "system[]<text>.cache_control<ephemeral>.type": "both",
+        "system[]<text>.text": "both",
+        "system[]<text>.type": "both",
+        "thinking": "both",
+        "thinking<adaptive>.type": "both",
+        "tools": "both",
+        "tools[].description": "both",
+        "tools[].input_schema": "both",
+        "tools[].name": "both"
+      },
+      "free": {
+        "messages[].content[]<tool_use>.input": "both",
+        "tools[].input_schema": "both"
+      },
+      "headers": {
+        "accept": "both",
+        "accept-encoding": "both",
+        "anthropic-beta": "both",
+        "anthropic-dangerous-direct-browser-access": "both",
+        "anthropic-version": "both",
+        "authorization": "both",
+        "connection": "both",
+        "content-length": "both",
+        "content-type": "both",
+        "host": "both",
+        "user-agent": "both",
+        "x-app": "both",
+        "x-claude-code-session-id": "both",
+        "x-stainless-arch": "both",
+        "x-stainless-lang": "both",
+        "x-stainless-os": "both",
+        "x-stainless-package-version": "both",
+        "x-stainless-retry-count": "both",
+        "x-stainless-runtime": "both",
+        "x-stainless-runtime-version": "both",
+        "x-stainless-timeout": "both"
+      },
+      "query": {
+        "beta": "both"
+      },
+      "types": {
+        "context_management.edits[]": {
+          "clear_thinking_20251015": "both"
+        },
+        "messages[].content": {
+          "(a string)": "both"
+        },
+        "messages[].content[]": {
+          "image": "both",
+          "redacted_thinking": "stand-in",
+          "text": "both",
+          "thinking": "stand-in",
+          "tool_result": "both",
+          "tool_use": "both"
+        },
+        "messages[].content[]<image>.source": {
+          "base64": "both"
+        },
+        "messages[].content[]<text>.cache_control": {
+          "ephemeral": "both"
+        },
+        "messages[].content[]<tool_result>.content": {
+          "(a string)": "both"
+        },
+        "messages[].content[]<tool_result>.content[]": {
+          "document": "stand-in",
+          "image": "both",
+          "text": "both"
+        },
+        "messages[].content[]<tool_result>.content[]<document>.source": {
+          "base64": "stand-in"
+        },
+        "messages[].content[]<tool_result>.content[]<image>.source": {
+          "base64": "both"
+        },
+        "messages[].content[]<tool_use>.cache_control": {
+          "ephemeral": "both"
+        },
+        "system[]": {
+          "text": "both"
+        },
+        "system[]<text>.cache_control": {
+          "ephemeral": "both"
+        },
+        "thinking": {
+          "adaptive": "both"
+        },
+        "tools[]": {
+          "(no type)": "both"
+        }
+      }
+    },
+    "/v1/messages/count_tokens": {
+      "beta": {
+        "claude-code-20250219": "both",
+        "context-management-2025-06-27": "both",
+        "interleaved-thinking-2025-05-14": "both",
+        "oauth-2025-04-20": "both",
+        "token-counting-2024-11-01": "both"
+      },
+      "fields": {
+        "messages": "both",
+        "messages[].content": "both",
+        "messages[].role": "both",
+        "model": "both",
+        "tools": "both"
+      },
+      "free": {},
+      "headers": {
+        "accept": "both",
+        "accept-encoding": "both",
+        "anthropic-beta": "both",
+        "anthropic-dangerous-direct-browser-access": "both",
+        "anthropic-version": "both",
+        "authorization": "both",
+        "connection": "both",
+        "content-length": "both",
+        "content-type": "both",
+        "host": "both",
+        "user-agent": "both",
+        "x-app": "both",
+        "x-claude-code-session-id": "both",
+        "x-stainless-arch": "both",
+        "x-stainless-lang": "both",
+        "x-stainless-os": "both",
+        "x-stainless-package-version": "both",
+        "x-stainless-retry-count": "both",
+        "x-stainless-runtime": "both",
+        "x-stainless-runtime-version": "both"
+      },
+      "query": {
+        "beta": "both"
+      },
+      "types": {
+        "messages[].content": {
+          "(a string)": "both"
+        }
+      }
+    }
+  },
+  "version": "2.1.284"
+}

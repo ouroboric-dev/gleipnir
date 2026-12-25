@@ -1,0 +1,351 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+)
+
+// The kinds of a refusal.
+const (
+	notJSON   = "a body that is not the JSON it must be"
+	wayOut    = "a way out"
+	aPath     = "a path"
+	aBeta     = "a value of anthropic-beta"
+	aField    = "a field"
+	aType     = "a type"
+	missing   = "a block with no type at"
+	aModel    = "a model"
+	aValue    = "a value at"
+	aString   = "(a string)" // the lists' word for a place whose value may be a string
+	noType    = "(no type)"  // and for a block that has no type
+	maxNested = 128          // the recorded places go 8 deep; a tool's input and schema add their own
+)
+
+var roles = []string{"user", "assistant", "system"}
+
+// Refusal says why a body does not pass.
+type Refusal struct {
+	Status  int    // 400 for a body that is not such JSON, else 403
+	Kind    string // what was refused
+	Name    string // which: it may come from the session, so it is quoted wherever it is shown
+	Version string // the version of the lists
+}
+
+func (r *Refusal) Error() string {
+	return fmt.Sprintf("ygg-gateway refused %s: %s (lists for Claude Code %s)", r.Kind, strconv.Quote(r.Name), r.Version)
+}
+
+// Check says whether the body of a request to path may pass, for a session that may ask for models. beta holds the
+// values of the header anthropic-beta, each line of it as it came. A nil result passes; the body is then sent byte
+// for byte. Method, query, headers, size and encoding are not its matter.
+//
+// What it cannot place on the lists it refuses. A body that is not such JSON is refused as that; else a way out is
+// named before anything else that the lists lack.
+func (l *Lists) Check(path string, beta, models []string, body []byte) *Refusal {
+	refusal := func(status int, kind, name string) *Refusal { return &Refusal{status, kind, name, l.version} }
+	p := l.paths[path]
+	if p == nil {
+		return refusal(403, aPath, path)
+	}
+	for _, line := range beta {
+		for _, v := range strings.Split(line, ",") {
+			if v = strings.TrimSpace(v); v != "" && !p.beta[v] {
+				return refusal(403, aBeta, v)
+			}
+		}
+	}
+	switch {
+	case !utf8.Valid(body):
+		return refusal(400, notJSON, "bytes that are not UTF-8")
+	case nesting(body) > maxNested:
+		return refusal(400, notJSON, fmt.Sprintf("nested more than %d deep", maxNested))
+	case !json.Valid(body):
+		return refusal(400, notJSON, "not one JSON value")
+	}
+	w := &walker{p: p, b: body, models: models}
+	at := w.space(0)
+	if body[at] != '{' {
+		return refusal(400, notJSON, "not an object")
+	}
+	w.object(at, "")
+	switch {
+	case w.broken != "":
+		return refusal(400, notJSON, w.broken)
+	case w.out != "":
+		return refusal(403, wayOut, w.out)
+	case w.first != nil:
+		w.first.Version = l.version
+		return w.first
+	case !w.model:
+		return refusal(403, aModel, "no model")
+	}
+	return nil
+}
+
+// nesting returns how deep the lists and objects of b go, strings aside. It needs no valid JSON.
+func nesting(b []byte) int {
+	depth, deepest := 0, 0
+	for i := 0; i < len(b); i++ {
+		switch b[i] {
+		case '"':
+			i = stringEnd(b, i) - 1
+		case '{', '[':
+			depth++
+			deepest = max(deepest, depth)
+		case '}', ']':
+			depth--
+		}
+	}
+	return deepest
+}
+
+// stringEnd returns the position after the string that starts at i, or len(b) when it does not end.
+func stringEnd(b []byte, i int) int {
+	for j := i + 1; ; {
+		q := bytes.IndexByte(b[j:], '"')
+		if q < 0 {
+			return len(b)
+		}
+		j += q + 1
+		n := 0 // the backslashes before the quote
+		for b[j-2-n] == '\\' {
+			n++
+		}
+		if n%2 == 0 {
+			return j
+		}
+	}
+}
+
+// walker goes through a body that json.Valid took, in place: it makes no copy of it. A block's type may come after
+// its other fields, so it reads each object twice, once for its keys and its type and once for its values.
+type walker struct {
+	p      *pathLists
+	b      []byte
+	models []string
+	model  bool     // the field model was there, with a name of the session
+	broken string   // why the body is not the JSON it must be
+	out    string   // the first way out
+	first  *Refusal // the first other thing that the lists lack
+}
+
+func (w *walker) refuse(kind, name string) {
+	if w.first == nil {
+		w.first = &Refusal{Status: 403, Kind: kind, Name: name}
+	}
+}
+
+func (w *walker) way(name string) {
+	if w.out == "" {
+		w.out = name
+	}
+}
+
+func (w *walker) space(i int) int {
+	for i < len(w.b) && (w.b[i] == ' ' || w.b[i] == '\t' || w.b[i] == '\n' || w.b[i] == '\r') {
+		i++
+	}
+	return i
+}
+
+// skip returns the position after the value that starts at i.
+func (w *walker) skip(i int) int {
+	depth := 0
+	for ; i < len(w.b); i++ {
+		switch w.b[i] {
+		case '"':
+			i = stringEnd(w.b, i) - 1
+		case '{', '[':
+			depth++
+			continue
+		case '}', ']':
+			depth--
+		case ',', ':', ' ', '\t', '\n', '\r':
+			continue
+		default: // a number, true, false or null
+			for i+1 < len(w.b) && !ends(w.b[i+1]) {
+				i++
+			}
+		}
+		if depth == 0 {
+			return i + 1
+		}
+	}
+	return i
+}
+
+// ends says whether c ends a number, true, false or null.
+func ends(c byte) bool {
+	switch c {
+	case ',', ']', '}', ' ', '\t', '\n', '\r':
+		return true
+	}
+	return false
+}
+
+// text returns the string that starts at i, decoded, and whether there is one.
+func (w *walker) text(i int) (string, bool) {
+	if w.b[i] != '"' {
+		return "", false
+	}
+	raw := w.b[i:stringEnd(w.b, i)]
+	if bytes.IndexByte(raw, '\\') < 0 {
+		return string(raw[1 : len(raw)-1]), true
+	}
+	var s string
+	if err := json.Unmarshal(raw, &s); err != nil {
+		w.broken = "a string that cannot be read"
+		return "", false
+	}
+	return s, true
+}
+
+type member struct {
+	key string
+	at  int // where its value starts
+}
+
+// object checks the object that starts at i, at place.
+func (w *walker) object(i int, place string) {
+	var members []member
+	seen := map[string]bool{}
+	typeAt := -1
+	for i = w.space(i + 1); w.b[i] != '}'; {
+		key, _ := w.text(i)
+		if seen[key] {
+			w.broken = "a key twice: " + key
+			return
+		}
+		seen[key] = true
+		i = w.space(w.space(stringEnd(w.b, i)) + 1) // past the colon
+		members = append(members, member{key, i})
+		if key == "type" {
+			typeAt = i
+		}
+		if i = w.space(w.skip(i)); w.b[i] == ',' {
+			i = w.space(i + 1)
+		}
+	}
+	at := place
+	if place != "" {
+		at = w.typed(place, typeAt)
+	}
+	for _, m := range members {
+		if w.broken != "" {
+			return
+		}
+		w.field(place, at, m)
+	}
+}
+
+// typed checks the type of the object at place, whose value starts at i (-1 for none), and returns the place that its
+// fields are under.
+func (w *walker) typed(place string, i int) string {
+	known := w.p.types[place]
+	if i < 0 {
+		last := place[strings.LastIndexByte(place, '.')+1:]
+		needs := len(known) > 0 || last == "tools[]" || last == "system[]" || last == "content[]" || last == "source"
+		if needs && !known[noType] {
+			w.refuse(missing, place)
+		}
+		return place
+	}
+	value, ok := w.text(i)
+	if !ok {
+		value = "(not a string)"
+	}
+	if why := closedType(place, value); why != "" {
+		w.way(why + " at " + place + " = " + value)
+	}
+	// A value that begins with "(" is one of the lists' own words, never a type.
+	if strings.HasPrefix(value, "(") || !known[value] {
+		w.refuse(aType, place+" = "+value)
+	}
+	return place + "<" + value + ">"
+}
+
+// field checks one field of an object at place, whose fields are under at.
+func (w *walker) field(place, at string, m member) {
+	p := m.key
+	if at != "" {
+		p = at + "." + m.key
+	}
+	// A key with a mark of a place could pass for another field's: it is never on the lists.
+	spelled := strings.ContainsAny(m.key, ".<>[]")
+	if closedField(m.key) {
+		w.way("the field " + p)
+	}
+	if spelled || !w.p.fields[p] {
+		w.refuse(aField, p)
+	}
+	if strings.Contains(strings.ToLower(m.key), "model") && !(place == "" && m.key == "model") {
+		w.refuse(aModel, p)
+	}
+	if !spelled && w.p.free[p] {
+		return
+	}
+	switch {
+	case place == "" && m.key == "model":
+		name, ok := w.text(m.at)
+		if !ok || !slices.Contains(w.models, name) {
+			w.refuse(aModel, "model = "+name+"; the session may ask for "+strings.Join(w.models, ", "))
+			return
+		}
+		w.model = true
+		return
+	case place == "messages[]" && m.key == "role":
+		if role, ok := w.text(m.at); !ok || !slices.Contains(roles, role) {
+			w.refuse(aValue, p+" = "+role)
+		}
+	case place == "" && m.key == "stream":
+		if c := w.b[m.at]; c != 't' && c != 'f' {
+			w.refuse(aValue, p)
+		}
+	}
+	w.value(m.at, p)
+}
+
+// value checks the value that starts at i, at the place p. A place that the lists hold something under takes what
+// they hold: a list, an object, or a string where they say so. Any other place takes a plain value or an empty list.
+func (w *walker) value(i int, p string) {
+	list, object := w.p.list[p], w.p.object[p]
+	switch w.b[i] {
+	case '{':
+		if !object {
+			w.refuse(aValue, p+" (an object)")
+		}
+		w.object(i, p)
+	case '[':
+		i = w.space(i + 1)
+		if !list && (object || w.b[i] != ']') {
+			w.refuse(aValue, p+" (a list)")
+		}
+		for w.b[i] != ']' && w.broken == "" {
+			switch w.b[i] {
+			case '{':
+				w.object(i, p+"[]")
+			case '[':
+				w.refuse(aValue, p+" (a list in a list)")
+				w.value(i, p+"[]")
+			default:
+				w.refuse(aValue, p+" (an element that is no object)")
+			}
+			if i = w.space(w.skip(i)); w.b[i] == ',' {
+				i = w.space(i + 1)
+			}
+		}
+	case '"':
+		if (list || object) && !w.p.types[p][aString] {
+			w.refuse(aValue, p+" (a string)")
+		}
+	default:
+		if list || object {
+			w.refuse(aValue, p+" (no list and no object)")
+		}
+	}
+}
