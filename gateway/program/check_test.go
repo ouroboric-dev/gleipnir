@@ -291,6 +291,16 @@ func TestContentAndRolePass(t *testing.T) {
 }
 
 func TestFreeData(t *testing.T) {
+	// A body nests at most 128 deep, free data too. The input of a tool's use lies 6 deep.
+	for n, want := range map[int]int{122: 128, 123: 129} {
+		s := strings.Replace(good, `"input":{"a":1}`, `"input":{"a":`+strings.Repeat("[", n)+strings.Repeat("]", n)+`}`, 1)
+		if got := nesting([]byte(s)); got != want {
+			t.Fatalf("the body nests %d deep, not %d", got, want)
+		}
+		if r := check(t, messages, []byte(s)); (r == nil) != (want == 128) {
+			t.Errorf("a body that nests %d deep in free data: %v", want, r)
+		}
+	}
 	const data = `{"model":"claude-opus-4-1","container":"c","mcp_servers":[],"source":{"type":"url","url":"u"},"tools":[{"type":"web_search"}],"a.b":1,"type":"x","a":1,"a":2,"deep":[[["s"]]],"n":1e400}`
 	for what, s := range map[string]string{
 		"a tool's input":  strings.Replace(good, `"input":{"a":1}`, `"input":`+data, 1),

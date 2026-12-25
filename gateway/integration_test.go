@@ -26,6 +26,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"io"
 	"math/big"
 	"os"
@@ -90,12 +91,16 @@ func newRig(t *testing.T) *rig {
 	limited := filepath.Join(work, "podman")
 	script := "#!/bin/sh\ncase $1 in\n" +
 		"run) shift; exec " + podman + " run --cpus 1 \"$@\";;\n" +
-		"build) shift; exec " + podman + " build --layers=false --cpu-period 100000 --cpu-quota 400000 --memory 4g \"$@\";;\n" +
+		"build) shift; exec " + podman + " build --cpu-period 100000 --cpu-quota 400000 --memory 4g \"$@\";;\n" +
 		"*) exec " + podman + " \"$@\";;\nesac\n"
 	if err := os.WriteFile(limited, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	r := &rig{t: t, ctx: ctx, engine: Engine{Podman: limited, Env: d.Env(), Work: work}, run: "oj-t006g-" + random(4),
+	// What would change the program's ways or the client's, set where podman is called: none of it may matter.
+	env := append(d.Env(), "HTTP_PROXY=http://made-up.invalid:1", "HTTPS_PROXY=http://made-up.invalid:1",
+		"http_proxy=http://made-up.invalid:1", "https_proxy=http://made-up.invalid:1",
+		"SSL_CERT_FILE=/made-up/certificates", "GODEBUG=http2client=0")
+	r := &rig{t: t, ctx: ctx, engine: Engine{Podman: limited, Env: env, Work: work}, run: "oj-t006g-" + random(4),
 		token: "made-up-token-" + random(20), work: sandbox.FactoryImages().Work}
 	r.raw = Engine{Podman: podman, Env: d.Env()}
 	r.network = r.run + "-net"
@@ -125,7 +130,7 @@ func (r *rig) image(link string) string {
 	in := built()
 	in.link = link
 	_, missing := r.engine.run(r.ctx, "image", "exists", in.tag())
-	tag, err := build(r.ctx, r.engine, goImage, link)
+	tag, err := build(r.ctx, r.engine, in)
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -616,5 +621,63 @@ setTimeout(() => console.log("open " + open), 2000); setTimeout(() => {}, 120000
 	}
 	if got := r.node(r.network, `fetch("http://ygg-gateway:8443/v1/messages?beta=true", {method: "POST", body: "{}"}).then((a) => console.log(a.status), (e) => console.log(e.cause.code))`); got != "401" {
 		t.Errorf("another sandbox, while the first holds its connections: %q", got)
+	}
+}
+
+// The build loads the lists with the program that it has built: lists that the program would not take make no image.
+func TestBadListsFailTheBuild(t *testing.T) {
+	r := newRig(t)
+	var lists map[string]any
+	if err := json.Unmarshal(listsFile, &lists); err != nil {
+		t.Fatal(err)
+	}
+	lists["paths"].(map[string]any)["/v1/messages"].(map[string]any)["fields"].(map[string]any)["container"] = "stand-in"
+	wayOut, err := json.Marshal(lists)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for what, bad := range map[string]string{"no lists": "not lists", "a way out in them": string(wayOut)} {
+		in := built()
+		in.lists = bad
+		if tag, err := build(r.ctx, r.engine, in); err == nil {
+			t.Errorf("%s: the build gives %s", what, tag)
+			r.remove("rmi", tag)
+		}
+	}
+}
+
+// A removal right after the start, while the beats go on, leaves no gateway.
+func TestRemoveRightAfterTheStart(t *testing.T) {
+	r := newRig(t)
+	address, image, _ := r.standIn()
+	g, err := start(r.ctx, r.engine, image, Spec{Run: r.run, Network: r.network, Name: "ygg-gateway", Port: gatewayPort, Sessions: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { r.remove("rm", "-f", "-i", "-t", "0", g.Name) })
+	go func() {
+		_, _ = fmt.Fprintf(g.Stdin, "{\"token\":%q}\n{\"addresses\":[%q]}\n", r.token, address)
+		for {
+			if _, err := io.WriteString(g.Stdin, "{\"beat\":true}\n"); err != nil {
+				return
+			}
+			time.Sleep(time.Second)
+		}
+	}()
+	if err := g.Remove(r.ctx); err != nil {
+		t.Fatal(err)
+	}
+	ended := make(chan int, 1)
+	go func() {
+		_, _ = io.Copy(io.Discard, g.Stdout)
+		ended <- g.Wait()
+	}()
+	select {
+	case <-ended:
+	case <-time.After(20 * time.Second):
+		t.Fatal("the gateway lives on after Remove")
+	}
+	if left := r.podman("ps", "-a", "-q", "--filter", "name="+g.Name); left != "" {
+		t.Errorf("a container is left: %s", left)
 	}
 }

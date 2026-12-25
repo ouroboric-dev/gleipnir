@@ -111,7 +111,7 @@ type Gateway struct {
 func Start(ctx context.Context, e Engine, s Spec) (*Gateway, error) { return start(ctx, e, Image(), s) }
 
 func start(ctx context.Context, e Engine, image string, s Spec) (*Gateway, error) {
-	if err := s.check(); err != nil {
+	if err := errors.Join(e.check(), s.check()); err != nil {
 		return nil, err
 	}
 	subnet, err := subnetOf(ctx, e, s.Network)
@@ -173,8 +173,11 @@ func (g *Gateway) Address(ctx context.Context) (string, error) {
 	return out, nil
 }
 
-// Remove removes the container, running or not.
+// Remove closes Stdin and removes the container, running or not. Right after Start there may be no container yet: the
+// engine then makes one after the removal, which reads the end of its input, ends and is removed by --rm. So the caller
+// then calls Wait, which returns when the client has ended, also when it gives -1.
 func (g *Gateway) Remove(ctx context.Context) error {
+	_ = g.Stdin.Close() // closed already is as good
 	_, err := g.engine.run(ctx, "rm", "-f", "-i", "-t", "0", g.Name)
 	return err
 }

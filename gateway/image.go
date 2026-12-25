@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"embed"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -32,13 +33,25 @@ const goImage = "docker.io/library/golang:1.26.12-bookworm@sha256:3b99e9aac875be
 
 const goMod = "module ygg-gateway\n\ngo 1.26.0\n"
 
-// Engine is the container engine as Build and Start call it.
+// Engine is the container engine as Build and Start call it. The errors of Build, Start, Address and Remove hold the
+// engine's text.
 type Engine struct {
 	Podman string // the client
-	// Env is the client's whole environment, such as sandbox.Driver.Env(). Nil gives it none: what the caller's own
-	// environment holds, such as a token, never passes to the client or to what it starts.
+	// Env is the client's whole environment, such as sandbox.Driver.Env(): what else the caller's own environment holds,
+	// such as a token, never passes to the client or to what it starts. It names the engine in CONTAINER_HOST.
 	Env  []string
 	Work string // where Build writes its context
+}
+
+// check refuses an Env that names no engine: podman would then act on its own default one.
+func (e Engine) check() error {
+	if !slices.ContainsFunc(e.Env, func(v string) bool {
+		host, ok := strings.CutPrefix(v, "CONTAINER_HOST=")
+		return ok && host != ""
+	}) {
+		return errors.New("the gateway needs an engine: its environment has no CONTAINER_HOST")
+	}
+	return nil
 }
 
 func (e Engine) command(ctx context.Context, args ...string) *exec.Cmd {
@@ -62,13 +75,14 @@ func (e Engine) run(ctx context.Context, args ...string) (string, error) {
 
 type inputs struct {
 	program                    map[string]string // file name to source
+	gomod                      string
 	lists, containerfile, base string
 	link                       string // what a test sets at link time; empty in the image of a run
 }
 
 // built returns the inputs of the image of a run: what is embedded.
 func built() inputs {
-	in := inputs{program: map[string]string{}, lists: string(listsFile), containerfile: containerfile, base: goImage}
+	in := inputs{program: map[string]string{}, gomod: goMod, base: goImage, lists: string(listsFile), containerfile: containerfile}
 	names, err := programFiles.ReadDir("program")
 	if err != nil {
 		panic(err) // a broken build of gleipnir
@@ -90,6 +104,7 @@ func (in inputs) tag() string {
 	h := sha256.New()
 	part := func(s string) { _, _ = io.WriteString(h, fmt.Sprintf("%d:%s\n", len(s), s)) }
 	part(in.base)
+	part(in.gomod)
 	part(in.containerfile)
 	part(in.link)
 	part(in.lists)
@@ -104,15 +119,16 @@ func (in inputs) tag() string {
 func Image() string { return built().tag() }
 
 // Build builds the image of a run and returns its tag. It pulls the builder by its digest.
-func Build(ctx context.Context, e Engine) (string, error) { return build(ctx, e, goImage, "") }
+func Build(ctx context.Context, e Engine) (string, error) { return build(ctx, e, built()) }
 
-func build(ctx context.Context, e Engine, base, link string) (string, error) {
-	in := built()
-	in.base, in.link = base, link
-	if !gungnir.ValidImage(base) {
-		return "", fmt.Errorf("the gateway's base %q is not pinned by digest, so it is not pulled", base)
+func build(ctx context.Context, e Engine, in inputs) (string, error) {
+	if err := e.check(); err != nil {
+		return "", err
 	}
-	if _, err := e.run(ctx, "pull", "-q", base); err != nil {
+	if !gungnir.ValidImage(in.base) {
+		return "", fmt.Errorf("the gateway's base %q is not pinned by digest, so it is not pulled", in.base)
+	}
+	if _, err := e.run(ctx, "pull", "-q", in.base); err != nil {
 		return "", err
 	}
 	dir, err := os.MkdirTemp(e.Work, "gateway-")
@@ -120,7 +136,7 @@ func build(ctx context.Context, e Engine, base, link string) (string, error) {
 		return "", err
 	}
 	defer os.RemoveAll(dir)
-	files := map[string]string{"Containerfile": in.containerfile, "go.mod": goMod, "lists.json": in.lists}
+	files := map[string]string{"Containerfile": in.containerfile, "go.mod": in.gomod, "lists.json": in.lists}
 	maps.Copy(files, in.program)
 	for name, body := range files {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
@@ -128,7 +144,8 @@ func build(ctx context.Context, e Engine, base, link string) (string, error) {
 		}
 	}
 	tag := in.tag()
-	_, err = e.run(ctx, "build", "--pull=never", "-t", tag, "-f", filepath.Join(dir, "Containerfile"),
+	// The build has no network, and leaves no image of its stages behind.
+	_, err = e.run(ctx, "build", "--pull=never", "--network=none", "--layers=false", "-t", tag, "-f", filepath.Join(dir, "Containerfile"),
 		"--build-arg", "BASE="+in.base, "--build-arg", "LINK="+in.link, dir)
 	if err != nil {
 		return "", err

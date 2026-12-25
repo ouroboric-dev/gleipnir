@@ -399,14 +399,18 @@ with the program. The program passes the requests of a live session to the provi
   `SSL_CERT_FILE`, `SSL_CERT_DIR` and `GODEBUG`. It uses no proxy, and drops what Go's libraries would log.
 - **The image** holds the program, the lists and the certificates of the public authorities, and nothing else: no
   shell and no variable. Its builder is pinned by digest, and its tag is a hash of every input. `gateway.Build` makes
-  it. A start builds and pulls nothing.
+  it, with no network in the build and no image of a stage left. The build runs the program on the lists, so lists that
+  the program would not take make no image. A start builds and pulls nothing.
 - **The start** (`gateway.Start`) runs `podman run -i` in the foreground with a new name, on the run's internal network
   under the name that sandboxes use, and on the engine's default network as the way out. The container has the label
   `dev.ouroboric.ygg.gateway` with the run's id, no mount, no published port, no capability, no new privileges, a
   read-only file system with no temporary one, the user 65534, at most 256 processes, a core limit of 0, no engine log,
   no proxy of the host, and of the environment only what the engine always sets (`HOME`, `HOSTNAME`). Its memory, swap
   included, is 128 MiB and 128 MiB for each session that can be live. The client gets the environment that the caller
-  gives and no other. `Address` gives the address on the run's network, which a later start takes again.
+  gives and no other; `Build` and `Start` refuse one without `CONTAINER_HOST`. `Address` gives the address on the run's
+  network, which a later start takes again. `Remove` closes the input before it removes the container, so a gateway that
+  the engine makes after it ends by itself. The errors of `Start`, `Build`, `Address` and `Remove` hold the engine's
+  text.
 - **Why it ended** is the exit code (0 closed input, 1 a failure, 2 the arguments; other codes are the engine's) and the
   last line of standard error, of which 4 KiB are kept. It is shown when it is one of the program's reasons, and as
   `unknown reason` when it is anything else.

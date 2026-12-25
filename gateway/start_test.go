@@ -11,12 +11,13 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestTheTag(t *testing.T) {
 	sources := map[string]string{"main.go": "package main", "pass.go": "package main // pass"}
 	tag := func(change func(in *inputs)) string {
-		in := inputs{program: maps.Clone(sources), lists: "{}", containerfile: "FROM scratch", base: goImage}
+		in := inputs{program: maps.Clone(sources), gomod: goMod, lists: "{}", containerfile: "FROM scratch", base: goImage}
 		change(&in)
 		return in.tag()
 	}
@@ -29,6 +30,7 @@ func TestTheTag(t *testing.T) {
 		"the program":       func(in *inputs) { in.program["pass.go"] += " " },
 		"a file's name":     func(in *inputs) { in.program["pass2.go"] = in.program["pass.go"]; delete(in.program, "pass.go") },
 		"a file of it gone": func(in *inputs) { delete(in.program, "pass.go") },
+		"the go.mod":        func(in *inputs) { in.gomod += " " },
 		"the lists":         func(in *inputs) { in.lists += " " },
 		"the Containerfile": func(in *inputs) { in.containerfile += "\n" },
 		"the base":          func(in *inputs) { in.base = strings.Replace(in.base, "@sha256:", "@sha256:0", 1) },
@@ -49,12 +51,14 @@ func TestTheTag(t *testing.T) {
 			t.Errorf("a test's file %s is in the image's program", name)
 		}
 	}
-	if built().program["main.go"] == "" || built().lists != string(listsFile) {
+	if built().gomod != goMod || built().program["main.go"] == "" || built().lists != string(listsFile) {
 		t.Error("the program or the lists are not in the inputs")
 	}
 	// A base with no digest is refused before anything runs.
 	e, ran := fake(t, "exit 0")
-	_, err := build(context.Background(), e, "docker.io/library/golang:1.26", "")
+	bad := built()
+	bad.base = "docker.io/library/golang:1.26"
+	_, err := build(context.Background(), e, bad)
 	if err == nil || !strings.Contains(err.Error(), "digest") || ran() != "" {
 		t.Errorf("a base with no digest: %v, ran %q", err, ran())
 	}
@@ -71,7 +75,7 @@ func fake(t *testing.T, body string) (Engine, func() string) {
 	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	return Engine{Podman: path, Work: dir}, func() string { b, _ := os.ReadFile(log); return string(b) }
+	return Engine{Podman: path, Work: dir, Env: []string{"CONTAINER_HOST=unix:///made-up"}}, func() string { b, _ := os.ReadFile(log); return string(b) }
 }
 
 var spec = Spec{Run: "20261225-100000-abc123", Network: "ygg-gw-net", Name: "ygg-gateway", Port: 8443, Sessions: 3}
@@ -140,6 +144,7 @@ cat >/dev/null`)
 		"a name with a colon":    {Run: "r", Network: "n", Name: "g:x", Port: 1, Sessions: 1},
 		"no port":                {Run: "r", Network: "n", Name: "g", Sessions: 1},
 		"no session":             {Run: "r", Network: "n", Name: "g", Port: 1},
+		"a port past the last":   {Run: "r", Network: "n", Name: "g", Port: 65536, Sessions: 1},
 		"an address outside":     {Run: "r", Network: "n", Name: "g", Port: 1, Sessions: 1, Address: "10.90.0.1"},
 	} {
 		if _, err := Start(context.Background(), e, s); err == nil {
@@ -219,5 +224,94 @@ func TestTheReasonOfAnEnd(t *testing.T) {
 		if n := len(g.stderr.b); n > 4<<10 {
 			t.Errorf("%s: %d bytes of standard error are kept", what, n)
 		}
+	}
+}
+
+// Every call that changes something on the engine, word for word: none of them may reach what is another's.
+func TestTheOtherCalls(t *testing.T) {
+	ctx := context.Background()
+	e, ran := fake(t, "cat >/dev/null")
+	tag, err := Build(ctx, e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := regexp.MustCompile("^" + regexp.QuoteMeta("pull\n-q\n"+goImage+"\nbuild\n--pull=never\n--network=none\n--layers=false\n-t\n"+Image()+"\n-f\n") +
+		"(" + regexp.QuoteMeta(e.Work) + "/gateway-[0-9]+)/Containerfile\n" + regexp.QuoteMeta("--build-arg\nBASE="+goImage+"\n--build-arg\nLINK=\n") + "(.*)\n$")
+	m := want.FindStringSubmatch(ran())
+	if tag != Image() || m == nil || m[1] != m[2] {
+		t.Fatalf("Build() = %s, and it ran %q", tag, ran())
+	}
+	if _, err := os.Stat(m[1]); err == nil {
+		t.Error("the build's context is still there")
+	}
+
+	g, err := Start(ctx, e, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The client notes its arguments by itself: wait until the start's are there.
+	for i := 0; !strings.HasSuffix(ran(), "/lists.json\n") && i < 500; i++ {
+		time.Sleep(10 * time.Millisecond)
+	}
+	before := ran()
+	if err := g.Remove(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.TrimPrefix(ran(), before); !strings.HasSuffix(got, "rm\n-f\n-i\n-t\n0\n"+g.Name+"\n") || strings.Count(got, "rm\n") != 1 {
+		t.Errorf("Remove() ran %q", got)
+	}
+}
+
+// A removal right after a start finds no container yet. The input is closed first, so the gateway that the engine makes
+// after it reads the end of its input, and ends.
+func TestRemoveEndsAGatewayThatHasNoContainerYet(t *testing.T) {
+	e, _ := fake(t, `[ "$1" != run ] || cat >/dev/null`)
+	g, err := Start(context.Background(), e, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := g.Remove(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	ended := make(chan int, 1)
+	go func() {
+		_, _ = io.Copy(io.Discard, g.Stdout)
+		ended <- g.Wait()
+	}()
+	select {
+	case <-ended:
+	case <-time.After(5 * time.Second):
+		_ = g.Stdin.Close()
+		t.Error("the gateway's client lives on after Remove")
+	}
+}
+
+func TestStartAndBuildRefuse(t *testing.T) {
+	ctx := context.Background()
+	for what, env := range map[string][]string{"no environment": nil, "no host": {"PATH=/usr/bin"}, "an empty host": {"CONTAINER_HOST="}} {
+		e, ran := fake(t, "cat >/dev/null")
+		e.Env = env
+		_, startErr := Start(ctx, e, spec)
+		_, buildErr := Build(ctx, e)
+		for _, err := range []error{startErr, buildErr} {
+			if err == nil || !strings.Contains(err.Error(), "CONTAINER_HOST") {
+				t.Errorf("%s: %v", what, err)
+			}
+		}
+		if ran() != "" {
+			t.Errorf("%s: ran %q", what, ran())
+		}
+	}
+	e, ran := fake(t, "cat >/dev/null")
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := Start(cancelled, e, spec); err == nil || ran() != "" {
+		t.Errorf("a start whose context is cancelled: %v, ran %q", err, ran())
+	}
+	if err := os.WriteFile(e.Podman, []byte("#!/bin/sh\n[ \"$1\" = network ] && echo '10.89.7.0/24 10.89.8.0/24 '\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Start(ctx, e, spec); err == nil || !strings.Contains(err.Error(), "2 IPv4 subnets") {
+		t.Errorf("a network with two subnets: %v", err)
 	}
 }
