@@ -107,12 +107,15 @@ The harness: agent adapters, the devcontainer sandbox driver, policies and the c
   on an internal network with no route out, which the firewall joins, so none of them can reach the internet for
   a client. A spec with `Models` names a shared model server: the firewall alone joins the server's network (`models`, external),
   which `Up` refuses unless `podman network inspect` says it is internal, and opens the server's name on its one
-  port, as it does a service's. Validate refuses any other external or named network. Each sandbox starts on the
-  stack layer its spec names, so leaves of different realms differ. A scratch sandbox holds one folder and no git
-  directory: a planner's workspace (spec §3.3). A sandbox with no stack (a spec with no `Stack`, as a scratch
-  session's) runs on Gleipnir's factory stack, the pinned Node image plus git (`FactoryStack`), under the factory
-  layer: `FactoryImages()`, which a caller sets as `Config.Images`. `BuildFactory` builds both, pulling the Node
-  image once.
+  port, as it does a service's. A spec with `Gateway` names its run's gateway (change credential-gateway-claude-code):
+  the firewall alone joins the gateway's network (`gateway`, external) in the same way, beside the model server's when
+  the spec has both, and opens the gateway's name on its one port. Validate refuses any other external or named
+  network, and any service but the firewall on the gateway's. A spec with neither has the same files as before. Each
+  sandbox starts on the stack layer its spec names, so leaves of different realms differ. A scratch sandbox holds
+  one folder and no git directory: a planner's workspace (spec §3.3). A sandbox with no stack (a spec with no
+  `Stack`, as a scratch session's) runs on Gleipnir's factory stack, the pinned Node image plus git
+  (`FactoryStack`), under the factory layer: `FactoryImages()`, which a caller sets as `Config.Images`.
+  `BuildFactory` builds both, pulling the Node image once.
 - Carries `ygg-submit` in the work image: a stdio MCP server (`ygg`, protocol 2025-06-18) through which a session
   hands back its typed output. Its `submit` tool takes the output or a draft file under `out/` and its `check` tool
   takes a draft; for `ygg.contract/v1` both also take `openapi_file` (`submit {"openapi_file": "out/openapi.yaml"}`;
