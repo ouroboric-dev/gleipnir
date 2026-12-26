@@ -337,3 +337,82 @@ if [ "$rc" = 0 ] || echo "$out" | grep -q 'HTTP/'; then echo REACHED; else echo 
 		t.Errorf("the host's listener on port %d took %d connections from the service", hostPort, n)
 	}
 }
+
+// Down leaves no unnamed volume of a service whose image declares one, and it leaves a volume of somebody else. The service is a small image
+// that the test builds from the pinned Node image, which declares two volumes, so nothing is pulled. The test looks at its own volumes alone,
+// so others can use the engine meanwhile. With -v it says how each removal of Down ended, and which of the two volumes were there after it.
+func TestSandboxDownRemovesUnnamedVolumes(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Minute)
+	defer cancel()
+	d, tree := itDriver(t, ctx)
+	podman := func(args ...string) (string, error) {
+		out, err := d.run(ctx, d.Podman, args...)
+		return strings.TrimSpace(string(out)), err
+	}
+	must := func(args ...string) string {
+		t.Helper()
+		out, err := podman(args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	b := make([]byte, 4)
+	rand.Read(b)
+	id := hex.EncodeToString(b)
+	image, named := "localhost/ygg-it-volumes:"+id, "ygg-it-volumes-"+id
+	file := filepath.Join(t.TempDir(), "Containerfile")
+	if err := os.WriteFile(file, []byte("FROM "+NodeImage+"\nVOLUME /one\nVOLUME /two\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	must("build", "--pull=never", "-t", image, "-f", file, filepath.Dir(file))
+	t.Cleanup(func() { d.run(context.Background(), d.Podman, "rmi", image) })
+	must("volume", "create", named)
+	t.Cleanup(func() { d.run(context.Background(), d.Podman, "volume", "rm", named) })
+
+	const port = 7000
+	spec := itTree(t, tree)
+	spec.Run = "vol-" + id
+	spec.Services = []gungnir.Service{{Name: "svc", Image: image, Ports: []int{port},
+		Command: []string{"node", "-e", `process.on("SIGTERM", () => process.exit(0)); require("http").createServer((q, r) => r.end("svc\n")).listen(` + strconv.Itoa(port) + `)`}}}
+	env, err := d.Up(ctx, spec)
+	if err != nil {
+		t.Fatalf("Up() = %v", err)
+	}
+	t.Cleanup(func() { d.Down(context.Background(), env) })
+	mine, err := d.unnamedVolumes(ctx, env.Project)
+	if err != nil || len(mine) != 2 {
+		t.Errorf("unnamedVolumes() = %v, %v; want the two of the service", mine, err)
+	}
+	pod, err := podman("pod", "inspect", "--format", "{{.State}} {{.NumContainers}}", "pod_"+env.Project)
+	t.Logf("the pod: %q, %v", pod, err)
+
+	// A podman that notes each removal and what it left.
+	dir, real := t.TempDir(), d.Podman
+	notes, noting := filepath.Join(dir, "notes"), filepath.Join(dir, "podman")
+	script := `#!/bin/sh
+"` + real + `" "$@"; code=$?
+case "$1 $2" in "pod "*|"rm "*|"volume rm") left=; for v in ` + strings.Join(mine, " ") + `; do "` + real + `" volume exists "$v" && left="$left $v"; done
+  echo "podman $*: exit $code; there after it:$left" >> "` + notes + `" ;; esac
+exit $code
+`
+	if err := os.WriteFile(noting, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	d.Podman = noting
+	err = d.Down(ctx, env)
+	d.Podman = real
+	if err != nil {
+		t.Errorf("Down() = %v", err)
+	}
+	said, _ := os.ReadFile(notes)
+	t.Logf("Down:\n%s", said)
+	for _, v := range mine {
+		if there, err := d.exists(ctx, "volume", v); err != nil || there {
+			t.Errorf("the unnamed volume %s: there is %v, %v", v, there, err)
+		}
+	}
+	if there, err := d.exists(ctx, "volume", named); err != nil || !there {
+		t.Errorf("the volume %s of somebody else: there is %v, %v", named, there, err)
+	}
+}

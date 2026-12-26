@@ -138,7 +138,7 @@ func TestUpRefusesANetworkThatIsNotClosed(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "isn't closing") {
 		t.Fatalf("Up() = %v, want a refusal: the network is open", err)
 	}
-	if !strings.Contains(logOf(t, log), "podman rm -f -t 2 --depend work123 fw456") {
+	if !strings.Contains(logOf(t, log), "podman rm -f -v -t 2 --depend work123 fw456") {
 		t.Error("a sandbox that failed its check was left running")
 	}
 	t.Setenv("STUB_PROBE_EXIT", "127")
@@ -300,7 +300,7 @@ func TestDownRemovesByLabelAndRepeats(t *testing.T) {
 		}
 	}
 	got := logOf(t, log)
-	if strings.Count(got, "podman rm -f -t 2 --depend work123 fw456") != 2 || !strings.Contains(got, "network rm -f "+env.Project+"_default") {
+	if strings.Count(got, "podman rm -f -v -t 2 --depend work123 fw456") != 2 || !strings.Contains(got, "network rm -f "+env.Project+"_default") {
 		t.Errorf("Down didn't remove the containers and the network:\n%s", got)
 	}
 	if !strings.Contains(got, "network rm -f "+env.Project+"_"+ServicesNetwork) {
@@ -342,7 +342,7 @@ func TestDownRemovesThePodWithItsContainersFirst(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := logOf(t, log)
-	pod, label := strings.Index(got, "podman pod rm -f -t 2 pod_"+env.Project+"\n"), strings.Index(got, "podman rm -f -t 2 --depend")
+	pod, label := strings.Index(got, "podman pod rm -f -t 2 pod_"+env.Project+"\n"), strings.Index(got, "podman rm -f -v -t 2 --depend")
 	if pod < 0 || label < 0 || pod > label {
 		t.Errorf("Down didn't remove the pod, by force, before the containers it finds by label:\n%s", got)
 	}
@@ -369,7 +369,7 @@ func TestDownReportsAPodThatWillNotGo(t *testing.T) {
 	// The rest of the cleanup still runs past the pod that would not go.
 	got := logOf(t, log)
 	pod := strings.Index(got, "podman pod rm -f -t 2 pod_"+env.Project+"\n")
-	label, net := strings.Index(got, "podman rm -f -t 2 --depend work123 fw456"), strings.Index(got, "podman network rm -f "+env.Project+"_default")
+	label, net := strings.Index(got, "podman rm -f -v -t 2 --depend work123 fw456"), strings.Index(got, "podman network rm -f "+env.Project+"_default")
 	if pod < 0 || label < pod || net < pod {
 		t.Errorf("Down stopped at the pod that would not go; want the containers by label and the network removed after it:\n%s", got)
 	}
@@ -463,7 +463,7 @@ exit 0
 	if err := d.StopLeftover(context.Background(), ls[1]); err != nil {
 		t.Fatal(err)
 	}
-	if got := logOf(t, log); !strings.Contains(got, "label=com.docker.compose.project=ygg-p1") || !strings.Contains(got, "podman rm -f -t 2 --depend aaa") {
+	if got := logOf(t, log); !strings.Contains(got, "label=com.docker.compose.project=ygg-p1") || !strings.Contains(got, "podman rm -f -v -t 2 --depend aaa") {
 		t.Errorf("StopLeftover didn't remove the project's containers:\n%s", got)
 	}
 }
@@ -504,7 +504,7 @@ func TestUpGivesUpOnADevcontainerThatHangs(t *testing.T) {
 	if err == nil || time.Since(began) > 10*time.Second {
 		t.Errorf("Up() = %v after %v; want a timeout, promptly", err, time.Since(began))
 	}
-	if !strings.Contains(logOf(t, log), "podman rm -f -t 2") {
+	if !strings.Contains(logOf(t, log), "podman rm -f -v -t 2") {
 		t.Error("a start that timed out was not cleaned up")
 	}
 }
@@ -538,7 +538,7 @@ func TestUpRetriesAHungDevcontainerOnce(t *testing.T) {
 	if n := upCalls(t, log); n != 2 {
 		t.Errorf("devcontainer up ran %d times; want 2", n)
 	}
-	if !strings.Contains(logOf(t, log), "podman rm -f -t 2") {
+	if !strings.Contains(logOf(t, log), "podman rm -f -v -t 2") {
 		t.Error("the hung attempt was not cleaned up before the retry")
 	}
 }
@@ -570,7 +570,7 @@ func TestUpRetriesAnOCIRuntimeErrorOnce(t *testing.T) {
 	if n := upCalls(t, log); n != 2 {
 		t.Errorf("devcontainer up ran %d times; want 2", n)
 	}
-	if !strings.Contains(logOf(t, log), "podman rm -f -t 2") {
+	if !strings.Contains(logOf(t, log), "podman rm -f -v -t 2") {
 		t.Error("the failed attempt was not cleaned up before the retry")
 	}
 }
@@ -641,7 +641,7 @@ func TestUpRefusesAProbeThatCouldNotRun(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "couldn't run") {
 		t.Fatalf("Up() = %v, want a refusal: the closed-network check could not run", err)
 	}
-	if !strings.Contains(logOf(t, log), "podman rm -f -t 2 --depend work123 fw456") {
+	if !strings.Contains(logOf(t, log), "podman rm -f -v -t 2 --depend work123 fw456") {
 		t.Error("a sandbox that failed its check was left running")
 	}
 	t.Setenv("STUB_PROBE_EXIT", "124") // timeout's own status for a connect that was dropped: closed

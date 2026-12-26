@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -438,7 +439,7 @@ done
 echo "processes are still running in the sandbox" >&2
 exit 1`
 
-// Down removes the sandbox's pod, its containers and its networks, and it is safe to call twice. The pod
+// Down removes the sandbox's pod, its containers with their unnamed volumes, and its networks, and it is safe to call twice. The pod
 // is the one compose named for the project (pod_ plus the project), which compose leaves behind when the
 // containers go (backlog B-138); no pod is no error. Down removes it first, by force, with the containers
 // in it: podman rm --depend can name a service as removed and leave it running when two of its dependents
@@ -446,6 +447,12 @@ exit 1`
 // from the pod's own graph. The name is the project's, so the force reaches this sandbox's containers
 // alone. Then Down finds the containers left by label, so it works for a sandbox this process never
 // started or whose containers are in no pod.
+//
+// A service's image can declare a volume, for which podman makes an unnamed one. Podman removes it with the pod
+// or with rm -v, but not when the pod's removal fails after that container went, and it tells its own log alone
+// when it can't. An unnamed volume has no label, so Down asks for them while their containers are there, and
+// removes by name those that are left at the end. It never uses force there: a volume that a container still
+// mounts stays, and is an error. A volume with a name is never removed.
 func (d *Driver) Down(ctx context.Context, env gungnir.Env) error {
 	if env.Project == "" {
 		return errors.New("no sandbox project to stop")
@@ -458,15 +465,24 @@ func (d *Driver) Down(ctx context.Context, env gungnir.Env) error {
 		defer cancel()
 	}
 	var errs []error
+	volumes, err := d.unnamedVolumes(ctx, env.Project)
+	if err != nil {
+		errs = append(errs, fmt.Errorf("the unnamed volumes of %s can't be listed, so one may be left: %w", env.Project, err))
+	}
 	if err := d.removePod(ctx, env.Project, true); err != nil {
 		errs = append(errs, err)
 	}
-	ids, err := d.run(ctx, d.Podman, "ps", "-a", "-q", "--filter", "label=com.docker.compose.project="+env.Project)
+	ids, err := d.containersOf(ctx, env.Project)
 	if err != nil {
 		return errors.Join(append(errs, err)...)
 	}
-	if f := strings.Fields(string(ids)); len(f) > 0 {
-		if _, err := d.run(ctx, d.Podman, append([]string{"rm", "-f", "-t", "2", "--depend"}, f...)...); err != nil {
+	if len(ids) > 0 {
+		if _, err := d.run(ctx, d.Podman, append([]string{"rm", "-f", "-v", "-t", "2", "--depend"}, ids...)...); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	for _, v := range volumes {
+		if err := d.removeVolume(ctx, v); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -480,14 +496,81 @@ func (d *Driver) Down(ctx context.Context, env gungnir.Env) error {
 	return errors.Join(errs...)
 }
 
+// containersOf is the containers of a compose project, running or not, by its label.
+func (d *Driver) containersOf(ctx context.Context, project string) ([]string, error) {
+	ids, err := d.run(ctx, d.Podman, "ps", "-a", "-q", "--filter", "label=com.docker.compose.project="+project)
+	return strings.Fields(string(ids)), err
+}
+
+// unnamedVolumes is the volumes that the containers of project mount and that podman calls anonymous: nobody
+// gave them a name. It takes a quarter of Down's time at most, so an engine that hangs here leaves time for the
+// removal.
+func (d *Driver) unnamedVolumes(ctx context.Context, project string) ([]string, error) {
+	if d.DownTimeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, d.DownTimeout/4)
+		defer cancel()
+	}
+	ids, err := d.containersOf(ctx, project)
+	if err != nil || len(ids) == 0 {
+		return nil, err
+	}
+	out, err := d.run(ctx, d.Podman, append([]string{"container", "inspect", "--format", `{{range .Mounts}}{{if eq .Type "volume"}}{{println .Name}}{{end}}{{end}}`}, ids...)...)
+	mounted := strings.Fields(string(out))
+	if err != nil || len(mounted) == 0 {
+		return nil, err
+	}
+	slices.Sort(mounted)
+	out, err = d.run(ctx, d.Podman, append([]string{"volume", "inspect", "--format", "{{.Anonymous}} {{.Name}}"}, slices.Compact(mounted)...)...)
+	if err != nil {
+		return nil, err
+	}
+	var unnamed []string
+	for line := range strings.Lines(string(out)) {
+		if name, ok := strings.CutPrefix(strings.TrimSpace(line), "true "); ok {
+			unnamed = append(unnamed, name)
+		}
+	}
+	return unnamed, nil
+}
+
+// removeVolume removes the volume name if it is still there. Without force, podman refuses one that a container mounts.
+func (d *Driver) removeVolume(ctx context.Context, name string) error {
+	if there, err := d.exists(ctx, "volume", name); err != nil || !there {
+		return err
+	}
+	_, err := d.run(ctx, d.Podman, "volume", "rm", name)
+	if exitCode(err) == 1 { // it went meanwhile
+		return nil
+	}
+	return err
+}
+
+// exists asks podman whether there is a thing of kind with that name: 0 is yes, 1 is no, and anything else is no answer.
+func (d *Driver) exists(ctx context.Context, kind, name string) (bool, error) {
+	_, err := d.run(ctx, d.Podman, kind, "exists", name)
+	if exitCode(err) == 1 {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// exitCode is the code with which the tool of err ended, 0 when err is no such end.
+func exitCode(err error) int {
+	var ee *exec.ExitError
+	if errors.As(err, &ee) {
+		return ee.ExitCode()
+	}
+	return 0
+}
+
 // removePod removes the pod compose made for project, if there is one. With force, it stops and removes
 // the pod's containers too, with the same stop timeout as Down's rm; without, a pod that holds a running
-// container is an error. Removing the pod also removes its containers' anonymous volumes, which rm
-// without -v leaves.
+// container is an error. Removing the pod also removes its containers' unnamed volumes.
 func (d *Driver) removePod(ctx context.Context, project string, force bool) error {
 	pod := "pod_" + project
-	if _, err := d.run(ctx, d.Podman, "pod", "exists", pod); err != nil {
-		return nil
+	if there, err := d.exists(ctx, "pod", pod); err != nil || !there {
+		return err
 	}
 	args := []string{"pod", "rm"}
 	if force {
