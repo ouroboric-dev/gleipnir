@@ -407,8 +407,10 @@ with the program. The program passes the requests of a live session to the provi
   read-only file system with no temporary one, the user 65534, at most 256 processes, a core limit of 0, no engine log,
   no proxy of the host, and of the environment only what the engine always sets (`HOME`, `HOSTNAME`). Its memory, swap
   included, is 128 MiB and 128 MiB for each session that can be live. The client gets the environment that the caller
-  gives and no other; `Build` and `Start` refuse one without `CONTAINER_HOST`. `Address` gives the address on the run's
-  network, which a later start takes again. `Remove` closes the input before it removes the container, so a gateway that
+  gives and no other; `Build` and `Start` refuse one without `CONTAINER_HOST`. When the client has ended, or was killed
+  because the caller gave up, the wait for its output ends after 10 seconds, so a process that it left behind holds
+  nobody up; the call then fails. Who reads the output of a started gateway sets a limit of their own. `Address` gives
+  the address on the run's network, which a later start takes again. `Remove` closes the input before it removes the container, so a gateway that
   the engine makes after it ends by itself. The errors of `Start`, `Build`, `Address` and `Remove` hold the engine's
   text.
 - **Why it ended** is the exit code (0 closed input, 1 a failure, 2 the arguments; other codes are the engine's) and the

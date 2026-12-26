@@ -12,7 +12,6 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"time"
 )
 
 // Label marks a gateway's container, with the run's id. It is not the label of a sandbox.
@@ -129,7 +128,6 @@ func start(ctx context.Context, e Engine, image string, s Spec) (*Gateway, error
 		stderr: &tail{}}
 	g.cmd = e.command(context.WithoutCancel(ctx), arguments(g.Name, image, subnet.String(), s)...)
 	g.cmd.Stderr = g.stderr
-	g.cmd.WaitDelay = 10 * time.Second
 	if g.Stdin, err = g.cmd.StdinPipe(); err != nil {
 		return nil, err
 	}

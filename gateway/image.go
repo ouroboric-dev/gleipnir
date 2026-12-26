@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/ouroboric-dev/gungnir"
 )
@@ -59,6 +60,8 @@ func (e Engine) command(ctx context.Context, args ...string) *exec.Cmd {
 	cmd.Env = append([]string{}, e.Env...)
 	// A group of its own: a Ctrl-C at the terminal is for who started it, who ends the gateway in its turn.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	// Once the client is killed or has ended, what it left behind may still hold its output open: the wait for that ends.
+	cmd.WaitDelay = 10 * time.Second
 	return cmd
 }
 
