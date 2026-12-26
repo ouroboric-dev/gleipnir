@@ -40,13 +40,14 @@ func TestPaidSessionsRunOnlyWhenTheOperatorAsks(t *testing.T) {
 	}
 }
 
-func TestBothCredentialsAreNamedBeforeAnythingStarts(t *testing.T) {
+func TestTheCredentialIsNamedBeforeAnythingStarts(t *testing.T) {
+	// The proof asks for the key of the sessions that it pays for, and for no other: the claude session is left out.
 	got := missingCredentials(getenvOf(nil))
-	if !slices.Equal(got, []string{opencode.KeyVar, claudecode.TokenVar}) {
+	if !slices.Equal(got, []string{opencode.KeyVar}) {
 		t.Errorf("missing = %v", got)
 	}
-	if got := missingCredentials(getenvOf(map[string]string{opencode.KeyVar: "a", claudecode.TokenVar: "b"})); len(got) != 0 {
-		t.Errorf("missing with both set = %v", got)
+	if got := missingCredentials(getenvOf(map[string]string{opencode.KeyVar: "a"})); len(got) != 0 {
+		t.Errorf("missing with it set = %v", got)
 	}
 }
 
@@ -363,32 +364,6 @@ func TestTheOpenCodeCommandAttachesEveryFileAndHoldsTheCaps(t *testing.T) {
 	}
 }
 
-func TestTheClaudeCommandSendsOneMessageWithEveryPicture(t *testing.T) {
-	task := gungnir.Task{ReadOnly: true, MaxTurns: 1, Model: "sonnet"}
-	pictures := [][]byte{[]byte("first"), []byte("second")}
-	got, err := claudeCommand(gungnir.Cmd{Argv: claudecode.Args(task), Stdin: strings.NewReader("read them")}, pictures)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := append(claudecode.Args(task), "--input-format", "stream-json"); !slices.Equal(got.Argv, want) {
-		t.Errorf("argv = %q\nwant %q", got.Argv, want)
-	}
-	in, err := io.ReadAll(got.Stdin)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if bytes.Count(in, []byte("\n")) != 1 || !bytes.HasSuffix(in, []byte("\n")) {
-		t.Fatalf("stdin is not one line: %q", in)
-	}
-	want := `{"type":"user","message":{"role":"user","content":[` +
-		`{"type":"image","source":{"type":"base64","media_type":"image/png","data":"` + base64.StdEncoding.EncodeToString(pictures[0]) + `"}},` +
-		`{"type":"image","source":{"type":"base64","media_type":"image/png","data":"` + base64.StdEncoding.EncodeToString(pictures[1]) + `"}},` +
-		`{"type":"text","text":"read them"}]}}` + "\n"
-	if string(in) != want {
-		t.Errorf("stdin = %s\nwant    %s", in, want)
-	}
-}
-
 // scriptedRunner prints lines, one write each, and stops when its context ends.
 type scriptedRunner struct {
 	lines   []string
@@ -463,9 +438,6 @@ func TestTheRunnerRewritesAndRecordsTheSessionAlone(t *testing.T) {
 	}
 	if !slices.Equal(r.argv, []string{"opencode", "run", "--extra"}) || r.env["A"] != "b" || string(r.stdin) != "in" || r.stdout.String() != "x\n" {
 		t.Errorf("recorded argv %q, env %v, stdin %q, stdout %q", r.argv, r.env, r.stdin, r.stdout.String())
-	}
-	if !claudeSession([]string{"claude", "-p", "--verbose"}) || claudeSession([]string{"claude", "--version"}) {
-		t.Error("claudeSession does not tell a session from another command")
 	}
 }
 

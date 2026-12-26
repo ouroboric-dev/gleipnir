@@ -51,7 +51,7 @@ func paidSkip(getenv func(string) string) string {
 // missingCredentials names the credential variables that are not set. It never returns a value.
 func missingCredentials(getenv func(string) string) []string {
 	var missing []string
-	for _, name := range []string{opencode.KeyVar, claudecode.TokenVar} {
+	for _, name := range []string{opencode.KeyVar} {
 		if getenv(name) == "" {
 			missing = append(missing, name)
 		}
@@ -390,54 +390,8 @@ func opencodeCommand(c gungnir.Cmd, s paidSession, files []string) (gungnir.Cmd,
 	return c, nil
 }
 
-type imageSource struct {
-	Type      string `json:"type"`
-	MediaType string `json:"media_type"`
-	Data      string `json:"data"`
-}
-
-type contentBlock struct {
-	Type   string       `json:"type"`
-	Source *imageSource `json:"source,omitempty"`
-	Text   string       `json:"text,omitempty"`
-}
-
-type userMessage struct {
-	Type    string `json:"type"`
-	Message struct {
-		Role    string         `json:"role"`
-		Content []contentBlock `json:"content"`
-	} `json:"message"`
-}
-
-// claudeCommand is the adapter's session command reading stream-json: one user message with an image block for
-// each picture, in order, then the prompt.
-func claudeCommand(c gungnir.Cmd, pictures [][]byte) (gungnir.Cmd, error) {
-	prompt, err := io.ReadAll(c.Stdin)
-	if err != nil {
-		return c, err
-	}
-	m := userMessage{Type: "user"}
-	m.Message.Role = "user"
-	for _, p := range pictures {
-		m.Message.Content = append(m.Message.Content, contentBlock{Type: "image", Source: &imageSource{"base64", "image/png", base64.StdEncoding.EncodeToString(p)}})
-	}
-	m.Message.Content = append(m.Message.Content, contentBlock{Type: "text", Text: string(prompt)})
-	line, err := json.Marshal(m)
-	if err != nil {
-		return c, err
-	}
-	c.Argv = append(slices.Clone(c.Argv), "--input-format", "stream-json")
-	c.Stdin = bytes.NewReader(append(line, '\n'))
-	return c, nil
-}
-
 func opencodeSession(argv []string) bool {
 	return len(argv) > 1 && argv[0] == "opencode" && argv[1] == "run"
-}
-
-func claudeSession(argv []string) bool {
-	return len(argv) > 1 && argv[0] == "claude" && slices.Contains(argv, "-p")
 }
 
 // attachRunner stands between an adapter and its sandbox. It rewrites the session's command, keeps what was sent

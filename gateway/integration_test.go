@@ -27,6 +27,10 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	"image"
+	"image/color"
+	"image/draw"
+	"image/png"
 	"io"
 	"math/big"
 	"os"
@@ -38,10 +42,17 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ouroboric-dev/gleipnir/claudecode"
 	"github.com/ouroboric-dev/gleipnir/sandbox"
 	"github.com/ouroboric-dev/gungnir"
 )
+
+// ClaudeArgs is the adapter's command line (claudecode.Args). integration_args_test.go sets it: the adapter imports
+// this package, so a test inside the package cannot import the adapter.
+var ClaudeArgs func(gungnir.Task) []string
+
+// ClaudeSession runs a task through the adapter itself, for a session whose input only the adapter builds, such as
+// one with a picture. integration_args_test.go sets it too.
+var ClaudeSession func(context.Context, gungnir.Task) (gungnir.Result, error)
 
 const (
 	gatewayPort = 8443
@@ -505,7 +516,7 @@ git init -q && exec "$@"`
 	for _, e := range env {
 		args = append(args, "-e", e)
 	}
-	args = append(append(args, "--entrypoint", "sh", r.work, "-c", setup, "sh"), claudecode.Args(task)...)
+	args = append(append(args, "--entrypoint", "sh", r.work, "-c", setup, "sh"), ClaudeArgs(task)...)
 	cmd := r.engine.command(r.ctx, args...)
 	cmd.Stdin = strings.NewReader("Do the made-up task of this folder. [session " + name + "]")
 	var out, stderr bytes.Buffer
@@ -514,6 +525,51 @@ git init -q && exec "$@"`
 		r.t.Errorf("the session %s: %v: %s", name, err, stderr.String())
 	}
 	return out.String()
+}
+
+// inImage runs each command of the adapter in the work image, on the run's network, with the command's environment.
+type inImage struct {
+	r    *rig
+	name string
+	n    int
+}
+
+func (s *inImage) Run(ctx context.Context, c gungnir.Cmd) (gungnir.ExecResult, error) {
+	s.n++
+	args := []string{"run", "--rm", "-i", "--pull=never", "--name", fmt.Sprintf("%s-session-%s-%d", s.r.run, s.name, s.n),
+		"--memory", "1g", "--network", s.r.network, "--user", "1000:1000", "--cap-drop", "all",
+		"--security-opt", "no-new-privileges", "-e", "HOME=/home/ygg"}
+	for k, v := range c.Env {
+		args = append(args, "-e", k+"="+v)
+	}
+	args = append(append(args, "--entrypoint", "sh", s.r.work, "-c", `mkdir -p /tmp/w && cd /tmp/w && exec "$@"`, "sh"), c.Argv...)
+	cmd := s.r.engine.command(ctx, args...)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = c.Stdin, c.Stdout, c.Stderr
+	return gungnir.ExecResult{}, cmd.Run()
+}
+
+// pictureSession sends one picture through the adapter and the gateway, and returns the SHA-256 of its bytes.
+func (r *rig) pictureSession(name, placeholder string) string {
+	r.t.Helper()
+	picture := image.NewRGBA(image.Rect(0, 0, 200, 100))
+	draw.Draw(picture, picture.Bounds(), image.NewUniform(color.RGBA{R: 20, G: 90, B: 160, A: 255}), image.Point{}, draw.Src)
+	var b bytes.Buffer
+	if err := png.Encode(&b, picture); err != nil {
+		r.t.Fatal(err)
+	}
+	dir := r.t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "one.png"), b.Bytes(), 0o600); err != nil {
+		r.t.Fatal(err)
+	}
+	res, err := ClaudeSession(r.ctx, gungnir.Task{Node: name, Attempt: 1, Model: model, MaxTurns: 5, ReadOnly: true,
+		Prompt: "What is in the picture? [session " + name + "]", Images: []string{"one.png"}, Workdir: dir,
+		TranscriptDir: r.t.TempDir(), Sandbox: &inImage{r: r, name: name},
+		Gateway: &gungnir.SessionGateway{URL: "http://ygg-gateway:8443", Placeholder: placeholder}})
+	if err != nil || res.Status != gungnir.StatusOK {
+		r.t.Errorf("the session %s: %+v, %v", name, res, err)
+	}
+	sum := sha256.Sum256(b.Bytes())
+	return hex.EncodeToString(sum[:])
 }
 
 // result checks that a session's stream ends well: it finished with no error, and no tool failed.
@@ -580,8 +636,14 @@ func TestThePinnedProgramWorksThroughIt(t *testing.T) {
 		}
 		names = append(names, s.name)
 	}
+	sum := r.pictureSession("picture", g.begin("picture"))
+	names = append(names, "picture")
 	refusals(t, g, names...)
-	if said := standin(); strings.Contains(said, `"made_up_credential":false`) || strings.Contains(said, `"placeholder_seen":true`) {
+	said := standin()
+	if !strings.Contains(said, `"session":"picture","pictures":["`+sum+`"]`) {
+		t.Errorf("no request of the session with a picture holds the picture's bytes, %s: %s", sum, said)
+	}
+	if strings.Contains(said, `"made_up_credential":false`) || strings.Contains(said, `"placeholder_seen":true`) {
 		t.Errorf("the stand-in: %s", said)
 	}
 }

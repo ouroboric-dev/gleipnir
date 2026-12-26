@@ -4,9 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
-	"slices"
 	"strings"
 
 	"github.com/ouroboric-dev/gleipnir/failure"
@@ -31,9 +31,12 @@ var _ runner.Driver = (*driver)(nil)
 // newDriver is the driver of one session of a.
 func newDriver(a *Agent) *driver { return &driver{a: a} }
 
-// Command checks the task against the adapter and builds the session's command: its input, the allowed variables and
-// the token.
+// Command checks the task against the adapter and builds the session's command: its input, the allowed variables, and
+// the gateway's address and placeholder.
 func (d *driver) Command(t gungnir.Task) (runner.Command, error) {
+	if t.Gateway == nil || t.Gateway.URL == "" || t.Gateway.Placeholder == "" {
+		return runner.Command{}, errors.New("claude-code: a session needs the gateway, and this task has none")
+	}
 	var stdin io.Reader = strings.NewReader(t.Prompt)
 	if len(t.Images) > 0 {
 		msg, err := firstMessage(t)
@@ -44,18 +47,14 @@ func (d *driver) Command(t gungnir.Task) (runner.Command, error) {
 	}
 	env := map[string]string{}
 	for _, k := range t.EnvAllowlist {
-		if slices.Contains(refused, k) {
-			return runner.Command{}, fmt.Errorf("claude-code: %s is never passed to a session: it would bill per token or change who is billed", k)
+		if refused(k) {
+			return runner.Command{}, fmt.Errorf("claude-code: %s is never passed to a session: it would bill per token, change who is billed or hand the session a credential", k)
 		}
 		if v := d.a.getenv(k); v != "" {
 			env[k] = v
 		}
 	}
-	tok := d.a.getenv(TokenVar)
-	if tok == "" {
-		return runner.Command{}, fmt.Errorf("claude-code: %s is not set; make one with claude setup-token and put it in the environment of ygg", TokenVar)
-	}
-	env[TokenVar] = tok
+	env[addressVar], env[TokenVar] = t.Gateway.URL, t.Gateway.Placeholder
 	return runner.Command{Argv: Args(t), Env: env, Stdin: stdin}, nil
 }
 

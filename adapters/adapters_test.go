@@ -67,7 +67,7 @@ func TestHostsOfEachAdapter(t *testing.T) {
 		role schema.Role
 		want []string
 	}{
-		{schema.Role{Agent: "claude-code", Model: "sonnet"}, []string{"api.anthropic.com"}},
+		{schema.Role{Agent: "claude-code", Model: "sonnet"}, nil},
 		{schema.Role{Agent: "opencode", Model: "openrouter/x/y"}, []string{"openrouter.ai"}},
 		{schema.Role{Agent: "opencode", Model: "local/qwen"}, nil},
 		{schema.Role{Agent: "scripted"}, nil},

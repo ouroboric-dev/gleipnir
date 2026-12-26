@@ -135,7 +135,7 @@ func TestEveryAdapterPassesTheContractSuite(t *testing.T) {
 				tk := gungnir.Task{Node: "review", Attempt: c.attempt, Prompt: "Review it.", Model: "openrouter/openai/gpt-4o-mini",
 					Output: "ygg.review/v1", MaxTurns: c.maxTurns, Workdir: t.TempDir(), TranscriptDir: t.TempDir(), Sandbox: a.sandbox(t, c.which)}
 				if a.name == "claude-code" {
-					tk.Model = "sonnet"
+					tk.Model, tk.Gateway = "sonnet", &gungnir.SessionGateway{URL: "http://ygg-gateway:8443", Placeholder: "made-up"}
 				}
 				r, err := ag.Run(context.Background(), tk)
 				if err != nil {
@@ -202,7 +202,7 @@ func TestEveryAdapterSendsAllTheImagesOrRefusesTheSession(t *testing.T) {
 			tk := gungnir.Task{Node: "review", Attempt: 1, Prompt: "Review it.", Model: "openrouter/openai/gpt-4o-mini",
 				Output: "ygg.review/v1", Workdir: dir, TranscriptDir: t.TempDir(), Sandbox: rec, Images: []string{"one.png", "two.png"}}
 			if a.name == "claude-code" {
-				tk.Model = "sonnet"
+				tk.Model, tk.Gateway = "sonnet", &gungnir.SessionGateway{URL: "http://ygg-gateway:8443", Placeholder: "made-up"}
 			}
 			_, err := ag.Run(context.Background(), tk)
 			if !reads {
