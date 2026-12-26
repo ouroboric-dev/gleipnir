@@ -2,7 +2,9 @@ package gateway
 
 import (
 	"context"
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -42,6 +44,9 @@ func TestAClientThatNeverEndsHoldsNobodyUp(t *testing.T) {
 			}
 			if err == nil {
 				t.Error("no error, though the client's output never closed")
+			}
+			if c.then == "exit 0" && !errors.Is(err, exec.ErrWaitDelay) {
+				t.Errorf("got %v; want the end of the wait for the output", err)
 			}
 		})
 	}
