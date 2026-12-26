@@ -340,9 +340,9 @@ func (d *Driver) giveBack(ctx context.Context, name, ref, run, app, logs string)
 	return err
 }
 
-// RemoveGrader removes a grader container, running or not. It is not an error if it is gone.
+// RemoveGrader removes a grader container, running or not, with the unnamed volumes that its image declares. It is not an error if it is gone.
 func (d *Driver) RemoveGrader(ctx context.Context, container string) error {
-	_, err := d.run(ctx, d.Podman, "rm", "-f", "--ignore", "--time", "0", container)
+	_, err := d.run(ctx, d.Podman, "rm", "-f", "-v", "--ignore", "--time", "0", container)
 	return err
 }
 

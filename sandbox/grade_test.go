@@ -77,7 +77,7 @@ func TestGradeBuildsTheImageThenRunsTheSuiteWithoutANetworkAndRemovesTheContaine
 	got := logOf(t, log)
 	pull := "podman pull -q --authfile " + d.auth + "/auth.json " + baseA
 	build := "podman build --pull=never -t " + ref + " -f " + filepath.Join(gs.Environment, "Dockerfile") + " " + gs.Environment
-	for _, want := range []string{pull, build, "podman rm -f --ignore --time 0 ygg-grader-20261018-090000-a1b2c3-client-gallery-lite"} {
+	for _, want := range []string{pull, build, "podman rm -f -v --ignore --time 0 ygg-grader-20261018-090000-a1b2c3-client-gallery-lite"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("the engine calls lack %q:\n%s", want, got)
 		}
@@ -395,7 +395,7 @@ func TestGradeAlwaysRemovesTheContainer(t *testing.T) {
 		if name == "the container hangs" && (!errors.Is(err, ErrGradeTimeout) || time.Since(start) > 10*time.Second) {
 			t.Errorf("%s: err = %v after %v, want ErrGradeTimeout soon", name, err, time.Since(start))
 		}
-		if got := logOf(t, log); !strings.Contains(got, "podman rm -f --ignore --time 0 ygg-grader-") {
+		if got := logOf(t, log); !strings.Contains(got, "podman rm -f -v --ignore --time 0 ygg-grader-") {
 			t.Errorf("%s: the container was not removed:\n%s", name, got)
 		}
 		for k := range c.env {
@@ -413,7 +413,7 @@ func TestGradeRemovesTheContainerWhenTheRunIsCancelled(t *testing.T) {
 	if _, err := d.Grade(ctx, gs); err == nil || errors.Is(err, ErrGradeTimeout) {
 		t.Errorf("Grade() = %v, want the cancellation, not a timeout", err)
 	}
-	if got := logOf(t, log); !strings.Contains(got, "podman rm -f --ignore --time 0 ygg-grader-") {
+	if got := logOf(t, log); !strings.Contains(got, "podman rm -f -v --ignore --time 0 ygg-grader-") {
 		t.Errorf("a cancelled grading left its container:\n%s", got)
 	}
 }
@@ -449,7 +449,7 @@ exit 0
 		t.Fatal(err)
 	}
 	got := logOf(t, log)
-	if !strings.Contains(got, "podman ps -a --filter label=ygg.grader --format json") || !strings.Contains(got, "podman rm -f --ignore --time 0 bbb") {
+	if !strings.Contains(got, "podman ps -a --filter label=ygg.grader --format json") || !strings.Contains(got, "podman rm -f -v --ignore --time 0 bbb") {
 		t.Errorf("the engine calls are wrong:\n%s", got)
 	}
 }
@@ -536,7 +536,7 @@ func TestGradeFailsWithNoResultWhenTheStdoutIsOverTheBound(t *testing.T) {
 	if res.Stdout != nil || res.Log != "" || res.Image != "" {
 		t.Errorf("Grade() returned a result with the error: %+v", res)
 	}
-	if got := logOf(t, log); !strings.Contains(got, "podman rm -f --ignore --time 0 ygg-grader-") {
+	if got := logOf(t, log); !strings.Contains(got, "podman rm -f -v --ignore --time 0 ygg-grader-") {
 		t.Errorf("the container was not removed:\n%s", got)
 	}
 }

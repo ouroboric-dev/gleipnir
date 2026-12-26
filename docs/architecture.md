@@ -200,10 +200,18 @@ The harness: agent adapters, the devcontainer sandbox driver, policies and the c
   (`schema/testdata/scenarios`, read through the module, with each fixture's own `contract.yaml` in place of
   `answer/contract.yaml`) through both readers with and without each list, and many generated files through the port's
   section of the script alone, which must give the same scenarios and the same list of problems.
-- Tears a sandbox down with `Down`: it removes the compose pod (`pod_` plus the project, which compose leaves
-  behind and `podman pod prune` keeps while it is Created; no pod is no error) by force, with its containers
-  and their anonymous volumes, then the containers left by label, then the networks. The pod goes first
-  because `podman rm --depend` can report a running service as removed and leave it in the pod.
+- Tears a sandbox down with `Down`: it removes the compose pod (`pod_` plus the project, which podman-compose makes
+  and leaves behind, and `podman pod prune` keeps while it is Created; Docker's compose program makes none, and no
+  pod is no error) by force, with its containers
+  and their unnamed volumes, then the containers left by label (`rm -v`), then the unnamed volumes that are
+  still there, then the networks. The pod goes first
+  because `podman rm --depend` can report a running service as removed and leave it in the pod. An unnamed
+  volume has no label, so `Down` lists those of its own containers before it removes anything. A volume with
+  a name, or one that another container mounts, is never removed. One that stays, or a list that `Down` could
+  not get, is a `VolumeLeftError` in the joined error. `OnlyVolumesLeft` says whether nothing else went wrong: the
+  containers are gone then, so a caller warns and goes on. `Down` looks once more for the containers after `rm`,
+  which can name one as removed that is not: one that is still there is an error of the ordinary kind, and so is a
+  question about a pod or a network that the engine does not answer.
   `PodLeftovers` lists the factory's pods that hold no container, for `ygg doctor`, and `RemovePod` removes
   one, without force; `RunPrefix` ties a pod's project to a run id.
 - Builds a realm's stack from the realm's build context (`BuildStack`, for `ygg sandbox build`): only
@@ -232,7 +240,7 @@ The harness: agent adapters, the devcontainer sandbox driver, policies and the c
   (`<name>-chown`, `--rm`, no network, the two writable mounts only) that does the chown. The container has no network but loopback and three
   mounts: `/app` (the project, read and write), `/tests` (the suite, read only) and `/logs/verifier` (an empty
   folder for the suite's own logs, which nothing reads as a score). It has the label `ygg.grader=<run id>`,
-  and it is always removed, after a pass, a failure, a timeout and a cancel. `Grade` refuses a path it could not mount safely before it runs
+  and it is always removed, with its unnamed volumes, after a pass, a failure, a timeout and a cancel. `Grade` refuses a path it could not mount safely before it runs
   anything, and a `podman run` that exits 125, 126 or 127 is an error, not a result. An empty memory limit and
   zero CPUs mean no limit, for an engine that cannot apply one. `Grade` sets `YGG_SCORE_KEY` (32 hex characters, one per attempt) in
   the container and returns the container's stdout, whole and never mixed with its stderr, up to 32 MiB; over that it kills the process and

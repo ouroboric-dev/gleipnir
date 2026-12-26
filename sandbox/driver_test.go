@@ -18,7 +18,8 @@ const socket = "unix:///mnt/wsl/podman-sockets/podman-machine-default/podman-use
 
 // fakeEngine puts a podman, a devcontainer and a podman-compose that log what they are asked, in
 // front of the real ones. Which answers they give is set by STUB_* variables, which tests set with
-// t.Setenv.
+// t.Setenv. After podman rm --depend went well, the next list of containers is empty, and the one after it has them again,
+// as if the sandbox had started once more.
 func fakeEngine(t *testing.T) (d *Driver, log string, sp gungnir.SandboxSpec) {
 	t.Helper()
 	bin, work := t.TempDir(), t.TempDir()
@@ -41,10 +42,10 @@ case "$1" in
     [ -z "$STUB_RUN_FLOOD" ] || exec yes
     [ -z "$STUB_RUN_SLEEP" ] || exec sleep "$STUB_RUN_SLEEP"
     exit "${STUB_RUN_EXIT:-0}" ;;
-  rm) exit "${STUB_RM_EXIT:-0}" ;;
+  rm) case "$*" in *--depend*) [ "${STUB_RM_EXIT:-0}" != 0 ] || : > "$STUB_LOG.gone" ;; esac; exit "${STUB_RM_EXIT:-0}" ;;
   pod) case "$2" in exists) exit "${STUB_POD_EXISTS_EXIT:-0}" ;; rm) exit "${STUB_POD_RM_EXIT:-0}" ;; esac; exit 0 ;;
   ps) [ -z "$STUB_PS_SLEEP" ] || exec sleep "$STUB_PS_SLEEP"
-    case "$*" in *service=fw*) echo fw456 ;; *) echo work123; echo fw456 ;; esac; exit 0 ;;
+    case "$*" in *service=fw*) echo fw456 ;; *) [ ! -e "$STUB_LOG.gone" ] || { rm "$STUB_LOG.gone"; exit 0; }; echo work123; echo fw456 ;; esac; exit 0 ;;
   exec)
     case "$*" in
       *"test -f /run/ygg-fw/ready"*) exit "${STUB_READY_EXIT:-0}" ;;
@@ -138,7 +139,7 @@ func TestUpRefusesANetworkThatIsNotClosed(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "isn't closing") {
 		t.Fatalf("Up() = %v, want a refusal: the network is open", err)
 	}
-	if !strings.Contains(logOf(t, log), "podman rm -f -t 2 --depend work123 fw456") {
+	if !strings.Contains(logOf(t, log), "podman rm -f -v -t 2 --depend work123 fw456") {
 		t.Error("a sandbox that failed its check was left running")
 	}
 	t.Setenv("STUB_PROBE_EXIT", "127")
@@ -300,7 +301,7 @@ func TestDownRemovesByLabelAndRepeats(t *testing.T) {
 		}
 	}
 	got := logOf(t, log)
-	if strings.Count(got, "podman rm -f -t 2 --depend work123 fw456") != 2 || !strings.Contains(got, "network rm -f "+env.Project+"_default") {
+	if strings.Count(got, "podman rm -f -v -t 2 --depend work123 fw456") != 2 || !strings.Contains(got, "network rm -f "+env.Project+"_default") {
 		t.Errorf("Down didn't remove the containers and the network:\n%s", got)
 	}
 	if !strings.Contains(got, "network rm -f "+env.Project+"_"+ServicesNetwork) {
@@ -342,7 +343,7 @@ func TestDownRemovesThePodWithItsContainersFirst(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := logOf(t, log)
-	pod, label := strings.Index(got, "podman pod rm -f -t 2 pod_"+env.Project+"\n"), strings.Index(got, "podman rm -f -t 2 --depend")
+	pod, label := strings.Index(got, "podman pod rm -f -t 2 pod_"+env.Project+"\n"), strings.Index(got, "podman rm -f -v -t 2 --depend")
 	if pod < 0 || label < 0 || pod > label {
 		t.Errorf("Down didn't remove the pod, by force, before the containers it finds by label:\n%s", got)
 	}
@@ -369,7 +370,7 @@ func TestDownReportsAPodThatWillNotGo(t *testing.T) {
 	// The rest of the cleanup still runs past the pod that would not go.
 	got := logOf(t, log)
 	pod := strings.Index(got, "podman pod rm -f -t 2 pod_"+env.Project+"\n")
-	label, net := strings.Index(got, "podman rm -f -t 2 --depend work123 fw456"), strings.Index(got, "podman network rm -f "+env.Project+"_default")
+	label, net := strings.Index(got, "podman rm -f -v -t 2 --depend work123 fw456"), strings.Index(got, "podman network rm -f "+env.Project+"_default")
 	if pod < 0 || label < pod || net < pod {
 		t.Errorf("Down stopped at the pod that would not go; want the containers by label and the network removed after it:\n%s", got)
 	}
@@ -450,8 +451,9 @@ case "$1" in
  {"Id":"aaa","State":"exited","Labels":{"dev.ouroboric.ygg.run":"20261015-090000-ffffff","dev.ouroboric.ygg.leaf":"repos/api","com.docker.compose.project":"ygg-p0"}}]
 JSON
       ;;
-      *) echo aaa ;;
+      *) [ -e "$STUB_LOG.gone" ] || echo aaa ;;
     esac ;;
+  rm) : > "$STUB_LOG.gone" ;;
 esac
 exit 0
 `), 0o755)
@@ -463,7 +465,7 @@ exit 0
 	if err := d.StopLeftover(context.Background(), ls[1]); err != nil {
 		t.Fatal(err)
 	}
-	if got := logOf(t, log); !strings.Contains(got, "label=com.docker.compose.project=ygg-p1") || !strings.Contains(got, "podman rm -f -t 2 --depend aaa") {
+	if got := logOf(t, log); !strings.Contains(got, "label=com.docker.compose.project=ygg-p1") || !strings.Contains(got, "podman rm -f -v -t 2 --depend aaa") {
 		t.Errorf("StopLeftover didn't remove the project's containers:\n%s", got)
 	}
 }
@@ -504,7 +506,7 @@ func TestUpGivesUpOnADevcontainerThatHangs(t *testing.T) {
 	if err == nil || time.Since(began) > 10*time.Second {
 		t.Errorf("Up() = %v after %v; want a timeout, promptly", err, time.Since(began))
 	}
-	if !strings.Contains(logOf(t, log), "podman rm -f -t 2") {
+	if !strings.Contains(logOf(t, log), "podman rm -f -v -t 2") {
 		t.Error("a start that timed out was not cleaned up")
 	}
 }
@@ -538,7 +540,7 @@ func TestUpRetriesAHungDevcontainerOnce(t *testing.T) {
 	if n := upCalls(t, log); n != 2 {
 		t.Errorf("devcontainer up ran %d times; want 2", n)
 	}
-	if !strings.Contains(logOf(t, log), "podman rm -f -t 2") {
+	if !strings.Contains(logOf(t, log), "podman rm -f -v -t 2") {
 		t.Error("the hung attempt was not cleaned up before the retry")
 	}
 }
@@ -570,7 +572,7 @@ func TestUpRetriesAnOCIRuntimeErrorOnce(t *testing.T) {
 	if n := upCalls(t, log); n != 2 {
 		t.Errorf("devcontainer up ran %d times; want 2", n)
 	}
-	if !strings.Contains(logOf(t, log), "podman rm -f -t 2") {
+	if !strings.Contains(logOf(t, log), "podman rm -f -v -t 2") {
 		t.Error("the failed attempt was not cleaned up before the retry")
 	}
 }
@@ -641,7 +643,7 @@ func TestUpRefusesAProbeThatCouldNotRun(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "couldn't run") {
 		t.Fatalf("Up() = %v, want a refusal: the closed-network check could not run", err)
 	}
-	if !strings.Contains(logOf(t, log), "podman rm -f -t 2 --depend work123 fw456") {
+	if !strings.Contains(logOf(t, log), "podman rm -f -v -t 2 --depend work123 fw456") {
 		t.Error("a sandbox that failed its check was left running")
 	}
 	t.Setenv("STUB_PROBE_EXIT", "124") // timeout's own status for a connect that was dropped: closed
