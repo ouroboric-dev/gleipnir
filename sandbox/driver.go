@@ -389,11 +389,17 @@ func sortedEnv(m map[string]string) []string {
 	return ks
 }
 
+// EndTimeout is how long the engine has to end what ygg started: the processes of a work container after a
+// command, and a gateway's container. A starved host takes far longer than a quiet one, and what cannot be shown to be
+// ended fails the run, a session that had finished too. So the limit is long, and it is waited out only by an engine
+// that does not answer.
+const EndTimeout = time.Minute
+
 // killAll kills every process in the work container but its first (which holds the container
 // up) and the kill's own shell. Every process there runs as the operator, so kill -1 reaches them
 // all. It kills again until no process is left but zombies, which the first process never reaps.
 func (d *Driver) killAll(env gungnir.Env) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), EndTimeout)
 	defer cancel()
 	_, err := d.run(ctx, d.Podman, "exec", env.Container, "sh", "-c", killScript)
 	return err
