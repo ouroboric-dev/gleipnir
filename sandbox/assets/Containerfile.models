@@ -13,7 +13,7 @@ ARG GO_IMAGE=docker.io/library/golang:1.26.12-bookworm@sha256:3b99e9aac875be108f
 
 FROM ${CUDA_DEVEL_IMAGE} AS llama
 ARG CUDA_ARCH=89
-ARG LLAMA_CPP_COMMIT=a1b437e1217a3452d2dcfd073f135da3ca791fa6
+ARG LLAMA_CPP_COMMIT=9835ebd03ce75497e8c6ab04397d1ef4a5c47ebe
 # BUILD_JOBS is the number of compile jobs; empty uses every core. It never reaches the image, so it is not in the tag.
 ARG BUILD_JOBS=
 RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates cmake build-essential \
