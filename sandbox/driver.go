@@ -439,20 +439,22 @@ done
 echo "processes are still running in the sandbox" >&2
 exit 1`
 
-// Down removes the sandbox's pod, its containers with their unnamed volumes, and its networks, and it is safe to call twice. The pod
-// is the one compose named for the project (pod_ plus the project), which compose leaves behind when the
-// containers go (backlog B-138); no pod is no error. Down removes it first, by force, with the containers
+// Down removes the sandbox's pod, its containers with their unnamed volumes, and its networks, and it is safe to call twice. There is
+// a pod (pod_ plus the project) when podman-compose starts the sandbox, which leaves it behind when the containers go
+// (backlog B-138), and none when "podman compose", which the devcontainer CLI asks for first, runs Docker's compose program;
+// no pod is no error. Down removes the pod first, by force, with the containers
 // in it: podman rm --depend can name a service as removed and leave it running when two of its dependents
 // also depend on each other, as fw and work do (backlog B-206); the pod's removal orders its containers
 // from the pod's own graph. The name is the project's, so the force reaches this sandbox's containers
 // alone. Then Down finds the containers left by label, so it works for a sandbox this process never
 // started or whose containers are in no pod.
 //
-// A service's image can declare a volume, for which podman makes an unnamed one. Podman removes it with the pod
-// or with rm -v, but not when the pod's removal fails after that container went, and it tells its own log alone
-// when it can't. An unnamed volume has no label, so Down asks for them while their containers are there, and
-// removes by name those that are left at the end. It never uses force there: a volume that a container still
-// mounts stays, and is an error. A volume with a name is never removed.
+// A service's image can declare a volume, for which podman makes an unnamed one. Without a pod, rm without -v leaves
+// it, so Down says rm -v. With one, podman removes it with the pod, but not when that fails after the container
+// went, and podman tells its own log alone when it can't. An unnamed volume has no label, so Down asks for them
+// while their containers are there, and removes by name those that are left at the end. It never uses force there.
+// A volume with a name is never removed. One that stays, or that Down could not ask for, is a *VolumeLeftError
+// (OnlyVolumesLeft); when one stays, Down looks once more for the containers, and one that is there is another error.
 func (d *Driver) Down(ctx context.Context, env gungnir.Env) error {
 	if env.Project == "" {
 		return errors.New("no sandbox project to stop")
@@ -467,7 +469,7 @@ func (d *Driver) Down(ctx context.Context, env gungnir.Env) error {
 	var errs []error
 	volumes, err := d.unnamedVolumes(ctx, env.Project)
 	if err != nil {
-		errs = append(errs, fmt.Errorf("the unnamed volumes of %s can't be listed, so one may be left: %w", env.Project, err))
+		errs = append(errs, &VolumeLeftError{fmt.Errorf("the unnamed volumes of %s can't be listed, so one may be left: %w", env.Project, err)})
 	}
 	if err := d.removePod(ctx, env.Project, true); err != nil {
 		errs = append(errs, err)
@@ -481,9 +483,17 @@ func (d *Driver) Down(ctx context.Context, env gungnir.Env) error {
 			errs = append(errs, err)
 		}
 	}
+	stays := false
 	for _, v := range volumes {
 		if err := d.removeVolume(ctx, v); err != nil {
+			errs, stays = append(errs, &VolumeLeftError{err}), true
+		}
+	}
+	if stays {
+		if ids, err := d.containersOf(ctx, env.Project); err != nil {
 			errs = append(errs, err)
+		} else if len(ids) > 0 {
+			errs = append(errs, fmt.Errorf("containers of %s are still there: %s", env.Project, strings.Join(ids, " ")))
 		}
 	}
 	for _, n := range []string{"default", ServicesNetwork} {

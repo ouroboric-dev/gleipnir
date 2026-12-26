@@ -200,13 +200,17 @@ The harness: agent adapters, the devcontainer sandbox driver, policies and the c
   (`schema/testdata/scenarios`, read through the module, with each fixture's own `contract.yaml` in place of
   `answer/contract.yaml`) through both readers with and without each list, and many generated files through the port's
   section of the script alone, which must give the same scenarios and the same list of problems.
-- Tears a sandbox down with `Down`: it removes the compose pod (`pod_` plus the project, which compose leaves
-  behind and `podman pod prune` keeps while it is Created; no pod is no error) by force, with its containers
+- Tears a sandbox down with `Down`: it removes the compose pod (`pod_` plus the project, which podman-compose makes
+  and leaves behind, and `podman pod prune` keeps while it is Created; Docker's compose program makes none, and no
+  pod is no error) by force, with its containers
   and their unnamed volumes, then the containers left by label (`rm -v`), then the unnamed volumes that are
   still there, then the networks. The pod goes first
   because `podman rm --depend` can report a running service as removed and leave it in the pod. An unnamed
   volume has no label, so `Down` lists those of its own containers before it removes anything. A volume with
-  a name, or one that another container mounts, is never removed, and one that stays is an error.
+  a name, or one that another container mounts, is never removed. One that stays, or a list that `Down` could
+  not get, is a `VolumeLeftError` in the joined error. `OnlyVolumesLeft` says whether nothing else went wrong: the
+  containers are gone then, so a caller warns and goes on. When a volume stays, `Down` looks again for the
+  containers, and one that is still there is an error of the ordinary kind.
   `PodLeftovers` lists the factory's pods that hold no container, for `ygg doctor`, and `RemovePod` removes
   one, without force; `RunPrefix` ties a pod's project to a run id.
 - Builds a realm's stack from the realm's build context (`BuildStack`, for `ygg sandbox build`): only

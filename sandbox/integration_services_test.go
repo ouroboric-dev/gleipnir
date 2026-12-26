@@ -367,13 +367,14 @@ func TestSandboxDownRemovesUnnamedVolumes(t *testing.T) {
 	}
 	must("build", "--pull=never", "-t", image, "-f", file, filepath.Dir(file))
 	t.Cleanup(func() { d.run(context.Background(), d.Podman, "rmi", image) })
+	pinned := must("image", "inspect", "--format", "{{index .RepoDigests 0}}", image) // a service names its image by digest
 	must("volume", "create", named)
 	t.Cleanup(func() { d.run(context.Background(), d.Podman, "volume", "rm", named) })
 
 	const port = 7000
 	spec := itTree(t, tree)
 	spec.Run = "vol-" + id
-	spec.Services = []gungnir.Service{{Name: "svc", Image: image, Ports: []int{port},
+	spec.Services = []gungnir.Service{{Name: "svc", Image: pinned, Ports: []int{port},
 		Command: []string{"node", "-e", `process.on("SIGTERM", () => process.exit(0)); require("http").createServer((q, r) => r.end("svc\n")).listen(` + strconv.Itoa(port) + `)`}}}
 	env, err := d.Up(ctx, spec)
 	if err != nil {

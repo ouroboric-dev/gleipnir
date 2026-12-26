@@ -2,6 +2,8 @@ package sandbox
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -40,7 +42,7 @@ case "$1 $2" in
   "volume rm") [ "$STUB_VOLUME_STAYS" != "$3" ] || { echo "no space for $3" >&2; exit 125; }
     ! used "$3" || { echo "volume $3 is being used" >&2; exit 2; }; rm "volumes/$3" ;;
   "rm "*) [ -z "$STUB_RM_EXIT" ] || exit "$STUB_RM_EXIT"
-    with=; for a in "$@"; do [ "$a" = -v ] && with=v; [ -e "containers/$a" ] && take "$a" $with; done; exit 0 ;;
+    with=; for a in "$@"; do [ "$a" = -v ] && with=v; [ -e "containers/$a" ] && [ "$STUB_RM_LEAVES" != "$a" ] && take "$a" $with; done; exit 0 ;;
 esac
 `
 
@@ -193,5 +195,54 @@ func TestDownSaysThatItCannotTellWhetherThereIsAPod(t *testing.T) {
 	}
 	if got := left("containers"); !slices.Equal(got, []string{"other"}) {
 		t.Errorf("the containers left are %v", got)
+	}
+}
+
+// A caller can tell a volume that stays from every other failure: OnlyVolumesLeft is true when nothing else went wrong.
+func TestOnlyVolumesLeft(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		env  map[string]string
+		only bool
+		says string
+	}{
+		{"a volume stays", map[string]string{"STUB_POD": "none", "STUB_VOLUME_STAYS": "aaa"}, true, "volume rm aaa"},
+		{"the volumes can't be listed", map[string]string{"STUB_POD": "none", "STUB_INSPECT_EXIT": "125"}, true, "can't be listed"},
+		{"a volume stays and the pod does too", map[string]string{"STUB_POD": "half", "STUB_VOLUME_STAYS": "aaa"}, false, "volume rm aaa"},
+		{"the containers stay with their volumes", map[string]string{"STUB_POD": "none", "STUB_RM_EXIT": "125"}, false, "podman rm -f -v"},
+		{"podman says that a container went, and it did not", map[string]string{"STUB_POD": "none", "STUB_RM_LEAVES": "postgres"}, false, "still there"},
+		{"nothing stays", map[string]string{"STUB_POD": "none"}, false, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			d, env, _, _ := volumesOf(t)
+			for k, v := range c.env {
+				t.Setenv(k, v)
+			}
+			err := d.Down(context.Background(), env)
+			if got := OnlyVolumesLeft(err); got != c.only {
+				t.Errorf("OnlyVolumesLeft(%v) = %v", err, got)
+			}
+			if (err == nil) != (c.says == "") || err != nil && !strings.Contains(err.Error(), c.says) {
+				t.Errorf("Down() = %v, want %q", err, c.says)
+			}
+		})
+	}
+
+	left, other := &VolumeLeftError{errors.New("a volume")}, errors.New("another")
+	for _, c := range []struct {
+		err  error
+		only bool
+	}{
+		{nil, false},
+		{other, false},
+		{left, true},
+		{errors.Join(left, left), true},
+		{errors.Join(left, errors.Join(left, other)), false},
+		{fmt.Errorf("stopping it: %w", errors.Join(left)), true},
+		{fmt.Errorf("stopping it: %w", errors.Join(other, left)), false},
+	} {
+		if got := OnlyVolumesLeft(c.err); got != c.only {
+			t.Errorf("OnlyVolumesLeft(%v) = %v", c.err, got)
+		}
 	}
 }
