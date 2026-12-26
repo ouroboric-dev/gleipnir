@@ -38,10 +38,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ouroboric-dev/gleipnir/claudecode"
 	"github.com/ouroboric-dev/gleipnir/sandbox"
 	"github.com/ouroboric-dev/gungnir"
 )
+
+// ClaudeArgs is the adapter's command line (claudecode.Args). integration_args_test.go sets it: the adapter imports
+// this package, so a test inside the package cannot import the adapter.
+var ClaudeArgs func(gungnir.Task) []string
 
 const (
 	gatewayPort = 8443
@@ -505,7 +508,7 @@ git init -q && exec "$@"`
 	for _, e := range env {
 		args = append(args, "-e", e)
 	}
-	args = append(append(args, "--entrypoint", "sh", r.work, "-c", setup, "sh"), claudecode.Args(task)...)
+	args = append(append(args, "--entrypoint", "sh", r.work, "-c", setup, "sh"), ClaudeArgs(task)...)
 	cmd := r.engine.command(r.ctx, args...)
 	cmd.Stdin = strings.NewReader("Do the made-up task of this folder. [session " + name + "]")
 	var out, stderr bytes.Buffer

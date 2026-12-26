@@ -32,6 +32,13 @@ The harness: agent adapters, the devcontainer sandbox driver, policies and the c
 - Guards a `claude-code` session against silence when its role sets `inactivity` (`Agent.Inactivity`). It is off
   unless the role sets it; a pointer to 0 or no value means no guard. The runner applies it, and holds it while a tool
   runs.
+- The `claude-code` adapter holds no credential (change credential-gateway-claude-code). A session's environment has
+  `ANTHROPIC_BASE_URL` with its gateway's address and `CLAUDE_CODE_OAUTH_TOKEN` with its placeholder
+  (`Task.Gateway`), beside the variables that the task allows, and the adapter reads no token. A task without a gateway
+  is refused before anything starts. A task's list may name none of the variables that would bill per token or change
+  who is billed, nor `CLAUDE_CODE_OAUTH_TOKEN`. The adapter names no host for the firewall. It names what a role
+  reaches through the gateway (`Spec.Gateway`): `anthropic`, and the one full name of the role's model by the
+  gateway's lists, so a model that they lack is refused.
 - Reads the script of a `scripted` role from its `options.script`, the path of the script file.
 - The `opencode` adapter names a reasoning effort on every request of a role: `Config.Reasoning` is `low`,
   `medium` or `high`, and unset means `high`. `off` names none, so the model runs on its own default effort;

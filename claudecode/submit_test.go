@@ -43,7 +43,7 @@ func (s *session) Run(_ context.Context, c gungnir.Cmd) (gungnir.ExecResult, err
 func runSession(t *testing.T, s *session, mod func(*gungnir.Task)) (gungnir.Result, error) {
 	t.Helper()
 	tk := gungnir.Task{Role: "reviewer", Node: "review", Attempt: 1, Prompt: "Review it.", Model: "sonnet", Output: "ygg.review/v1",
-		Sandbox: s, TranscriptDir: t.TempDir()}
+		Sandbox: s, Gateway: gw(), TranscriptDir: t.TempDir()}
 	if mod != nil {
 		mod(&tk)
 	}

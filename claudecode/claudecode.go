@@ -1,6 +1,6 @@
 // Package claudecode is the adapter for Claude Code's headless mode, claude -p with stream-json
-// output (spec §5). It runs only in a sandbox. It authenticates with CLAUDE_CODE_OAUTH_TOKEN and
-// nothing else, and starts every session with --setting-sources user --strict-mcp-config, never
+// output (spec §5). It runs only in a sandbox. It holds no credential: a session reaches its provider
+// through the run's gateway with a placeholder (change credential-gateway-claude-code). It starts every session with --setting-sources user --strict-mcp-config, never
 // --bare, which can't use that token (sandbox spike B, decided 2026-10-14).
 package claudecode
 
@@ -26,20 +26,21 @@ import (
 	"github.com/ouroboric-dev/gungnir"
 )
 
-// TokenVar is the one credential the adapter passes to a session.
+// TokenVar is the variable in which Claude Code takes its token. A session gets its gateway's placeholder in it, and
+// ygg takes the token for the gateway from the host's variable of this name; the adapter never reads it.
 const TokenVar = "CLAUDE_CODE_OAUTH_TOKEN"
 
-// refused are variables that would bill per token, or change who is billed: never passed, and a
-// task whose allowlist names one is refused (spec §6.3; sandbox spike B).
-var refused = []string{"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"}
+// addressVar is the variable that gives the session its gateway's address.
+const addressVar = "ANTHROPIC_BASE_URL"
+
+// refused are variables that would bill per token, change who is billed, or hand the session a token or another
+// address: never passed, and a task whose allowlist names one is refused (spec §6.3; sandbox spike B).
+var refused = []string{"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", addressVar, "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY", TokenVar}
 
 // maxStream is the most bytes of a session's output the adapter keeps in memory, and the most it
 // writes to the transcript. A chatty session is an agent failure, not a host that runs out of memory
 // (backlog B-021). A variable so a test can lower it.
 var maxStream = 32 << 20
-
-// Hosts are what the sandbox's firewall must open for a session.
-var Hosts = []string{"api.anthropic.com"}
 
 // Agent is the claude-code adapter.
 type Agent struct {
