@@ -102,13 +102,19 @@ func TestASessionGetsAPlaceholder(t *testing.T) {
 			if len(sb.envs) == 0 || !maps.Equal(sb.envs[0], want) {
 				t.Errorf("the session's environment %v, want %v", sb.envs, want)
 			}
-			// Looked for where it is planted first, so that a search that finds nothing means something.
 			holds := func(s string) bool { return strings.Contains(s, madeUpToken) }
-			if !slices.ContainsFunc(append(slices.Clone(sb.seen), madeUpToken), holds) {
-				t.Fatal("the search does not find a token that is there")
+			found := func() bool {
+				return slices.ContainsFunc(append(slices.Clone(sb.seen), filesIn(t, task.TranscriptDir)...), holds)
 			}
-			if all := append(sb.seen, filesIn(t, task.TranscriptDir)...); slices.ContainsFunc(all, holds) {
+			if found() {
 				t.Errorf("the token is in what the adapter built")
+			}
+			// Planted in a transcript and looked for again, so that a search that finds nothing means something.
+			if err := os.WriteFile(filepath.Join(task.TranscriptDir, "planted.jsonl"), []byte(`{"said":"`+madeUpToken+`"}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if !found() {
+				t.Fatal("the search does not find a token that is in a transcript")
 			}
 			if !slices.Equal(read, []string{"LANG"}) {
 				t.Errorf("the adapter asked the host for %v: only the allowed names, and no token", read)
@@ -141,8 +147,12 @@ func TestNoGatewayNoSession(t *testing.T) {
 }
 
 func TestTheTokenVariableIsRefused(t *testing.T) {
-	for _, name := range []string{"CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL",
-		"CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"} {
+	// By the start of a name, so that a name that a later version of the program reads is refused too.
+	refuse := []string{"CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL",
+		"CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY", "ANTHROPIC_MODEL",
+		"ANTHROPIC_A_NAME_OF_LATER", "CLAUDE_CONFIG_DIR", "CLAUDE_A_NAME_OF_LATER", "OPENROUTER_API_KEY",
+		"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy"}
+	for _, name := range refuse {
 		sb := &everything{stream: okResult + "\n"}
 		gw := madeUpGateway
 		var read []string
@@ -150,6 +160,16 @@ func TestTheTokenVariableIsRefused(t *testing.T) {
 			Sandbox: sb, TranscriptDir: t.TempDir(), Gateway: &gw, EnvAllowlist: []string{name}})
 		if err == nil || !strings.Contains(err.Error(), name) || len(sb.seen) != 0 || len(read) != 0 {
 			t.Errorf("an allowlist with %s: %v; ran %v, read %v", name, err, sb.seen, read)
+		}
+	}
+	// A name that only holds one of those words is passed.
+	for _, name := range []string{"LANG", "MY_ANTHROPIC_KEY", "CLAUDEX", "PROXY_MODE"} {
+		sb := &everything{stream: okResult + "\n"}
+		gw := madeUpGateway
+		var read []string
+		if _, err := hostWithAToken(&read).Run(context.Background(), gungnir.Task{Node: "build", Attempt: 1, Prompt: "x", Model: "sonnet",
+			Sandbox: sb, TranscriptDir: t.TempDir(), Gateway: &gw, EnvAllowlist: []string{name}}); err != nil {
+			t.Errorf("an allowlist with %s: %v", name, err)
 		}
 	}
 }

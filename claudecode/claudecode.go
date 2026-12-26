@@ -34,9 +34,17 @@ const TokenVar = "CLAUDE_CODE_OAUTH_TOKEN"
 // addressVar is the variable that gives the session its gateway's address.
 const addressVar = "ANTHROPIC_BASE_URL"
 
-// refused are variables that would bill per token, change who is billed, or hand the session a token or another
-// address: never passed, and a task whose allowlist names one is refused (spec §6.3; sandbox spike B).
-var refused = []string{"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", addressVar, "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY", TokenVar}
+// refused says whether a variable is one that no session is passed, and that a task's list may not name: one that
+// begins with ANTHROPIC_ or CLAUDE_, which the program reads for what it is billed to, where it goes and what it sends;
+// the key of OpenRouter; and a proxy's variable (spec §6.3; sandbox spike B). The names are taken by their start, not
+// from a list, which a move of the program's version would leave behind.
+func refused(name string) bool {
+	switch strings.ToUpper(name) {
+	case "OPENROUTER_API_KEY", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY":
+		return true
+	}
+	return strings.HasPrefix(name, "ANTHROPIC_") || strings.HasPrefix(name, "CLAUDE_")
+}
 
 // maxStream is the most bytes of a session's output the adapter keeps in memory, and the most it
 // writes to the transcript. A chatty session is an agent failure, not a host that runs out of memory

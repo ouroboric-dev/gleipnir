@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"slices"
 	"strings"
 
 	"github.com/ouroboric-dev/gleipnir/failure"
@@ -48,7 +47,7 @@ func (d *driver) Command(t gungnir.Task) (runner.Command, error) {
 	}
 	env := map[string]string{}
 	for _, k := range t.EnvAllowlist {
-		if slices.Contains(refused, k) {
+		if refused(k) {
 			return runner.Command{}, fmt.Errorf("claude-code: %s is never passed to a session: it would bill per token, change who is billed or hand the session a credential", k)
 		}
 		if v := d.a.getenv(k); v != "" {
