@@ -49,7 +49,7 @@ case "$1" in
     case "$*" in
       *"test -f /run/ygg-fw/ready"*) exit "${STUB_READY_EXIT:-0}" ;;
       *"/dev/tcp/1.1.1.1/443"*) exit "${STUB_PROBE_EXIT:-124}" ;;
-      *"kill -KILL -1"*) exit "${STUB_KILL_EXIT:-0}" ;;
+      *"kill -KILL -1"*) [ -z "$STUB_KILL_SLEEP" ] || exec sleep "$STUB_KILL_SLEEP"; exit "${STUB_KILL_EXIT:-0}" ;;
       *"find /home/ygg"*) exit "${STUB_HOME_EXIT:-0}" ;;
     esac
     [ -z "$STUB_EXEC_SLEEP" ] || exec sleep "$STUB_EXEC_SLEEP"
@@ -231,6 +231,23 @@ func TestNothingACommandStartedSurvivesItsExec(t *testing.T) {
 	t.Setenv("STUB_KILL_EXIT", "1")
 	if _, err := d.Exec(context.Background(), env, gungnir.Cmd{Argv: []string{"go", "test"}}); err == nil {
 		t.Error("Exec() succeeded though processes it started may still run")
+	}
+}
+
+// A starved host answers slowly: a kill that takes longer than a quiet engine ever does is waited for, so that a
+// session which finished does not fail because the machine is busy.
+func TestASlowKillIsWaitedFor(t *testing.T) {
+	d, _, sp := fakeEngine(t)
+	env, err := d.Up(context.Background(), sp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("STUB_KILL_SLEEP", "17")
+	if _, err := d.Exec(context.Background(), env, gungnir.Cmd{Argv: []string{"go", "test"}}); err != nil {
+		t.Errorf("Exec() = %v; want the slow kill waited for", err)
+	}
+	if EndTimeout != time.Minute {
+		t.Errorf("EndTimeout = %v, want a minute", EndTimeout)
 	}
 }
 
