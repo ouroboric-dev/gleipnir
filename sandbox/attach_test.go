@@ -40,13 +40,14 @@ func TestPaidSessionsRunOnlyWhenTheOperatorAsks(t *testing.T) {
 	}
 }
 
-func TestBothCredentialsAreNamedBeforeAnythingStarts(t *testing.T) {
+func TestTheCredentialIsNamedBeforeAnythingStarts(t *testing.T) {
+	// The proof asks for the key of the sessions that it pays for, and for no other: the claude session is left out.
 	got := missingCredentials(getenvOf(nil))
-	if !slices.Equal(got, []string{opencode.KeyVar, claudecode.TokenVar}) {
+	if !slices.Equal(got, []string{opencode.KeyVar}) {
 		t.Errorf("missing = %v", got)
 	}
-	if got := missingCredentials(getenvOf(map[string]string{opencode.KeyVar: "a", claudecode.TokenVar: "b"})); len(got) != 0 {
-		t.Errorf("missing with both set = %v", got)
+	if got := missingCredentials(getenvOf(map[string]string{opencode.KeyVar: "a"})); len(got) != 0 {
+		t.Errorf("missing with it set = %v", got)
 	}
 }
 

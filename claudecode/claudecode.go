@@ -1,7 +1,8 @@
 // Package claudecode is the adapter for Claude Code's headless mode, claude -p with stream-json
 // output (spec §5). It runs only in a sandbox. It holds no credential: a session reaches its provider
-// through the run's gateway with a placeholder (change credential-gateway-claude-code). It starts every session with --setting-sources user --strict-mcp-config, never
-// --bare, which can't use that token (sandbox spike B, decided 2026-10-14).
+// through the run's gateway with a placeholder (change credential-gateway-claude-code). It starts
+// every session with --setting-sources user --strict-mcp-config, never --bare, which can't use a
+// subscription's OAuth token, the kind that the gateway holds (sandbox spike B, decided 2026-10-14).
 package claudecode
 
 import (

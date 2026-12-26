@@ -51,7 +51,7 @@ func paidSkip(getenv func(string) string) string {
 // missingCredentials names the credential variables that are not set. It never returns a value.
 func missingCredentials(getenv func(string) string) []string {
 	var missing []string
-	for _, name := range []string{opencode.KeyVar, claudecode.TokenVar} {
+	for _, name := range []string{opencode.KeyVar} {
 		if getenv(name) == "" {
 			missing = append(missing, name)
 		}

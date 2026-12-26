@@ -7,7 +7,7 @@ package sandbox
 // worst case paidPlan keeps, with what the first run spent, under $0.10. It is skipped unless the operator asks with YGG_PAID_SESSIONS=yes.
 //
 // It needs the engine variables of TestSandboxDriverOnARealEngine (see integration_test.go) and, in its own
-// environment, OPENROUTER_API_KEY and CLAUDE_CODE_OAUTH_TOKEN, which the adapters hand to the one command of a
+// environment, OPENROUTER_API_KEY, which the adapter hands to the one command of a
 // session. It builds the images on the first run. Then run:
 //
 //	YGG_PAID_SESSIONS=yes go test -tags sandbox -run '^TestAnAttachedImageReachesTheModel$' -count=1 -v -timeout 40m ./sandbox
