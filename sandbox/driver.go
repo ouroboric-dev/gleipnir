@@ -454,7 +454,10 @@ exit 1`
 // went, and podman tells its own log alone when it can't. An unnamed volume has no label, so Down asks for them
 // while their containers are there, and removes by name those that are left at the end. It never uses force there.
 // A volume with a name is never removed. One that stays, or that Down could not ask for, is a *VolumeLeftError
-// (OnlyVolumesLeft); when one stays, Down looks once more for the containers, and one that is there is another error.
+// (OnlyVolumesLeft).
+//
+// Podman can say that it removed a container that is still there, so Down looks once more after rm: a container that
+// is left is an error, whatever else happened. No answer to one of its questions is an error too, and never a no.
 func (d *Driver) Down(ctx context.Context, env gungnir.Env) error {
 	if env.Project == "" {
 		return errors.New("no sandbox project to stop")
@@ -482,25 +485,24 @@ func (d *Driver) Down(ctx context.Context, env gungnir.Env) error {
 		if _, err := d.run(ctx, d.Podman, append([]string{"rm", "-f", "-v", "-t", "2", "--depend"}, ids...)...); err != nil {
 			errs = append(errs, err)
 		}
-	}
-	stays := false
-	for _, v := range volumes {
-		if err := d.removeVolume(ctx, v); err != nil {
-			errs, stays = append(errs, &VolumeLeftError{err}), true
-		}
-	}
-	if stays {
 		if ids, err := d.containersOf(ctx, env.Project); err != nil {
 			errs = append(errs, err)
 		} else if len(ids) > 0 {
 			errs = append(errs, fmt.Errorf("containers of %s are still there: %s", env.Project, strings.Join(ids, " ")))
 		}
 	}
+	for _, v := range volumes {
+		if err := d.removeVolume(ctx, v); err != nil {
+			errs = append(errs, &VolumeLeftError{err})
+		}
+	}
 	for _, n := range []string{"default", ServicesNetwork} {
-		if _, err := d.run(ctx, d.Podman, "network", "exists", env.Project+"_"+n); err == nil {
-			if _, err := d.run(ctx, d.Podman, "network", "rm", "-f", env.Project+"_"+n); err != nil {
-				errs = append(errs, err)
-			}
+		there, err := d.exists(ctx, "network", env.Project+"_"+n)
+		if there {
+			_, err = d.run(ctx, d.Podman, "network", "rm", "-f", env.Project+"_"+n)
+		}
+		if err != nil {
+			errs = append(errs, err)
 		}
 	}
 	return errors.Join(errs...)
@@ -537,7 +539,7 @@ func (d *Driver) unnamedVolumes(ctx context.Context, project string) ([]string, 
 	}
 	var unnamed []string
 	for line := range strings.Lines(string(out)) {
-		if name, ok := strings.CutPrefix(strings.TrimSpace(line), "true "); ok {
+		if name, ok := strings.CutPrefix(strings.TrimSpace(line), "true "); ok && slices.Contains(mounted, name) { // only what was asked for
 			unnamed = append(unnamed, name)
 		}
 	}

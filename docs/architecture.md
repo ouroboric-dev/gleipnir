@@ -209,8 +209,9 @@ The harness: agent adapters, the devcontainer sandbox driver, policies and the c
   volume has no label, so `Down` lists those of its own containers before it removes anything. A volume with
   a name, or one that another container mounts, is never removed. One that stays, or a list that `Down` could
   not get, is a `VolumeLeftError` in the joined error. `OnlyVolumesLeft` says whether nothing else went wrong: the
-  containers are gone then, so a caller warns and goes on. When a volume stays, `Down` looks again for the
-  containers, and one that is still there is an error of the ordinary kind.
+  containers are gone then, so a caller warns and goes on. `Down` looks once more for the containers after `rm`,
+  which can name one as removed that is not: one that is still there is an error of the ordinary kind, and so is a
+  question about a pod or a network that the engine does not answer.
   `PodLeftovers` lists the factory's pods that hold no container, for `ygg doctor`, and `RemovePod` removes
   one, without force; `RunPrefix` ties a pod's project to a run id.
 - Builds a realm's stack from the realm's build context (`BuildStack`, for `ygg sandbox build`): only

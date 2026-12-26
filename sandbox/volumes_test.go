@@ -37,7 +37,9 @@ case "$1 $2" in
   "ps -a") for a in "$@"; do case "$a" in label=com.docker.compose.project=*) of "${a##*=}" ;; esac; done ;;
   "container inspect") [ -z "$STUB_INSPECT_EXIT" ] || exit "$STUB_INSPECT_EXIT"
     shift 4; for c in "$@"; do sed 1d "containers/$c" || exit 125; done ;;
-  "volume inspect") shift 4; for v in "$@"; do echo "$(cat "volumes/$v") $v"; done ;;
+  "volume inspect") format=$4; shift 4; for v in "$@" $STUB_INSPECT_ADDS; do
+      echo "$format" | sed "s/{{\.Anonymous}}/$(cat "volumes/$v")/; s/{{\.Name}}/$v/"; done ;;
+  "network exists") exit "${STUB_NETWORK_EXISTS_EXIT:-0}" ;;
   "volume exists") [ -e "volumes/$3" ] ;;
   "volume rm") [ "$STUB_VOLUME_STAYS" != "$3" ] || { echo "no space for $3" >&2; exit 125; }
     ! used "$3" || { echo "volume $3 is being used" >&2; exit 2; }; rm "volumes/$3" ;;
@@ -211,6 +213,10 @@ func TestOnlyVolumesLeft(t *testing.T) {
 		{"a volume stays and the pod does too", map[string]string{"STUB_POD": "half", "STUB_VOLUME_STAYS": "aaa"}, false, "volume rm aaa"},
 		{"the containers stay with their volumes", map[string]string{"STUB_POD": "none", "STUB_RM_EXIT": "125"}, false, "podman rm -f -v"},
 		{"podman says that a container went, and it did not", map[string]string{"STUB_POD": "none", "STUB_RM_LEAVES": "postgres"}, false, "still there"},
+		{"the same, and the volumes can't be listed", map[string]string{"STUB_POD": "none", "STUB_INSPECT_EXIT": "125", "STUB_RM_LEAVES": "postgres"}, false, "still there"},
+		{"the same, and no volume stays", map[string]string{"STUB_POD": "none", "STUB_RM_LEAVES": "work"}, false, "still there"},
+		{"podman can't tell whether there is a network", map[string]string{"STUB_NETWORK_EXISTS_EXIT": "125"}, false, "network exists"},
+		{"there is no network", map[string]string{"STUB_NETWORK_EXISTS_EXIT": "1"}, false, ""},
 		{"nothing stays", map[string]string{"STUB_POD": "none"}, false, ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -244,5 +250,17 @@ func TestOnlyVolumesLeft(t *testing.T) {
 		if got := OnlyVolumesLeft(c.err); got != c.only {
 			t.Errorf("OnlyVolumesLeft(%v) = %v", c.err, got)
 		}
+	}
+}
+
+// Down removes only volumes that it asked for, whatever the answer holds.
+func TestDownTakesNoVolumeThatItDidNotAskFor(t *testing.T) {
+	d, env, _, left := volumesOf(t)
+	t.Setenv("STUB_INSPECT_ADDS", "ddd")
+	if err := d.Down(context.Background(), env); err != nil {
+		t.Fatal(err)
+	}
+	if got := left("volumes"); !slices.Equal(got, notItsOwn) {
+		t.Errorf("the volumes left are %v, want %v", got, notItsOwn)
 	}
 }

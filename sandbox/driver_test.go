@@ -18,7 +18,8 @@ const socket = "unix:///mnt/wsl/podman-sockets/podman-machine-default/podman-use
 
 // fakeEngine puts a podman, a devcontainer and a podman-compose that log what they are asked, in
 // front of the real ones. Which answers they give is set by STUB_* variables, which tests set with
-// t.Setenv.
+// t.Setenv. After podman rm --depend went well, the next list of containers is empty, and the one after it has them again,
+// as if the sandbox had started once more.
 func fakeEngine(t *testing.T) (d *Driver, log string, sp gungnir.SandboxSpec) {
 	t.Helper()
 	bin, work := t.TempDir(), t.TempDir()
@@ -41,10 +42,10 @@ case "$1" in
     [ -z "$STUB_RUN_FLOOD" ] || exec yes
     [ -z "$STUB_RUN_SLEEP" ] || exec sleep "$STUB_RUN_SLEEP"
     exit "${STUB_RUN_EXIT:-0}" ;;
-  rm) exit "${STUB_RM_EXIT:-0}" ;;
+  rm) case "$*" in *--depend*) [ "${STUB_RM_EXIT:-0}" != 0 ] || : > "$STUB_LOG.gone" ;; esac; exit "${STUB_RM_EXIT:-0}" ;;
   pod) case "$2" in exists) exit "${STUB_POD_EXISTS_EXIT:-0}" ;; rm) exit "${STUB_POD_RM_EXIT:-0}" ;; esac; exit 0 ;;
   ps) [ -z "$STUB_PS_SLEEP" ] || exec sleep "$STUB_PS_SLEEP"
-    case "$*" in *service=fw*) echo fw456 ;; *) echo work123; echo fw456 ;; esac; exit 0 ;;
+    case "$*" in *service=fw*) echo fw456 ;; *) [ ! -e "$STUB_LOG.gone" ] || { rm "$STUB_LOG.gone"; exit 0; }; echo work123; echo fw456 ;; esac; exit 0 ;;
   exec)
     case "$*" in
       *"test -f /run/ygg-fw/ready"*) exit "${STUB_READY_EXIT:-0}" ;;
@@ -450,8 +451,9 @@ case "$1" in
  {"Id":"aaa","State":"exited","Labels":{"dev.ouroboric.ygg.run":"20261015-090000-ffffff","dev.ouroboric.ygg.leaf":"repos/api","com.docker.compose.project":"ygg-p0"}}]
 JSON
       ;;
-      *) echo aaa ;;
+      *) [ -e "$STUB_LOG.gone" ] || echo aaa ;;
     esac ;;
+  rm) : > "$STUB_LOG.gone" ;;
 esac
 exit 0
 `), 0o755)
