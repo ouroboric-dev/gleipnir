@@ -1,7 +1,8 @@
 // The stand-in provider of integration_test.go: TLS under the provider's name with the test's own certificate, on the
 // port of STANDIN_PORT, with made-up answers that drive each session through its steps. A session is named in its
 // prompt: "[session <name>]". For each request it says whether the credential was the made-up one, of which it knows
-// the SHA-256 alone, and whether a placeholder reached it. Standard library only.
+// the SHA-256 alone, and whether a placeholder reached it. For a request with pictures it says the SHA-256 of each
+// picture's bytes. Standard library only.
 'use strict';
 const https = require('https'), fs = require('fs'), crypto = require('crypto');
 const W = '/tmp/w/';
@@ -30,6 +31,9 @@ https.createServer({ key: fs.readFileSync('/key.pem'), cert: fs.readFileSync('/c
     if (!good) return json(401, { type: 'error', error: { type: 'authentication_error', message: 'made up' } });
     let j;
     try { j = JSON.parse(raw); } catch { return json(400, { type: 'error', error: { type: 'invalid_request_error', message: 'made up' } }); }
+    const pictures = (j.messages || []).flatMap((m) => (Array.isArray(m.content) ? m.content : []))
+      .filter((b) => b.type === 'image' && b.source).map((b) => crypto.createHash('sha256').update(Buffer.from(b.source.data || '', 'base64')).digest('hex'));
+    if (pictures.length) console.log(JSON.stringify({ session: name, pictures }));
     if (req.url.includes('/count_tokens')) return json(200, { input_tokens: Math.round(raw.length / 4) });
     const summary = /provide your summary/i.test(JSON.stringify((j.messages || []).slice(-2))); // the request to compact
     let step;

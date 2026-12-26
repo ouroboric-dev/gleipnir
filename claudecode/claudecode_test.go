@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -59,9 +60,15 @@ func agent() *Agent {
 	}}
 }
 
+// gw is a session's way to the made-up gateway of gateway_test.go.
+func gw() *gungnir.SessionGateway {
+	g := madeUpGateway
+	return &g
+}
+
 func task(f *fake) gungnir.Task {
 	return gungnir.Task{Role: "implementer", Node: "build", Attempt: 1, Prompt: "Build it.", Model: "sonnet", MaxTurns: 20,
-		Sandbox: f, TranscriptDir: filepath.Join(os.TempDir(), "claudecode-test-"+filepath.Base(os.TempDir()))}
+		Sandbox: f, Gateway: gw(), TranscriptDir: filepath.Join(os.TempDir(), "claudecode-test-"+filepath.Base(os.TempDir()))}
 }
 
 func TestARunReportsUsageFromTheResultEvent(t *testing.T) {
@@ -100,8 +107,8 @@ func TestACommandLineKeepsToThePinnedAuthAndFlags(t *testing.T) {
 	if strings.Contains(argv, "--bare") || strings.Contains(argv, "tok-secret") || strings.Contains(argv, "Build it.") {
 		t.Errorf("argv %q holds --bare, the token or the prompt", argv)
 	}
-	if f.got.Env[TokenVar] != "tok-secret" || len(f.got.Env) != 1 {
-		t.Errorf("env = %v; want only the OAuth token", f.got.Env)
+	if want := map[string]string{addressVar: madeUpGateway.URL, TokenVar: madeUpGateway.Placeholder}; !maps.Equal(f.got.Env, want) {
+		t.Errorf("env = %v; want only the gateway's address and placeholder", f.got.Env)
 	}
 }
 
@@ -164,8 +171,8 @@ func TestTheAdapterNeverRunsOnTheHostOrWithAPerTokenKey(t *testing.T) {
 	}
 	noTok := &Agent{Getenv: func(string) string { return "" }}
 	tk.EnvAllowlist = nil
-	if _, err := noTok.Run(context.Background(), tk); err == nil || !strings.Contains(err.Error(), TokenVar) {
-		t.Errorf("no token: %v", err)
+	if _, err := noTok.Run(context.Background(), tk); err != nil {
+		t.Errorf("a host with no token runs the session all the same: %v", err)
 	}
 }
 

@@ -12,6 +12,9 @@ import (
 	"github.com/santhosh-tekuri/jsonschema/v6"
 )
 
+// optionsName is absolute: the schema library reads a relative name as a URL from the current folder, whose name may not be one.
+const optionsName = "https://github.com/ouroboric-dev/gleipnir/scripted/options.schema.json"
+
 // optionsSchema is the shape of options: for a scripted role: the path of the script, and nothing else.
 var optionsSchema = sync.OnceValue(func() *jsonschema.Schema {
 	doc, err := jsonschema.UnmarshalJSON(strings.NewReader(`{
@@ -24,10 +27,10 @@ var optionsSchema = sync.OnceValue(func() *jsonschema.Schema {
 		panic(err)
 	}
 	c := jsonschema.NewCompiler()
-	if err := c.AddResource("scripted-options.json", doc); err != nil {
+	if err := c.AddResource(optionsName, doc); err != nil {
 		panic(err)
 	}
-	return c.MustCompile("scripted-options.json")
+	return c.MustCompile(optionsName)
 })
 
 // Spec describes the scripted adapter. It is the one adapter that runs outside a sandbox.

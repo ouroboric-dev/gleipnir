@@ -46,7 +46,8 @@
       ],
       "dir": "",
       "env": {
-        "CLAUDE_CODE_OAUTH_TOKEN": "tok-secret"
+        "ANTHROPIC_BASE_URL": "http://ygg-gateway:8443",
+        "CLAUDE_CODE_OAUTH_TOKEN": "made-up-placeholder"
       },
       "stdin": "Build it.",
       "has_deadline": false

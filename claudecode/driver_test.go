@@ -47,7 +47,7 @@ func agentWith(inactivity *time.Duration) *Agent {
 func slowTask(t *testing.T, s gungnir.Runner, timeout time.Duration) gungnir.Task {
 	t.Helper()
 	return gungnir.Task{Role: "implementer", Node: "build", Attempt: 1, Prompt: "Build it.", Model: "sonnet",
-		Sandbox: s, TranscriptDir: t.TempDir(), Timeout: timeout}
+		Sandbox: s, Gateway: gw(), TranscriptDir: t.TempDir(), Timeout: timeout}
 }
 
 const toolUseLine = `{"type":"assistant","message":{"id":"msg_1","role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"go test ./..."}}],"usage":{"input_tokens":4}}}`

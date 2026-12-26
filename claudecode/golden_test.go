@@ -156,7 +156,7 @@ func TestGoldenClaudeCode(t *testing.T) {
 	// are left out here.
 	reviewTask := func(t *testing.T, s gungnir.Runner, mod func(*gungnir.Task)) gungnir.Task {
 		tk := gungnir.Task{Role: "reviewer", Node: "review", Attempt: 1, Prompt: "Review it.", Model: "sonnet", Output: "ygg.review/v1",
-			Sandbox: s, TranscriptDir: t.TempDir()}
+			Sandbox: s, Gateway: gw(), TranscriptDir: t.TempDir()}
 		if mod != nil {
 			mod(&tk)
 		}
