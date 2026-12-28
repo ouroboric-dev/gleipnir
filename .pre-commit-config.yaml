@@ -33,3 +33,8 @@ repos:
     hooks:
       - id: check-standards
         args: [--root, ouroboric-dev/ouroboric]
+  - repo: https://github.com/ouroboric-dev/gungnir
+    rev: v0.1.0
+    hooks:
+      - id: check-layers
+        args: [--parent, ouroboric-dev/yggdrasil]

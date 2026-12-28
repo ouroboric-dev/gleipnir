@@ -1,0 +1,4 @@
+# Where this repository sits in the layers: directly under yggdrasil. The layers check reads this file (Gungnir,
+# docs/architecture.md, "Layers"), and a run stops for a person's approval at a change to it.
+version: 1
+parent: https://github.com/ouroboric-dev/yggdrasil.git
