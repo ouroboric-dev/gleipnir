@@ -4,7 +4,7 @@
 package sandbox
 
 import (
-	_ "embed"
+	"embed"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -68,6 +68,13 @@ var modelsEntrypoint string
 //
 //go:embed assets/modelgate/main.go
 var modelGateSource string
+
+// glimmerTurboPatches is the vendored glimmer-turbo patch set (assets/glimmer-turbo, see its README):
+// the Containerfile applies the .patch files to its pinned llama.cpp commit, in its listed order, and
+// their digest is part of the image tag, so a changed patch is a new image, never a silently changed one.
+//
+//go:embed assets/glimmer-turbo
+var glimmerTurboPatches embed.FS
 
 // writeSchemas writes every embedded schema of gungnir into dir, and the prototype vocabulary: the files the work image
 // carries at /opt/ygg/schemas, which ygg-submit validates against.

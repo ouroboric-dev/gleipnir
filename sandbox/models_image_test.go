@@ -20,21 +20,22 @@ import (
 // entrypoint. The image itself is built by the founder's first start, on a GPU host; here BuildModels runs against
 // the fake engine.
 
-const llamaCommit = "9835ebd03ce75497e8c6ab04397d1ef4a5c47ebe" // ggml-org/llama.cpp master of 2026-12-26: newer than tag b13552 (a1b437e1), which has the sparse q8_0 K/V decode of #33682
+const llamaCommit = "e922afc6eaafefa3aafe1ef5a806643171b46841" // ggml-org/llama.cpp commit of 2026-12-18: the pin the glimmer-turbo-4090 patch set applies to (assets/glimmer-turbo_v041)
 
 func TestModelsImageTagFollowsItsFiles(t *testing.T) {
 	tag := ModelsImage()
 	if !regexp.MustCompile(`^localhost/ygg-models:[0-9a-f]{12}$`).MatchString(tag) {
 		t.Fatalf("ModelsImage() = %q", tag)
 	}
-	if modelsTag(modelsContainerfile, modelsEntrypoint, modelGateSource, "") != tag {
+	if modelsTag(modelsContainerfile, modelsEntrypoint, modelGateSource, glimmerPatchDigest(), "") != tag {
 		t.Error("ModelsImage() is not the tag of the embedded files")
 	}
 	for name, other := range map[string]string{
-		"Containerfile": modelsTag(modelsContainerfile+"\n", modelsEntrypoint, modelGateSource, ""),
-		"entrypoint":    modelsTag(modelsContainerfile, modelsEntrypoint+"\n", modelGateSource, ""),
-		"gate":          modelsTag(modelsContainerfile, modelsEntrypoint, modelGateSource+"\n", ""),
-		"a moved byte":  modelsTag(modelsContainerfile+modelsEntrypoint[:1], modelsEntrypoint[1:], modelGateSource, ""),
+		"Containerfile": modelsTag(modelsContainerfile+"\n", modelsEntrypoint, modelGateSource, glimmerPatchDigest(), ""),
+		"entrypoint":    modelsTag(modelsContainerfile, modelsEntrypoint+"\n", modelGateSource, glimmerPatchDigest(), ""),
+		"gate":          modelsTag(modelsContainerfile, modelsEntrypoint, modelGateSource+"\n", glimmerPatchDigest(), ""),
+		"a moved byte":  modelsTag(modelsContainerfile+modelsEntrypoint[:1], modelsEntrypoint[1:], modelGateSource, glimmerPatchDigest(), ""),
+		"patches":       modelsTag(modelsContainerfile, modelsEntrypoint, modelGateSource, glimmerPatchDigest()+"x", ""),
 	} {
 		if other == tag {
 			t.Errorf("a changed %s kept the tag", name)
@@ -85,6 +86,13 @@ func TestModelsContainerfilePinsItsBases(t *testing.T) {
 		}
 	}
 	for _, want := range []string{
+		"COPY glimmer-turbo/ /patches/\n",
+		"git -C /src/llama.cpp apply --whitespace=nowarn",
+		"-DGGML_CUDA_FA_QUANTS=",
+		"SPEC_TREE_N=32",
+		"SPEC_TREE_GROW=0.01,0.03,0.06",
+		"LLAMA_Q4U=force",
+		"GLIMMER_MASK_FREE=1",
 		"ARG CUDA_ARCH=89\n",
 		"ARG LLAMA_CPP_COMMIT=" + llamaCommit + "\n",
 		"https://github.com/ggml-org/llama.cpp",
@@ -117,10 +125,10 @@ func podmanWithContext(t *testing.T, d *Driver) {
 	d.Podman = p
 }
 
-// The default architecture keeps today's formula: the hash of the three files alone.
-func TestModelsImageForDefaultKeepsTheThreeFileHash(t *testing.T) {
+// The default architecture keeps today's formula: the hash of the files alone.
+func TestModelsImageForDefaultKeepsTheFileHash(t *testing.T) {
 	h := sha256.New()
-	for _, part := range []string{modelsContainerfile, modelsEntrypoint, modelGateSource} {
+	for _, part := range []string{modelsContainerfile, modelsEntrypoint, modelGateSource, glimmerPatchDigest()} {
 		fmt.Fprintf(h, "%d:%s\n", len(part), part)
 	}
 	want := "localhost/ygg-models:" + hex.EncodeToString(h.Sum(nil))[:12]
@@ -183,7 +191,7 @@ func TestModelsImageBuildPullsTheBasesThenBuildsNeverPulling(t *testing.T) {
 		}
 	}
 	for _, want := range []string{"podman build --pull=never -t " + tag + " -f ", "--build-arg CUDA_ARCH=86 ",
-		"context ./Containerfile\n", "context ./models-entrypoint.sh\n", "context ./modelgate/main.go\n"} {
+		"context ./Containerfile\n", "context ./models-entrypoint.sh\n", "context ./modelgate/main.go\n", "context ./glimmer-turbo/glimmer-turbo.patch\n", "context ./glimmer-turbo/glimmer-opt3-prefill-4090.patch\n"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("the engine calls lack %q:\n%s", want, got)
 		}

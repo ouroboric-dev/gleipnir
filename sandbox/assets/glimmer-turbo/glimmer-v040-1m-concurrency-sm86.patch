@@ -1,0 +1,4104 @@
+diff --git a/common/arg.cpp b/common/arg.cpp
+index fcbadc4..508355e 100644
+--- a/common/arg.cpp
++++ b/common/arg.cpp
+@@ -4352,6 +4352,16 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
+             params.speculative.draft.n_min = value;
+         }
+     ).set_spec().set_examples({LLAMA_EXAMPLE_SPECULATIVE, LLAMA_EXAMPLE_LOOKUP, LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}).set_env("LLAMA_ARG_SPEC_DRAFT_N_MIN"));
++    add_opt(common_arg(
++        {"--spec-draft-n-parallel"}, "N",
++        string_format("number of sequences the draft context is sized for, drafting only slots with id < N (default: %d - same as --n-parallel)", params.speculative.draft.n_parallel),
++        [](common_params & params, int value) {
++            if (value < 0) {
++                throw std::invalid_argument("invalid value");
++            }
++            params.speculative.draft.n_parallel = value;
++        }
++    ).set_spec().set_examples({LLAMA_EXAMPLE_SPECULATIVE, LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}).set_env("GLIMMER_DRAFT_NP"));
+     add_opt(common_arg(
+         {"--spec-draft-n-ubatch"}, "N",
+         string_format("physical maximum batch size of the draft context, use a smaller value to spare VRAM (default: %d - same as --n-ubatch)", params.speculative.draft.n_ubatch),
+@@ -4395,6 +4405,16 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
+         }
+     ).set_spec().set_examples({LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}).set_env("LLAMA_ARG_SPEC_SYNTH_RATES"));
+ 
++    add_opt(common_arg(
++        {"--spec-busy-max"}, "N",
++        string_format("skip speculative drafting when more than N slots are generating in a round (default: %d - always speculate)", params.speculative.spec_busy_max),
++        [](common_params & params, int value) {
++            if (value < 0) {
++                throw std::invalid_argument("invalid value");
++            }
++            params.speculative.spec_busy_max = value;
++        }
++    ).set_spec().set_examples({LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}).set_env("GLIMMER_SPEC_BUSY_MAX"));
+     add_opt(common_arg(
+         {"--spec-draft-p-split", "--draft-p-split"}, "P",
+         string_format("speculative decoding split probability (default: %.2f)", (double)params.speculative.draft.p_split),
+diff --git a/common/chat.cpp b/common/chat.cpp
+index 6420652..c9b2441 100644
+--- a/common/chat.cpp
++++ b/common/chat.cpp
+@@ -1492,16 +1492,10 @@ static common_chat_params_init_fn common_chat_template_detect_params_init(const
+         return common_chat_params_init_gpt_oss;
+     }
+ 
+-    // Muse Spark shares the Muse recipient protocol and adds a commentary recipient.
+-    if (src.find("to=commentary") != std::string::npos && src.find("<|eom|>") != std::string::npos) {
+-        LOG_DBG("Using specialized template: Muse Spark\n");
+-        return common_chat_params_init_muse_spark;
+-    }
+-
+-    // Muse Glimmer format using " to=<recipient>" recipients and <|eom|>/<|eot|> message terminators.
++    // Muse Glimmer and Muse Spark format using " to=<recipient>" recipients and <|eom|>/<|eot|> message terminators.
+     if (src.find("<atem:function_calls>") != std::string::npos && src.find("<|eom|>") != std::string::npos) {
+-        LOG_DBG("Using specialized template: Muse Glimmer\n");
+-        return common_chat_params_init_muse_glimmer;
++        LOG_DBG("Using specialized template: Muse\n");
++        return common_chat_params_init_muse;
+     }
+ 
+     // Olala: <|channel_start|>{analysis,final,tools}<|content|>...<|channel_end|>, XML tool calls with JSON arguments
+diff --git a/common/common.cpp b/common/common.cpp
+index e5c4c5a..d069168 100644
+--- a/common/common.cpp
++++ b/common/common.cpp
+@@ -2114,37 +2114,44 @@ static void common_context_seq_add(llama_context * ctx, llama_seq_id seq_id, lla
+     llama_memory_seq_add(mem, seq_id, p0, p1, delta);
+ }
+ 
+-void common_memory::init(llama_context * ctx_tgt, llama_context * ctx_dft) {
+-    this->ctx_tgt = ctx_tgt;
+-    this->ctx_dft = ctx_dft;
++void common_memory::init(llama_context * ctx_tgt, llama_context * ctx_dft, int32_t n_seq_dft_max) {
++    this->ctx_tgt       = ctx_tgt;
++    this->ctx_dft       = ctx_dft;
++    this->n_seq_dft_max = n_seq_dft_max;
++}
++
++bool common_memory::draft_seq_valid(llama_seq_id seq_id) const {
++    return n_seq_dft_max < 0 || seq_id < n_seq_dft_max;
+ }
+ 
+ void common_memory::seq_rm(llama_seq_id seq_id, llama_pos p0, llama_pos p1) const {
+     common_context_seq_rm(ctx_tgt, seq_id, p0, p1);
+-    if (ctx_dft) {
++    if (ctx_dft && draft_seq_valid(seq_id)) {
+         common_context_seq_rm(ctx_dft, seq_id, p0, p1);
+     }
+ }
+ 
+ void common_memory::seq_cp(llama_seq_id seq_id_src, llama_seq_id seq_id_dst, llama_pos p0, llama_pos p1) const {
+     common_context_seq_cp(ctx_tgt, seq_id_src, seq_id_dst, p0, p1);
+-    if (ctx_dft) {
++    if (ctx_dft && draft_seq_valid(seq_id_src) && draft_seq_valid(seq_id_dst)) {
+         common_context_seq_cp(ctx_dft, seq_id_src, seq_id_dst, p0, p1);
+     }
+ }
+ 
+ void common_memory::seq_add(llama_seq_id seq_id, llama_pos p0, llama_pos p1, llama_pos delta) const {
+     common_context_seq_add(ctx_tgt, seq_id, p0, p1, delta);
+-    if (ctx_dft) {
++    if (ctx_dft && draft_seq_valid(seq_id)) {
+         common_context_seq_add(ctx_dft, seq_id, p0, p1, delta);
+     }
+ }
+ 
+ void common_memory::seq_keep_batch(llama_seq_id seq_id, const std::vector<int32_t> & idxs) const {
+-    for (auto * ctx : { ctx_tgt, ctx_dft }) {
+-        if (ctx && !llama_memory_seq_keep_batch(llama_get_memory(ctx), seq_id, idxs.data(), (int32_t) idxs.size())) {
+-            GGML_ABORT("%s: failed to commit a draft tree of sequence %d\n", __func__, seq_id);
+-        }
++    if (!llama_memory_seq_keep_batch(llama_get_memory(ctx_tgt), seq_id, idxs.data(), (int32_t) idxs.size())) {
++        GGML_ABORT("%s: failed to commit a draft tree of sequence %d\n", __func__, seq_id);
++    }
++    if (ctx_dft && draft_seq_valid(seq_id) &&
++            !llama_memory_seq_keep_batch(llama_get_memory(ctx_dft), seq_id, idxs.data(), (int32_t) idxs.size())) {
++        GGML_ABORT("%s: failed to commit a draft tree of sequence %d\n", __func__, seq_id);
+     }
+ }
+ 
+diff --git a/common/common.h b/common/common.h
+index 844328d..12d3fad 100644
+--- a/common/common.h
++++ b/common/common.h
+@@ -371,6 +371,11 @@ struct common_params_speculative_draft {
+ 
+     int32_t n_ubatch = 0; // physical batch size of the draft context (0 - use the target's n_ubatch)
+ 
++    // number of sequences the draft context (and the speculative state) is sized for,
++    // 0 - inherit n_parallel; a cap below n_parallel drafts only slots with id < cap,
++    // the other slots decode from the target only
++    int32_t n_parallel = 0;
++
+     ggml_type cache_type_k = GGML_TYPE_F16; // KV cache data type for the K
+     ggml_type cache_type_v = GGML_TYPE_F16; // KV cache data type for the V
+ 
+@@ -409,6 +414,11 @@ struct common_params_speculative {
+     // used by Simple, MTP, Eagle3, etc. - all methods that require some kind of draft model
+     common_params_speculative_draft draft;
+ 
++    // load-aware speculation cutoff for the server: when the number of batch-compatible
++    // generating slots exceeds this, skip speculative drafting for that round and decode
++    // from the target only (0 - always speculate as before)
++    int32_t spec_busy_max = 0;
++
+     common_params_speculative_ngram_mod ngram_mod;
+     common_params_speculative_ngram_map ngram_simple;
+     common_params_speculative_ngram_map ngram_map_k;
+@@ -1136,7 +1146,14 @@ struct common_memory {
+     llama_context * ctx_tgt = nullptr;
+     llama_context * ctx_dft = nullptr;
+ 
+-    void init(llama_context * ctx_tgt, llama_context * ctx_dft = nullptr);
++    // the draft context is only sized for the first n_seq_dft_max sequence ids
++    // (--spec-draft-n-parallel, see common_params_speculative_draft::n_parallel);
++    // -1 means every id is valid. seq_*() must never touch ctx_dft for other ids.
++    int32_t n_seq_dft_max = -1;
++
++    void init(llama_context * ctx_tgt, llama_context * ctx_dft = nullptr, int32_t n_seq_dft_max = -1);
++
++    bool draft_seq_valid(llama_seq_id seq_id) const;
+ 
+     // aborts execution on failure
+     void seq_rm (llama_seq_id seq_id, llama_pos p0, llama_pos p1) const;
+diff --git a/common/parsers/muse-spark.cpp b/common/parsers/muse-spark.cpp
+deleted file mode 100644
+index 2ef168b..0000000
+--- a/common/parsers/muse-spark.cpp
++++ /dev/null
+@@ -1,161 +0,0 @@
+-#include "parsers.h"
+-
+-// An assistant turn is rendered as one or more messages, each
+-// "<|start|>assistant to=<recipient><|message|>{content}{END}" where END is
+-// <|eom|> (more messages follow) or <|eot|> (end of turn):
+-//   - chain-of-thought:  to=self, terminated by <|eom|>
+-//   - user facing aside: to=commentary, terminated by <|eom|>
+-//   - final answer:      to=user, terminated by <|eot|>
+-// A commentary message carries content the user sees while the assistant keeps
+-// working, typically before or between tool calls.
+-// The generation prompt is just "<|start|>assistant"; the model emits its own
+-// " to=...<|message|>".
+-common_chat_params common_chat_params_init_muse_spark(const common_chat_template &          tmpl,
+-                                                               const autoparser::generation_params & inputs) {
+-    common_chat_params data;
+-
+-    data.prompt            = common_chat_template_direct_apply_impl(tmpl, inputs);
+-    data.generation_prompt = "<|start|>assistant";
+-    static const std::string no_think_gen = "<|start|>assistant to=user<|message|>";
+-    const std::string prompt_str = data.prompt.str();
+-    if (prompt_str.size() >= no_think_gen.size() &&
+-        prompt_str.compare(prompt_str.size() - no_think_gen.size(), no_think_gen.size(), no_think_gen) == 0) {
+-        data.generation_prompt = no_think_gen;
+-    }
+-    data.format            = COMMON_CHAT_FORMAT_PEG_NATIVE;
+-    data.supports_thinking = true;
+-
+-    data.preserved_tokens = {
+-        "<|start|>", "<|message|>", "<|eom|>", "<|eot|>",
+-        // ATEM tool-call markup emitted on " to=<tool>" turns.
+-        "<atem:function_calls>", "<atem:invoke", "<atem:parameter", "</atem:parameter>",
+-        "</atem:invoke>", "</atem:function_calls>",
+-    };
+-
+-    data.message_delimiters = {
+-        { COMMON_CHAT_ROLE_ASSISTANT, "<|start|>assistant" },
+-        { COMMON_CHAT_ROLE_USER,      "<|start|>user"      },
+-        { COMMON_CHAT_ROLE_SYSTEM,    "<|start|>system"    },
+-        { COMMON_CHAT_ROLE_TOOL,      "<|start|>tool"      },
+-    };
+-
+-    if (inputs.has_continuation()) {
+-        const auto & msg = inputs.continue_msg;
+-
+-        data.generation_prompt = "<|start|>assistant to=self<|message|>" + msg.reasoning_content;
+-        if (inputs.continue_final_message == COMMON_CHAT_CONTINUATION_CONTENT) {
+-            data.generation_prompt += "<|eom|><|start|>assistant to=user<|message|>" + msg.render_content();
+-        }
+-
+-        data.prompt.append(data.generation_prompt);
+-    }
+-
+-    auto extract_reasoning = inputs.reasoning_format != COMMON_REASONING_FORMAT_NONE;
+-
+-    auto has_tools           = inputs.tools.is_array() && !inputs.tools.empty();
+-    auto has_response_format = !inputs.json_schema.is_null() && inputs.json_schema.is_object();
+-    // Constrained grammar whenever tools are offered or a response format is requested.
+-    auto include_grammar     = has_response_format || (has_tools && inputs.tool_choice != COMMON_CHAT_TOOL_CHOICE_NONE);
+-
+-    data.parser = build_chat_peg_parser([&](common_chat_peg_builder & p) {
+-        auto start = p.rule("start", p.literal("<|start|>assistant"));
+-
+-        if (!extract_reasoning && !include_grammar) {
+-            return start + p.content(p.rest());
+-        }
+-
+-        if (extract_reasoning) {
+-            p.rule("analysis", p.literal(" to=self<|message|>") + p.reasoning(p.until("<|eom|>")) + p.literal("<|eom|>"));
+-        } else {
+-            p.rule("analysis", p.literal(" to=self<|message|>") + p.content(p.until("<|eom|>")) + p.literal("<|eom|>"));
+-        }
+-        auto analysis = p.ref("analysis");
+-
+-        // Commentary is user facing content emitted mid turn, so it reads as
+-        // content and always ends on <|eom|>.
+-        auto preamble = p.rule("preamble", p.literal(" to=commentary<|message|>") +
+-                                               p.content(p.until("<|eom|>")) + p.literal("<|eom|>"));
+-
+-        auto aside = p.rule("aside", analysis | preamble);
+-
+-        auto recipient  = p.optional(p.literal(" to=user"));
+-        auto final_msg  = p.rule("final", recipient + p.literal("<|message|>") +
+-                                              p.content(p.until_one_of({ "<|eot|>", "<|eom|>" })));
+-
+-        if (has_response_format) {
+-            auto response_json   = p.content(p.schema(p.json(), "response-format-schema", inputs.json_schema));
+-            auto response_format = p.rule("response-format",
+-                recipient + p.literal("<|message|>") +
+-                ((p.literal("```json") + p.space() + response_json + p.space() + p.literal("```")) | response_json));
+-
+-            return p.zero_or_more(start + analysis) + start + response_format;
+-        }
+-
+-        if (has_tools && inputs.tool_choice != COMMON_CHAT_TOOL_CHOICE_NONE) {
+-            auto string_value = p.through(p.tool_arg_string_value(p.until("</atem:parameter>")),
+-                                          p.tool_arg_close(p.literal("</atem:parameter>")));
+-
+-            auto tool_choice = p.choice();
+-            foreach_function(inputs.tools, [&](size_t tool_index, const json & tool) {
+-                const auto &      function = tool.at("function");
+-                const std::string name     = function.at("name");
+-
+-                std::vector<common_peg_parser> arg_rules;
+-                foreach_parameter(function, [&](size_t param_index, const common_chat_schema_property & prop, const common_chat_schema_document_ptr & doc) {
+-                    auto value_parser = p.eps();
+-                    if (prop.schema->may_be_string()) {
+-                        value_parser = string_value;
+-                    } else {
+-                        value_parser = p.tool_arg_json_value(
+-                                p.schema(p.json(), "tool-" + std::to_string(tool_index) + "-arg-" + std::to_string(param_index) + "-schema", doc, *prop.schema))
+-                            + p.tool_arg_close(p.literal("</atem:parameter>"));
+-                    }
+-
+-                    arg_rules.push_back(p.tool_arg(
+-                        p.tool_arg_open(p.literal("<atem:parameter name=\"") + p.tool_arg_name(p.literal(prop.name)) + p.literal("\">")) +
+-                        value_parser));
+-                });
+-
+-                auto args = p.eps();
+-                if (!arg_rules.empty()) {
+-                    args = p.zero_or_more(p.choice(arg_rules) + p.space());
+-                }
+-
+-                auto tool_parser = p.tool(
+-                    p.tool_open(p.literal(" to=") + p.until("<|message|>") +
+-                                p.literal("<|message|><atem:function_calls>") + p.space() +
+-                                p.literal("<atem:invoke name=\"") + p.tool_name(p.literal(name)) + p.literal("\">") + p.space())
+-                    << p.tool_args(args)
+-                    << p.tool_close(p.literal("</atem:invoke>") + p.space() + p.literal("</atem:function_calls>")));
+-
+-                tool_choice |= p.rule("tool-" + std::to_string(tool_index), tool_parser);
+-            });
+-
+-            auto tool_calls = inputs.parallel_tool_calls
+-                ? p.trigger_rule("tool-call", tool_choice + p.zero_or_more(p.literal("<|eom|>") + start + tool_choice))
+-                : p.trigger_rule("tool-call", tool_choice);
+-
+-
+-            if (inputs.tool_choice == COMMON_CHAT_TOOL_CHOICE_REQUIRED) {
+-                return p.zero_or_more(start + aside) + start + tool_calls;
+-            }
+-            auto trailing_calls = p.optional(p.literal("<|eom|>") + start + tool_calls);
+-            return p.zero_or_more(start + aside) + start + (tool_calls | (final_msg + trailing_calls));
+-        }
+-
+-        return p.zero_or_more(start + aside) + start + final_msg;
+-    });
+-
+-    if (include_grammar) {
+-        data.grammar_lazy = !(has_response_format || (has_tools && inputs.tool_choice == COMMON_CHAT_TOOL_CHOICE_REQUIRED));
+-        data.grammar      = build_grammar([&](const common_grammar_builder & builder) {
+-            data.parser.build_grammar(builder, data.grammar_lazy);
+-        });
+-        data.grammar_triggers = {
+-            { COMMON_GRAMMAR_TRIGGER_TYPE_PATTERN,
+-              "<\\|start\\|>assistant( to=(?!self<\\|message\\|>)(?!commentary<\\|message\\|>)(?!user<\\|message\\|>)[^<]*?<\\|message\\|>)" },
+-        };
+-    }
+-
+-    return data;
+-}
+diff --git a/common/parsers/muse-glimmer.cpp b/common/parsers/muse.cpp
+similarity index 83%
+rename from common/parsers/muse-glimmer.cpp
+rename to common/parsers/muse.cpp
+index f6555a4..3f2b210 100644
+--- a/common/parsers/muse-glimmer.cpp
++++ b/common/parsers/muse.cpp
+@@ -1,14 +1,13 @@
+ #include "parsers.h"
+ 
+-// An assistant turn is rendered as one or more messages, each
+-// "<|start|>assistant to=<recipient><|message|>{content}{END}" where END is
+-// <|eom|> (more messages follow) or <|eot|> (end of turn):
+-//   - chain-of-thought: to=self, terminated by <|eom|>
+-//   - final answer:     to=user, terminated by <|eot|>
+-// The generation prompt is just "<|start|>assistant"; the model emits its own
+-// " to=...<|message|>".
+-common_chat_params common_chat_params_init_muse_glimmer(const common_chat_template &          tmpl,
+-                                                               const autoparser::generation_params & inputs) {
++// Muse Glimmer and Muse Spark parser.
++// The assistant turn is a list of messages:
++//   <|start|>assistant to=self<|message|>REASONING<|eom|>
++//   <|start|>assistant to=commentary<|message|>CONTENT<|eom|>
++//   <|start|>assistant to=NAME<|message|><atem:function_calls>...</atem:function_calls><|eom|>
++//   <|start|>assistant to=user<|message|>CONTENT<|eom|>
++common_chat_params common_chat_params_init_muse(const common_chat_template &          tmpl,
++                                                const autoparser::generation_params & inputs) {
+     common_chat_params data;
+ 
+     data.prompt            = common_chat_template_direct_apply_impl(tmpl, inputs);
+@@ -22,6 +21,9 @@ common_chat_params common_chat_params_init_muse_glimmer(const common_chat_templa
+     data.format            = COMMON_CHAT_FORMAT_PEG_NATIVE;
+     data.supports_thinking = true;
+ 
++    data.thinking_start_tag = "<|start|>assistant to=self<|message|>";
++    data.thinking_end_tags  = {"<|eom|>"};
++
+     data.preserved_tokens = {
+         "<|start|>", "<|message|>", "<|eom|>",
+         // ATEM tool-call markup emitted on " to=<tool>" turns.
+@@ -71,6 +73,10 @@ common_chat_params common_chat_params_init_muse_glimmer(const common_chat_templa
+         }
+         auto analysis = p.ref("analysis");
+ 
++        auto preamble = p.rule("preamble", p.literal(" to=commentary") + message + p.content(p.until(eom)) + eom);
++
++        auto aside = p.rule("aside", analysis | preamble);
++
+         auto recipient  = p.optional(p.literal(" to=user"));
+         auto final_msg  = p.rule("final", recipient + message + p.content(p.until(eom)));
+ 
+@@ -80,7 +86,7 @@ common_chat_params common_chat_params_init_muse_glimmer(const common_chat_templa
+                 recipient + message +
+                 ((p.literal("```json") + p.space() + response_json + p.space() + p.literal("```")) | response_json));
+ 
+-            return p.zero_or_more(start + analysis) + start + response_format;
++            return p.zero_or_more(start + aside) + start + response_format;
+         }
+ 
+         if (has_tools && inputs.tool_choice != COMMON_CHAT_TOOL_CHOICE_NONE) {
+@@ -126,18 +132,20 @@ common_chat_params common_chat_params_init_muse_glimmer(const common_chat_templa
+             auto tool_calls = p.rule("tool-calls", tool_choice + more);
+ 
+             if (inputs.tool_choice == COMMON_CHAT_TOOL_CHOICE_REQUIRED) {
+-                return p.zero_or_more(start + analysis) + tool_calls;
++                // Limit to a single analysis channel before a tool call.
++                return p.optional(start + analysis) + tool_calls;
+             }
++
+             auto trailing_calls = p.optional(eom + tool_calls);
+-            return p.zero_or_more(start + analysis) + (tool_calls | (start + final_msg + trailing_calls));
++            return p.zero_or_more(start + aside) + (tool_calls | (start + final_msg + trailing_calls));
+         }
+ 
+-        return p.zero_or_more(start + analysis) + start + final_msg;
++        return p.zero_or_more(start + aside) + start + final_msg;
+     });
+ 
+     if (include_grammar) {
+         // Every message starts with a recipient header, so the grammar is not lazy.
+-        // The model cannot generate a recipient that is not self, user, or a tool.
++        // The model cannot generate a recipient that is not self, commentary, user, or a tool.
+         data.grammar_lazy = false;
+         data.grammar      = build_grammar([&](const common_grammar_builder & builder) {
+             data.parser.build_grammar(builder);
+diff --git a/common/parsers/parsers.h b/common/parsers/parsers.h
+index 4c620b4..b71e237 100644
+--- a/common/parsers/parsers.h
++++ b/common/parsers/parsers.h
+@@ -80,9 +80,7 @@ common_chat_params common_chat_params_init_minimax_m3(const common_chat_template
+ 
+ common_chat_params common_chat_params_init_ministral_3(const common_chat_template & tmpl, const autoparser::generation_params & inputs);
+ 
+-common_chat_params common_chat_params_init_muse_glimmer(const common_chat_template & tmpl, const autoparser::generation_params & inputs);
+-
+-common_chat_params common_chat_params_init_muse_spark(const common_chat_template & tmpl, const autoparser::generation_params & inputs);
++common_chat_params common_chat_params_init_muse(const common_chat_template & tmpl, const autoparser::generation_params & inputs);
+ 
+ common_chat_params common_chat_params_init_olala(const common_chat_template & tmpl, const autoparser::generation_params & inputs);
+ 
+diff --git a/common/parsers/sources.cmake b/common/parsers/sources.cmake
+index 9a7b66e..85631b0 100644
+--- a/common/parsers/sources.cmake
++++ b/common/parsers/sources.cmake
+@@ -21,8 +21,7 @@ set(LLAMA_CHAT_PARSERS_SOURCES
+     ${CMAKE_CURRENT_LIST_DIR}/minicpm5.cpp
+     ${CMAKE_CURRENT_LIST_DIR}/minimax-m3.cpp
+     ${CMAKE_CURRENT_LIST_DIR}/ministral3.cpp
+-    ${CMAKE_CURRENT_LIST_DIR}/muse-glimmer.cpp
+-    ${CMAKE_CURRENT_LIST_DIR}/muse-spark.cpp
++    ${CMAKE_CURRENT_LIST_DIR}/muse.cpp
+     ${CMAKE_CURRENT_LIST_DIR}/olala.cpp
+     ${CMAKE_CURRENT_LIST_DIR}/qwen3-coder.cpp
+     ${CMAKE_CURRENT_LIST_DIR}/translate-gemma.cpp
+diff --git a/common/speculative.cpp b/common/speculative.cpp
+index 2a255fe..aef190a 100644
+--- a/common/speculative.cpp
++++ b/common/speculative.cpp
+@@ -214,6 +214,9 @@ struct common_speculative_impl {
+ 
+     virtual void accept(llama_seq_id seq_id, uint16_t n_accepted, bool is_other) = 0;
+ 
++    // true if the draft KV of seq_id holds the prompt positions needed before drafting
++    virtual bool prompt_ready(llama_seq_id /*seq_id*/, const llama_tokens & /*prompt*/) const { return true; }
++
+     // (optional) serialize/restore per-seq internal state (e.g. eagle3's deferred boundary).
+     virtual bool get_state(llama_seq_id /*seq_id*/, std::vector<uint8_t> & /*data*/) const { return false; }
+     virtual void set_state(llama_seq_id /*seq_id*/, const std::vector<uint8_t> & /*data*/) {}
+@@ -301,23 +304,40 @@ struct common_speculative_impl_draft_simple : public common_speculative_impl {
+     }
+ 
+     void begin(llama_seq_id seq_id, const llama_tokens & /*prompt*/) override {
++        // the speculative state is only sized for the first n_seq ids (draft cap)
++        if (seq_id < 0 || seq_id >= (llama_seq_id) n_seq) {
++            return;
++        }
+         // reset here rather than per round, or two identical requests differ
+         common_sampler_reset(smpls[seq_id].get());
+     }
+ 
++    bool prompt_ready(llama_seq_id seq_id, const llama_tokens & prompt) const override {
++        const int32_t N = (int32_t) prompt.size();
++        if (N <= 0) {
++            return true;
++        }
++        const llama_pos pos_max = llama_memory_seq_pos_max(llama_get_memory(params.ctx_dft), seq_id);
++        return pos_max >= N - 1;
++    }
++
+     bool process(const common_batch & batch_in) override {
+         auto * ctx_dft = params.ctx_dft;
+ 
+         // copy the entries to a batch owned by the draft context, only the last token is output
++        // sequences at or above the draft cap have no draft context, skip them (as DFlash does)
+         batch.clear();
+         const int32_t n_tokens = batch_in.size();
++        int32_t last_idx = -1;
+         for (int32_t k = 0; k < n_tokens; ++k) {
+             const auto & t = batch_in.tokens[k];
+-            const bool output = k == n_tokens - 1;
++            if (t.seq_id < 0 || t.seq_id >= (llama_seq_id) n_seq) {
++                continue;
++            }
+             if (t.id != LLAMA_TOKEN_NULL) {
+-                const int32_t idx = batch.add(t.id, t.pos[0], t.seq_id, output);
++                last_idx = batch.add(t.id, t.pos[0], t.seq_id, false);
+                 if (t.embd.data) {
+-                    batch.set_embd(idx, t.embd);
++                    batch.set_embd(last_idx, t.embd);
+                 }
+             } else {
+                 // mtmd input is projected by the target encoder, a draft with a different width cannot read it
+@@ -332,10 +352,14 @@ struct common_speculative_impl_draft_simple : public common_speculative_impl {
+                     zeros_warned = true;
+                 }
+                 const llama_embd embd = same_width ? t.embd : llama_embd{ zeros.data(), 1, zeros.size() };
+-                batch.add_embd(embd, t.pos.data(), t.seq_id, output);
++                last_idx = batch.add_embd(embd, t.pos.data(), t.seq_id, false);
+             }
+         }
+ 
++        if (last_idx >= 0) {
++            batch.set_output(last_idx, true);
++        }
++
+         if (batch.size() == 0) {
+             return true;
+         }
+@@ -647,12 +671,21 @@ struct common_speculative_impl_draft_eagle3 : public common_speculative_impl {
+         auto * ctx_dft = this->params.ctx_dft;
+         const llama_pos pos_max = llama_memory_seq_pos_max(llama_get_memory(ctx_dft), seq_id);
+         if (pos_max < N - 2) {
+-            SPC_WRN("ctx_dft pos_max=%d < N-2=%d — process() did not run on every prefill ubatch. "
++            SPC_WRN("ctx_dft pos_max=%d < N-2=%d - process() did not run on every prefill ubatch. "
+                     "Drafts may degrade.\n",
+                     (int) pos_max, N - 2);
+         }
+     }
+ 
++    bool prompt_ready(llama_seq_id seq_id, const llama_tokens & prompt) const override {
++        const int32_t N = (int32_t) prompt.size();
++        if (N <= 0) {
++            return true;
++        }
++        const llama_pos pos_max = llama_memory_seq_pos_max(llama_get_memory(params.ctx_dft), seq_id);
++        return pos_max >= N - 2;
++    }
++
+     bool process(const common_batch & batch_in) override {
+         if (batch_in.size() <= 0) {
+             return true;
+@@ -1172,7 +1205,7 @@ protected:
+ 
+     // LiliCorr and the Inkling2 DSpark keep context features from h_nextn; the other heads only need the KV cache
+     // called after the injection of a chunk, while h_nextn still holds the context features of batch_inject
+-    virtual void store_context_features(llama_seq_id /*seq_id*/, int32_t /*n_chunk*/) {}
++    virtual void store_context_features(llama_seq_id /*seq_id*/, int32_t /*token_off*/, int32_t /*n_chunk*/) {}
+ 
+ public:
+     ~common_speculative_impl_draft_dflash() override {
+@@ -1207,6 +1240,15 @@ public:
+         }
+     }
+ 
++    bool prompt_ready(llama_seq_id seq_id, const llama_tokens & prompt) const override {
++        const int32_t N = (int32_t) prompt.size();
++        if (N <= 0) {
++            return true;
++        }
++        const llama_pos pos_max = llama_memory_seq_pos_max(llama_get_memory(params.ctx_dft), seq_id);
++        return pos_max >= N - 1;
++    }
++
+     bool process(const common_batch & batch_in) override {
+         if (batch_in.size() <= 0) {
+             return true;
+@@ -1243,6 +1285,14 @@ public:
+ 
+         const int32_t n_ubatch = (int32_t) llama_n_ubatch(ctx_dft);
+ 
++        struct inject_seq {
++            llama_seq_id seq_id;
++            int32_t start_offset;
++            int32_t n_rows;
++        };
++        std::vector<inject_seq> active;
++        active.reserve(n_seq);
++
+         for (llama_seq_id seq_id = 0; seq_id < (llama_seq_id) n_seq; ++seq_id) {
+             if (i_batch_beg[seq_id] < 0) {
+                 continue;
+@@ -1272,6 +1322,70 @@ public:
+                     }
+                 }
+             }
++
++            active.push_back({ seq_id, start_offset, n_rows });
++        }
++
++        // hot decode case: one row per sequence, inject all sequences in one draft forward
++        bool fuse = !active.empty() && (int32_t) active.size() <= n_ubatch;
++        for (const auto & a : active) {
++            if (a.n_rows - a.start_offset != 1) {
++                fuse = false;
++                break;
++            }
++        }
++
++        if (fuse) {
++            batch_inject.clear();
++            std::vector<int32_t> token_off(active.size(), 0);
++
++            if (use_dev_features) {
++                for (size_t k = 0; k < active.size(); ++k) {
++                    const int32_t row = i_batch_beg[active[k].seq_id] + active[k].start_offset;
++                    const llama_pos p = batch_in.tokens[row].pos[0];
++                    const llama_pos pos_arr[4] = { p, p, p, 0 };
++                    token_off[k] = batch_inject.add_embd_row(row, pos_arr, active[k].seq_id, false);
++                }
++            } else {
++                features_buf.resize(active.size() * (size_t) n_embd_enc);
++                for (uint32_t l = 0; l < target_layer_ids_n; ++l) {
++                    const float * layer = llama_get_embeddings_layer_inp(ctx_tgt, (uint32_t) target_layer_ids[l]);
++                    if (!layer) {
++                        GGML_ABORT("DFlash: target layer %d input not extracted.", target_layer_ids[l]);
++                    }
++                    for (size_t k = 0; k < active.size(); ++k) {
++                        float       * dst = features_buf.data() + k * (size_t) n_embd_enc + l * (size_t) n_embd_tgt;
++                        const float * src = layer + (size_t) (i_batch_beg[active[k].seq_id] + active[k].start_offset) * n_embd_tgt;
++                        std::memcpy(dst, src, (size_t) n_embd_tgt * sizeof(float));
++                    }
++                }
++                for (size_t k = 0; k < active.size(); ++k) {
++                    const int32_t row = i_batch_beg[active[k].seq_id] + active[k].start_offset;
++                    const llama_pos p = batch_in.tokens[row].pos[0];
++                    const llama_pos pos_arr[4] = { p, p, p, 0 };
++                    token_off[k] = batch_inject.add_embd(
++                            { features_buf.data() + k * (size_t) n_embd_enc, 1, (size_t) n_embd_enc },
++                            pos_arr, active[k].seq_id, false);
++                }
++            }
++
++            const int32_t rc = llama_process(ctx_dft, LLAMA_PROCESS_TYPE_DECODE, batch_inject.get());
++            if (rc != 0) {
++                LOG_ERR("%s: llama_process(ctx_dft) failed rc=%d (n_tokens=%d, fused)\n",
++                        __func__, rc, (int) active.size());
++                return false;
++            }
++            for (size_t k = 0; k < active.size(); ++k) {
++                store_context_features(active[k].seq_id, token_off[k], 1);
++            }
++            return true;
++        }
++
++        for (const auto & a : active) {
++            const llama_seq_id seq_id = a.seq_id;
++            const int32_t start_offset = a.start_offset;
++            const int32_t n_rows = a.n_rows;
++
+             for (int32_t offset = start_offset; offset < n_rows; offset += n_ubatch) {
+                 const int32_t n_chunk = std::min(n_ubatch, n_rows - offset);
+ 
+@@ -1291,7 +1405,7 @@ public:
+                                 __func__, rc, (int) n_chunk, (int) offset);
+                         return false;
+                     }
+-                    store_context_features(seq_id, n_chunk);
++                    store_context_features(seq_id, 0, n_chunk);
+                     continue;
+                 }
+ 
+@@ -1322,7 +1436,7 @@ public:
+                             __func__, rc, (int) n_chunk, (int) offset);
+                     return false;
+                 }
+-                store_context_features(seq_id, n_chunk);
++                store_context_features(seq_id, 0, n_chunk);
+             }
+         }
+ 
+@@ -1483,7 +1597,7 @@ struct common_speculative_impl_draft_dspark final : public common_speculative_im
+     }
+ 
+ protected:
+-    void store_context_features(llama_seq_id seq_id, int32_t n_chunk) override {
++    void store_context_features(llama_seq_id seq_id, int32_t token_off, int32_t n_chunk) override {
+         if (!has_markov_context) {
+             return;
+         }
+@@ -1491,14 +1605,14 @@ protected:
+         if (!state) {
+             return;
+         }
+-        const llama_pos pos_min = std::max(0, batch_inject.tokens.back().pos[0] - block_size);
++        const llama_pos pos_min = std::max(0, batch_inject.tokens[token_off + n_chunk - 1].pos[0] - block_size);
+         for (int32_t i = 0; i < n_chunk; ++i) {
+-            const llama_pos pos = batch_inject.tokens[i].pos[0];
++            const llama_pos pos = batch_inject.tokens[token_off + i].pos[0];
+             if (pos < pos_min) {
+                 continue;
+             }
+             const size_t slot = (size_t) seq_id * ctx_rows + (size_t) pos % ctx_rows;
+-            std::memcpy(ctx_embd.data() + slot * (size_t) n_embd_dec, state + (size_t) i * n_embd_dec, (size_t) n_embd_dec * sizeof(float));
++            std::memcpy(ctx_embd.data() + slot * (size_t) n_embd_dec, state + (size_t) (token_off + i) * n_embd_dec, (size_t) n_embd_dec * sizeof(float));
+             ctx_pos[slot] = pos;
+         }
+     }
+@@ -1931,20 +2045,20 @@ struct common_speculative_impl_draft_lilicorr final : public common_speculative_
+     }
+ 
+ protected:
+-    void store_context_features(llama_seq_id seq_id, int32_t n_chunk) override {
++    void store_context_features(llama_seq_id seq_id, int32_t token_off, int32_t n_chunk) override {
+         // Ordinary DFlash can write to the KV cache, but LiliCorr needs to store embeddings across sequences.
+         const float * projected = llama_get_embeddings_nextn(params.ctx_dft);
+         if (projected) {
+             const size_t seq_offset = (size_t) seq_id * lilicorr_rows;
+-            const llama_pos pos_min = std::max(0, batch_inject.tokens.back().pos[0] - block_size);
++            const llama_pos pos_min = std::max(0, batch_inject.tokens[token_off + n_chunk - 1].pos[0] - block_size);
+             for (int32_t i = 0; i < n_chunk; ++i) {
+-                const llama_pos pos = batch_inject.tokens[i].pos[0];
++                const llama_pos pos = batch_inject.tokens[token_off + i].pos[0];
+                 if (pos < pos_min) {
+                     continue;
+                 }
+                 const size_t slot = seq_offset + (size_t) pos % lilicorr_rows;
+                 std::memcpy(lilicorr_embd.data() + slot * (size_t) n_embd_dec,
+-                        projected + (size_t) i * n_embd_dec, (size_t) n_embd_dec * sizeof(float));
++                        projected + (size_t) (token_off + i) * n_embd_dec, (size_t) n_embd_dec * sizeof(float));
+                 lilicorr_pos[slot] = pos;
+             }
+         }
+@@ -2991,6 +3105,9 @@ struct common_speculative_impl_ngram_cache : public common_speculative_impl {
+ struct common_speculative {
+     common_speculative_draft_params_vec dparams;
+ 
++    // per-seq: the draft KV holds the prompt of the current generation, false after an invalidated round
++    std::vector<bool> valid;
++
+     // list of implementations to use and their states
+     std::vector<std::unique_ptr<common_speculative_impl>> impls;
+ 
+@@ -3132,6 +3249,11 @@ static uint32_t common_get_enabled_speculative_configs(const std::vector<common_
+     return result;
+ }
+ 
++int32_t common_speculative_draft_n_parallel(const common_params_speculative * spec, int32_t n_parallel) {
++    const int32_t cap = spec->draft.n_parallel;
++    return cap > 0 ? std::min(cap, n_parallel) : n_parallel;
++}
++
+ int32_t common_speculative_n_max(const common_params_speculative * spec) {
+     int32_t n_max = 0;
+ 
+@@ -3267,10 +3389,18 @@ const std::vector<double> & common_speculative_get_synth_probs(const common_spec
+ 
+ common_params common_base_params_to_speculative(const common_params & params) {
+     const bool has_draft = params.speculative.has_dft();
++    const bool has_mtp   = std::find(params.speculative.types.begin(), params.speculative.types.end(),
++            COMMON_SPECULATIVE_TYPE_DRAFT_MTP) != params.speculative.types.end();
+ 
+     const auto & params_spec = params.speculative.draft;
+     common_params result = params;
+ 
++    // a draft context only needs the draft cap's sequences; sizing n_parallel here
++    // caps cparams.n_seq_max (and the n_outputs_max below) for every caller
++    if (has_draft || has_mtp) {
++        result.n_parallel = common_speculative_draft_n_parallel(&params.speculative, params.n_parallel);
++    }
++
+     result.embedding    = false;
+     result.pooling_type = LLAMA_POOLING_TYPE_UNSPECIFIED;
+ 
+@@ -3303,7 +3433,8 @@ common_params common_base_params_to_speculative(const common_params & params) {
+     result.cache_type_k_swa = GGML_TYPE_COUNT;
+     result.cache_type_v_swa = GGML_TYPE_COUNT;
+     result.swa_full         = false;
+-    result.n_outputs_max = params.n_parallel;
++    // sized for the draft cap (result.n_parallel), not for every target slot
++    result.n_outputs_max = result.n_parallel;
+     result.n_outputs_max_per_seq = 1;
+ 
+     if (params_spec.n_ubatch > 0) {
+@@ -3328,7 +3459,7 @@ common_params common_base_params_to_speculative(const common_params & params) {
+     if (has_block_draft) {
+         // per-seq output positions: DFlash decodes anchor + n_max masks (n_max + 1); DSpark n_max -> +1 covers both
+         const int32_t per_seq = std::max(1, params_spec.n_max + 1);
+-        result.n_outputs_max = params.n_parallel * per_seq;
++        result.n_outputs_max = result.n_parallel * per_seq;
+         if (params_spec.backend_sampling) {
+             result.n_outputs_max_per_seq = per_seq;
+         }
+@@ -3366,6 +3497,12 @@ common_speculative_init_result::common_speculative_init_result(
+     // the draft context holds as many tokens per sequence as the target context
+     cparams.n_ctx = llama_n_ctx(ctx_tgt);
+ 
++    // --spec-draft-n-parallel caps the draft sequences (common_base_params_to_speculative
++    // already sizes result.n_parallel, this keeps direct callers safe too)
++    if (params.speculative.draft.n_parallel > 0) {
++        cparams.n_seq_max = std::min(cparams.n_seq_max, (uint32_t) params.speculative.draft.n_parallel);
++    }
++
+     // note: for small models maybe we can set this to the maximum possible draft from all speculative types
+     //       the extra memory for small models is likely negligible?
+     cparams.n_rs_seq  = 0;
+@@ -3421,9 +3558,14 @@ common_speculative_init_result_ptr common_speculative_init_from_params(common_pa
+ }
+ 
+ common_speculative_output_limits common_speculative_get_output_limits(
+-        int32_t n_batch, int32_t n_parallel, int32_t n_draft) {
++        int32_t n_batch, int32_t n_parallel, int32_t n_draft, int32_t n_draft_cap) {
+     const int64_t per_seq = std::max(1 + (int64_t) std::max(0, n_draft), (int64_t) common_draft_tree_n());
+-    const int64_t total   = (int64_t) n_parallel * per_seq;
++    // only the first n_draft_cap sequences draft (n_draft_cap == 0: all of them);
++    // per_seq stays the cap for every sequence, it is an upper bound, not an allocation
++    const int32_t draft_cap = std::clamp(n_draft_cap, 0, n_parallel);
++    const int64_t total = draft_cap > 0 && draft_cap < n_parallel
++        ? (int64_t) draft_cap * per_seq + (int64_t) (n_parallel - draft_cap)
++        : (int64_t) n_parallel * per_seq;
+ 
+     return {
+         /* .total   = */ (int32_t) std::min<int64_t>(n_batch, total),
+@@ -3601,6 +3743,7 @@ common_speculative * common_speculative_init(common_params_speculative & params,
+ 
+     common_speculative_ptr result(new common_speculative {
+         /* .dparams     = */ common_speculative_draft_params_vec(n_seq),
++        /* .valid       = */ std::vector<bool>(n_seq, true),
+         /* .impls       = */ std::move(impls),
+         /* .impl_last   = */ std::vector<common_speculative_impl *>(n_seq, nullptr),
+         /* .synth_probs = */ {},
+@@ -3652,15 +3795,36 @@ common_speculative_draft_params & common_speculative_get_draft_params(
+ }
+ 
+ void common_speculative_begin(common_speculative * spec, llama_seq_id seq_id, const llama_tokens & prompt) {
+-    if (spec == nullptr) {
+-        return;
++    if (spec == nullptr || seq_id < 0 || seq_id >= (llama_seq_id) spec->dparams.size()) {
++        return; // no speculative state for this sequence (e.g. above the draft cap)
+     }
+ 
++    bool ready = true;
++
+     for (auto & impl : spec->impls) {
+         common_time_meas tm(impl->t_begin_us, !impl->gen_perf);
+         impl->begin(seq_id, prompt);
+         impl->n_call_begin++;
++        ready = ready && impl->prompt_ready(seq_id, prompt);
+     }
++
++    spec->valid[seq_id] = ready;
++}
++
++void common_speculative_invalidate(common_speculative * spec, llama_seq_id seq_id) {
++    if (spec == nullptr || seq_id < 0 || seq_id >= (llama_seq_id) spec->dparams.size()) {
++        return;
++    }
++
++    spec->valid[seq_id] = false;
++}
++
++bool common_speculative_can_draft(const common_speculative * spec, llama_seq_id seq_id) {
++    if (spec == nullptr || seq_id < 0 || seq_id >= (llama_seq_id) spec->valid.size()) {
++        return false;
++    }
++
++    return spec->valid[seq_id];
+ }
+ 
+ bool common_speculative_process(common_speculative * spec, const common_batch & batch) {
+@@ -3687,7 +3851,12 @@ void common_speculative_draft(common_speculative * spec) {
+     {
+         int n_drafting = 0;
+ 
+-        for (auto & dp : dparams) {
++        for (llama_seq_id seq_id = 0; seq_id < (llama_seq_id) dparams.size(); ++seq_id) {
++            auto & dp = dparams[seq_id];
++            if (dp.drafting && (seq_id >= (llama_seq_id) spec->valid.size() || !spec->valid[seq_id])) {
++                dp.drafting = false;
++            }
++
+             GGML_ASSERT(!dp.drafting || dp.result->empty());
+ 
+             if (dp.drafting) {
+@@ -3768,6 +3937,9 @@ void common_speculative_draft(common_speculative * spec) {
+ }
+ 
+ void common_speculative_accept(common_speculative * spec, llama_seq_id seq_id, uint16_t n_accepted) {
++    if (spec == nullptr || seq_id < 0 || seq_id >= (llama_seq_id) spec->dparams.size()) {
++        return; // no speculative state for this sequence (e.g. above the draft cap)
++    }
+     common_speculative_impl * impl = spec->impl_last[seq_id];
+ 
+     if (impl == nullptr) {
+@@ -3805,6 +3977,9 @@ void common_speculative_accept(common_speculative * spec, llama_seq_id seq_id, u
+ 
+ // TODO: support the case of more than one speculative implementations having a state
+ bool common_speculative_get_state(common_speculative * spec, llama_seq_id seq_id, std::vector<uint8_t> & data) {
++    if (spec == nullptr || seq_id < 0 || seq_id >= (llama_seq_id) spec->dparams.size()) {
++        return false; // no speculative state for this sequence (e.g. above the draft cap)
++    }
+     if (spec == nullptr) {
+         return false;
+     }
+@@ -3819,6 +3994,9 @@ bool common_speculative_get_state(common_speculative * spec, llama_seq_id seq_id
+ }
+ 
+ void common_speculative_set_state(common_speculative * spec, llama_seq_id seq_id, const std::vector<uint8_t> & data) {
++    if (spec == nullptr || seq_id < 0 || seq_id >= (llama_seq_id) spec->dparams.size()) {
++        return; // no speculative state for this sequence (e.g. above the draft cap)
++    }
+     if (spec == nullptr) {
+         return;
+     }
+diff --git a/common/speculative.h b/common/speculative.h
+index b40c171..93ff8b2 100644
+--- a/common/speculative.h
++++ b/common/speculative.h
+@@ -30,6 +30,10 @@ int32_t common_speculative_n_max(const common_params_speculative * spec);
+ // return the max number of draft tokens from the initialized implementations
+ int32_t common_speculative_n_max(const common_speculative * spec);
+ 
++// effective number of sequences the draft context (and the speculative state) is sized for:
++// draft.n_parallel (0 - inherit n_parallel), clamped to n_parallel
++int32_t common_speculative_draft_n_parallel(const common_params_speculative * spec, int32_t n_parallel);
++
+ // validate and resolve the unconditional synthetic acceptance rates
+ std::vector<double> common_speculative_synth_rates_resolve(const common_params_speculative * spec, int32_t n_max);
+ 
+@@ -44,8 +48,9 @@ struct common_speculative_output_limits {
+ };
+ 
+ // return the output limits needed for speculative decoding
++// n_draft_cap > 0: only the first n_draft_cap sequences draft, the rest need a single output row each
+ common_speculative_output_limits common_speculative_get_output_limits(
+-        int32_t n_batch, int32_t n_parallel, int32_t n_draft);
++        int32_t n_batch, int32_t n_parallel, int32_t n_draft, int32_t n_draft_cap = 0);
+ 
+ // return true if the target and draft models have compatible vocabs
+ bool common_speculative_are_compatible(const llama_model * model_tgt, const llama_model * model_dft);
+@@ -92,6 +97,12 @@ common_speculative_draft_params & common_speculative_get_draft_params(common_spe
+ // optionally call once at the beginning of a new generation
+ void common_speculative_begin(common_speculative * spec, llama_seq_id seq_id, const llama_tokens & prompt);
+ 
++// drop the draft state of a sequence: no draft is generated until a new prompt is injected
++void common_speculative_invalidate(common_speculative * spec, llama_seq_id seq_id);
++
++// true if the sequence can draft: its draft state is valid for the current prompt
++bool common_speculative_can_draft(const common_speculative * spec, llama_seq_id seq_id);
++
+ // process the batch and update the internal state of the speculative context
+ bool common_speculative_process(common_speculative * spec, const common_batch & batch);
+ 
+diff --git a/ggml/src/ggml-cuda/smallops-fattn.cuh b/ggml/src/ggml-cuda/smallops-fattn.cuh
+index b74966e..e544a54 100644
+--- a/ggml/src/ggml-cuda/smallops-fattn.cuh
++++ b/ggml/src/ggml-cuda/smallops-fattn.cuh
+@@ -23,6 +23,8 @@
+ #define SO_STRIDE_V (SO_D + 8)     // values per V tile row
+ #define SO_LOG2E  1.4426950408889634f // KQ is kept in units of log2, exp2f is a single instruction
+ #define SO_W      4                // query rows per block
++#define SO_W16_AHI_STRIDE (512 + 4) // padded row of the W=16 shared accumulator spill
++#define SO_W16_SMEM_BYTES (8*SO_W16_AHI_STRIDE*(int) sizeof(float)) // 8 floats per thread, 512 threads, padded
+ 
+ // K is used as stored (int8) against Q as 16 bit integers in two int8 planes, so KQ has no error besides the rounding of Q and the f32 sums.
+ static __device__ __forceinline__ void so_mma_s8(int * c, const uint32_t * a, const uint32_t * b) {
+@@ -89,6 +91,15 @@ struct so_tile_t<true> {
+     __align__(16) float  m[4][SO_NB]; // min offsets of K per block of 32 values
+ };
+ 
++template <bool KQ4, bool VQ4, bool DBUF>
++static constexpr size_t so_w16_smem_bytes() {
++    constexpr size_t stages = DBUF ? 2 : 1;
++    constexpr size_t raw_k  = SO_NB * (KQ4 ? SO_RAW_Q4_1 : SO_RAW);
++    constexpr size_t raw_v  = SO_NB * (VQ4 ? SO_RAW_Q4_1 : SO_RAW);
++    constexpr size_t tile   = sizeof(so_tile_t<KQ4>);
++    return stages*(raw_k + raw_v + tile) + 16*8*sizeof(float2) + SO_W16_SMEM_BYTES;
++}
++
+ // The 16 query heads of one row and K/V head as integers in two int8 planes: value = 256*q[0] + q[1], times s.
+ // Each thread reads its MMA fragments: thread l has the heads l/4 and l/4 + 8 and of each 16 values 4*(l%4) .. 4*(l%4) + 3.
+ // For Q8_BLK, q[0] holds one int8 plane, qs the 4 per-block scales per head and qsum the exact block sums for Q4_1 K.
+@@ -150,17 +161,49 @@ static __device__ __forceinline__ void so_fetch(const char * src, char * raw) {
+     }
+ }
+ 
++template <bool Q4>
++static __device__ __forceinline__ void so_fetch_unit_16(const char * src, const unsigned int dst0, const int u) {
++    if constexpr (Q4) {
++        const int r = u / 5, c = u - r*5;
++        cp_async_cg_16<0>(dst0 + r*SO_RAW_Q4_1 + 16*c, src + (int64_t) r*SO_ROW_Q4_1 + 16*c);
++    } else {
++        const int r = u < 512 ? u / 8 : u - 512;
++        const int c = u < 512 ? u % 8 : 8;
++        cp_async_cg_16<0>(dst0 + r*SO_RAW + 16*c, src + (int64_t) r*SO_ROW + 16*c);
++    }
++}
++
+ template <int W, bool KQ4, bool VQ4>
+ static __device__ __forceinline__ void so_fetch_kv(const char * srcK, const char * srcV, char * rawK, char * rawV) {
+-    if constexpr (KQ4) {
+-        so_fetch_q4_1<W>(srcK, rawK);
++    if constexpr (W == 16) {
++        const int tid = threadIdx.x;
++        constexpr int UK = KQ4 ? 320 : 576;
++        constexpr int UV = VQ4 ? 320 : 576;
++        constexpr int UT = UK + UV;
++        const unsigned int dstK = ggml_cuda_cvta_generic_to_shared(rawK);
++        const unsigned int dstV = ggml_cuda_cvta_generic_to_shared(rawV);
++#pragma unroll
++        for (int pass = 0; pass < (UT + 511)/512; ++pass) {
++            const int u = pass*512 + tid;
++            if (u < UT) {
++                if (u < UK) {
++                    so_fetch_unit_16<KQ4>(srcK, dstK, u);
++                } else {
++                    so_fetch_unit_16<VQ4>(srcV, dstV, u - UK);
++                }
++            }
++        }
+     } else {
+-        so_fetch<W>(srcK, rawK);
+-    }
+-    if constexpr (VQ4) {
+-        so_fetch_q4_1<W>(srcV, rawV);
+-    } else {
+-        so_fetch<W>(srcV, rawV);
++        if constexpr (KQ4) {
++            so_fetch_q4_1<W>(srcK, rawK);
++        } else {
++            so_fetch<W>(srcK, rawK);
++        }
++        if constexpr (VQ4) {
++            so_fetch_q4_1<W>(srcV, rawV);
++        } else {
++            so_fetch<W>(srcV, rawV);
++        }
+     }
+ }
+ 
+@@ -294,14 +337,46 @@ static __device__ __forceinline__ void so_unpack_rows(const char * raw_K, const
+     }
+ }
+ 
+-// MASKFREE reads cell positions kv_pos (I32, -1 for empty cells) and query positions q_pos
+-// instead of the F16 mask: keep cell c for query row i if kv_pos[c] >= 0, kv_pos[c] <= q_pos[i]
+-// and (n_swa <= 0 or q_pos[i] - kv_pos[c] < n_swa).
++// MASKFREE reads packed (seq_id << 23) | pos entries in kv_pos / q_pos (I32,
++// -1 for empty or unpackable cells) instead of the F16 mask. Unpack with
++// seq = p >> 23, pos = p & 0x7FFFFF (valid for seq_id < 256, pos < 1 << 23;
++// see glimmer_mask_free_pack() in llama-kv-cache.cpp): keep cell c for query
++// row i iff kv_pos[c] >= 0, kv seq == q seq, kv pos <= q pos and
++// (n_swa <= 0 or q pos - kv pos < n_swa). A -1 query unpacks to seq -1 and so
++// keeps nothing. seq_id == 0 packs to pos itself, so single-sequence batches
++// are identical to the unpacked form.
++// keeps bits for one query row of a 64-cell batch, one warp; active must be warp uniform
++static __device__ __forceinline__ void so_maskfree_bits(
++        const int32_t * kv_pos, const int kb, const int lane, const int32_t q_s, const int32_t q_p, const int n_swa,
++        uint32_t & keep_lo, uint32_t & keep_hi) {
++    const int32_t * kp = kv_pos + kb*SO_NB + 2*lane;
++    const int32_t p0 = __ldg(kp);
++    const int32_t p1 = __ldg(kp + 1);
++    const int32_t kv_p0 = p0 & 0x7FFFFF, kv_p1 = p1 & 0x7FFFFF;
++    const bool k0 = p0 >= 0 && (p0 >> 23) == q_s && kv_p0 <= q_p && (n_swa <= 0 || q_p - kv_p0 < n_swa);
++    const bool k1 = p1 >= 0 && (p1 >> 23) == q_s && kv_p1 <= q_p && (n_swa <= 0 || q_p - kv_p1 < n_swa);
++    keep_lo = __ballot_sync(0xFFFFFFFFu, k0);
++    keep_hi = __ballot_sync(0xFFFFFFFFu, k1);
++}
++
++// true if any active query row in the block keeps a cell of batch kb; has a block barrier, all threads must call it
++static __device__ __forceinline__ bool so_block_keeps(
++        const int32_t * kv_pos, const int kb, const int lane, const bool active,
++        const int32_t q_s, const int32_t q_p, const int n_swa) {
++    uint32_t keep = 0;
++    if (active) {
++        uint32_t lo, hi;
++        so_maskfree_bits(kv_pos, kb, lane, q_s, q_p, n_swa, lo, hi);
++        keep = lo | hi;
++    }
++    return __syncthreads_or(keep != 0) != 0;
++}
++
+ template <int W, bool KQ4, bool VQ4, bool Q8BLK, bool MASKFREE = false>
+ static __device__ __forceinline__ void so_attn_impl(
+         const so_query * Q, const char * K, const char * V, const half * mask, const int64_t mask_stride,
+         float * parts, float2 * meta, const int n_rows, const int n_batches, const float scale,
+-        const int32_t * kv_pos, const int32_t * q_pos, const int n_swa) {
++        const int32_t * kv_pos, const int32_t * q_pos, const int n_swa, const int skip_empty) {
+     constexpr int RAW_K = KQ4 ? SO_RAW_Q4_1 : SO_RAW;
+     constexpr int RAW_V = VQ4 ? SO_RAW_Q4_1 : SO_RAW;
+     constexpr int ROW_K = KQ4 ? SO_ROW_Q4_1 : SO_ROW;
+@@ -314,11 +389,13 @@ static __device__ __forceinline__ void so_attn_impl(
+     const int row  = blockIdx.y*W + threadIdx.x/32;
+     const bool active = row < n_rows;
+ 
+-    int32_t qpos = 0;
++    int32_t q_s = 0, q_p = 0; // unpacked query seq_id and position (MASKFREE only)
+     if constexpr (MASKFREE) {
+-        qpos = q_pos[active ? row : 0];
++        const int32_t qp = q_pos[active ? row : 0];
++        q_s = qp >> 23;
++        q_p = qp & 0x7FFFFF;
+     } else {
+-        (void) kv_pos; (void) q_pos; (void) n_swa;
++        (void) kv_pos; (void) q_pos; (void) n_swa; (void) skip_empty;
+     }
+ 
+     __shared__ __align__(16) char raw_K[SO_NB*RAW_K];
+@@ -335,17 +412,30 @@ static __device__ __forceinline__ void so_attn_impl(
+         mask += (active ? row : 0)*mask_stride;
+     }
+ 
+-    so_fetch_kv<W, KQ4, VQ4>(K + (int64_t) k_beg*SO_NB*ROW_K, V + (int64_t) k_beg*SO_NB*ROW_V, raw_K, raw_V);
++    int kb = k_beg;
++    if constexpr (MASKFREE) {
++        if (skip_empty) {
++            while (kb < k_end && !so_block_keeps(kv_pos, kb, lane, active, q_s, q_p, n_swa)) {
++                kb++;
++            }
++        }
++    }
++    const auto fetch_kb = [&](const int k) {
++        so_fetch_kv<W, KQ4, VQ4>(K + (int64_t) k*SO_NB*ROW_K, V + (int64_t) k*SO_NB*ROW_V, raw_K, raw_V);
++    };
++    if (kb < k_end) {
++        fetch_kb(kb);
++    }
+ 
+     half2 m[SO_NB/8] = {};
+-    const auto load_mask = [&](const int kb) {
++    const auto load_mask = [&](const int k) {
+ #pragma unroll
+         for (int t = 0; t < SO_NB/8; ++t) {
+-            m[t] = *(const half2 *) (mask + kb*SO_NB + 8*t + 2*(lane%4));
++            m[t] = *(const half2 *) (mask + k*SO_NB + 8*t + 2*(lane%4));
+         }
+     };
+     if constexpr (!MASKFREE) {
+-        load_mask(k_beg);
++        load_mask(kb);
+     }
+ 
+     uint32_t q_hi[4][4];
+@@ -394,30 +484,53 @@ static __device__ __forceinline__ void so_attn_impl(
+     float vmax[2] = { -INFINITY, -INFINITY };
+     float vsum[2] = { 0.0f, 0.0f };
+ 
+-    for (int kb = k_beg; kb < k_end; ++kb) {
++    for (int kb = k_beg; kb < k_end; ) {
+         cp_async_wait_all();
+         __syncthreads();
+         so_unpack_rows<W, KQ4, VQ4>(raw_K, raw_V, off, tile);
+-        __syncthreads();
+ 
+-        float c[SO_NB/8][4] = {};
+-        if (kb + 1 < k_end) {
+-            so_fetch_kv<W, KQ4, VQ4>(K + (int64_t) (kb + 1)*SO_NB*ROW_K, V + (int64_t) (kb + 1)*SO_NB*ROW_V, raw_K, raw_V);
++        int next_kb = k_end;
++        if constexpr (MASKFREE) {
++            if (skip_empty) {
++                next_kb = kb + 1;
++                if (next_kb < k_end) {
++                    bool any = so_block_keeps(kv_pos, next_kb, lane, active, q_s, q_p, n_swa);
++                    while (!any && next_kb + 1 < k_end) {
++                        next_kb++;
++                        any = so_block_keeps(kv_pos, next_kb, lane, active, q_s, q_p, n_swa);
++                    }
++                    if (!any) {
++                        next_kb = k_end;
++                    }
++                } else {
++                    __syncthreads();
++                    next_kb = k_end;
++                }
++            } else {
++                __syncthreads();
++                next_kb = kb + 1;
++            }
++        } else {
++            __syncthreads();
++            next_kb = kb + 1;
++        }
++        if (next_kb < k_end) {
++            fetch_kb(next_kb);
+         }
+         if (!active) {
++            kb = next_kb;
+             continue;
+         }
+ 
+         // lane l checks cells 2*l and 2*l+1, two ballots pack all 64 keep bits of the batch
++        float c[SO_NB/8][4] = {};
+         uint32_t keep_lo = 0, keep_hi = 0;
+         if constexpr (MASKFREE) {
+-            const int32_t * kp = kv_pos + kb*SO_NB + 2*lane;
+-            const int32_t p0 = __ldg(kp);
+-            const int32_t p1 = __ldg(kp + 1);
+-            const bool k0 = p0 >= 0 && p0 <= qpos && (n_swa <= 0 || qpos - p0 < n_swa);
+-            const bool k1 = p1 >= 0 && p1 <= qpos && (n_swa <= 0 || qpos - p1 < n_swa);
+-            keep_lo = __ballot_sync(0xFFFFFFFFu, k0);
+-            keep_hi = __ballot_sync(0xFFFFFFFFu, k1);
++            so_maskfree_bits(kv_pos, kb, lane, q_s, q_p, n_swa, keep_lo, keep_hi);
++            if (skip_empty && (keep_lo | keep_hi) == 0) {
++                kb = next_kb;
++                continue;
++            }
+         }
+ 
+         if constexpr (Q8BLK) {
+@@ -581,6 +694,7 @@ static __device__ __forceinline__ void so_attn_impl(
+                 }
+             }
+         }
++        kb = next_kb;
+     }
+ 
+     if (!active) {
+@@ -608,7 +722,7 @@ __launch_bounds__(32*W, 8/W)
+ static __global__ void smallops_attn(
+         const so_query * Q, const char * K, const char * V, const half * mask, const int64_t mask_stride,
+         float * parts, float2 * meta, const int n_rows, const int n_batches, const float scale) {
+-    so_attn_impl<W, KQ4, VQ4, false, false>(Q, K, V, mask, mask_stride, parts, meta, n_rows, n_batches, scale, nullptr, nullptr, 0);
++    so_attn_impl<W, KQ4, VQ4, false, false>(Q, K, V, mask, mask_stride, parts, meta, n_rows, n_batches, scale, nullptr, nullptr, 0, 0);
+ }
+ 
+ template <int W, bool KQ4, bool VQ4>
+@@ -616,23 +730,23 @@ __launch_bounds__(32*W, 8/W)
+ static __global__ void smallops_attn_q8blk(
+         const so_query * Q, const char * K, const char * V, const half * mask, const int64_t mask_stride,
+         float * parts, float2 * meta, const int n_rows, const int n_batches, const float scale) {
+-    so_attn_impl<W, KQ4, VQ4, true, false>(Q, K, V, mask, mask_stride, parts, meta, n_rows, n_batches, scale, nullptr, nullptr, 0);
++    so_attn_impl<W, KQ4, VQ4, true, false>(Q, K, V, mask, mask_stride, parts, meta, n_rows, n_batches, scale, nullptr, nullptr, 0, 0);
+ }
+ 
+ template <int W, bool KQ4, bool VQ4>
+ __launch_bounds__(32*W, 8/W)
+ static __global__ void smallops_attn_maskfree(
+         const so_query * Q, const char * K, const char * V, const int32_t * kv_pos, const int32_t * q_pos, const int n_swa,
+-        float * parts, float2 * meta, const int n_rows, const int n_batches, const float scale) {
+-    so_attn_impl<W, KQ4, VQ4, false, true>(Q, K, V, nullptr, 0, parts, meta, n_rows, n_batches, scale, kv_pos, q_pos, n_swa);
++        float * parts, float2 * meta, const int n_rows, const int n_batches, const float scale, const int skip_empty) {
++    so_attn_impl<W, KQ4, VQ4, false, true>(Q, K, V, nullptr, 0, parts, meta, n_rows, n_batches, scale, kv_pos, q_pos, n_swa, skip_empty);
+ }
+ 
+ template <int W, bool KQ4, bool VQ4>
+ __launch_bounds__(32*W, 8/W)
+ static __global__ void smallops_attn_q8blk_maskfree(
+         const so_query * Q, const char * K, const char * V, const int32_t * kv_pos, const int32_t * q_pos, const int n_swa,
+-        float * parts, float2 * meta, const int n_rows, const int n_batches, const float scale) {
+-    so_attn_impl<W, KQ4, VQ4, true, true>(Q, K, V, nullptr, 0, parts, meta, n_rows, n_batches, scale, kv_pos, q_pos, n_swa);
++        float * parts, float2 * meta, const int n_rows, const int n_batches, const float scale, const int skip_empty) {
++    so_attn_impl<W, KQ4, VQ4, true, true>(Q, K, V, nullptr, 0, parts, meta, n_rows, n_batches, scale, kv_pos, q_pos, n_swa, skip_empty);
+ }
+ 
+ static __device__ __forceinline__ void so_ldmatrix_x2(uint32_t * b, const void * p) {
+@@ -721,18 +835,23 @@ static __device__ __forceinline__ void so_unpack_w16(const char * raw_K, const c
+     }
+ }
+ 
+-// W=16 q8blk prefill kernel: 128 registers, Q reloaded per K block from L1
+-template <bool KQ4, bool VQ4, bool MASKFREE = false>
++// W=16 q8blk prefill kernel: 128 registers, Q reloaded per K block from L1.
++// The last two accumulator rows acc[14..15] (8 floats per thread) are kept in
++// dynamic shared memory, so acc[0..13] stays in registers and the kernel fits
++// in the 128-register budget of __launch_bounds__(512, 1) with no stack spill.
++template <bool KQ4, bool VQ4, bool MASKFREE = false, bool DBUF = false>
+ static __device__ __forceinline__ void so_attn_q8blk_w16_impl(
+         const so_query * Q, const char * K, const char * V, const half * mask, const int64_t mask_stride,
+         const int32_t * kv_pos, const int32_t * q_pos, const int n_swa,
+-        float * parts, float2 * meta, const int n_rows, const int n_batches, const float scale) {
++        float * parts, float2 * meta, const int n_rows, const int n_batches, const float scale,
++        const int skip_empty, char * so_smem) {
+     constexpr int RAW_K = KQ4 ? SO_RAW_Q4_1 : SO_RAW;
+     constexpr int RAW_V = VQ4 ? SO_RAW_Q4_1 : SO_RAW;
+     constexpr int ROW_K = KQ4 ? SO_ROW_Q4_1 : SO_ROW;
+     constexpr int ROW_V = VQ4 ? SO_ROW_Q4_1 : SO_ROW;
+     constexpr int HOFF_K = KQ4 ? SO_RAW_Q4_1 : 128;
+     constexpr int HOFF_V = VQ4 ? SO_RAW_Q4_1 : 128;
++    constexpr int STAGES = DBUF ? 2 : 1;
+ 
+     const int lane = threadIdx.x & 31;
+     const int warp = threadIdx.x >> 5;
+@@ -740,17 +859,25 @@ static __device__ __forceinline__ void so_attn_q8blk_w16_impl(
+     const int row  = blockIdx.y*16 + warp;
+     const bool active = row < n_rows;
+ 
+-    int32_t qpos = 0;
++    int32_t q_s = 0, q_p = 0; // unpacked query seq_id and position (MASKFREE only)
+     if constexpr (MASKFREE) {
+-        qpos = q_pos[active ? row : 0];
++        const int32_t qp = q_pos[active ? row : 0];
++        q_s = qp >> 23;
++        q_p = qp & 0x7FFFFF;
+     } else {
+-        (void) kv_pos; (void) q_pos; (void) n_swa;
++        (void) kv_pos; (void) q_pos; (void) n_swa; (void) skip_empty;
+     }
+ 
+-    __shared__ __align__(16) char raw_K[SO_NB*RAW_K];
+-    __shared__ __align__(16) char raw_V[SO_NB*RAW_V];
+-    __shared__ so_tile_t<KQ4> tile;
+-    __shared__ float2 s_vmax[16][8];
++    char * const raw_K = so_smem;
++    char * const raw_V = raw_K + STAGES*SO_NB*RAW_K;
++    so_tile_t<KQ4> * const tiles = (so_tile_t<KQ4> *) (raw_V + STAGES*SO_NB*RAW_V);
++    float2 (* const s_vmax)[8] = (float2 (*)[8]) ((char *) tiles + STAGES*sizeof(so_tile_t<KQ4>));
++    float * const so_acc_hi = (float *) (s_vmax + 16);
++    float * const ah = so_acc_hi + threadIdx.x;
++#pragma unroll
++    for (int k = 0; k < 8; ++k) {
++        ah[k*SO_W16_AHI_STRIDE] = 0.0f;
++    }
+ 
+     const int k_beg = (int64_t) n_batches* blockIdx.x     /gridDim.x;
+     const int k_end = (int64_t) n_batches*(blockIdx.x + 1)/gridDim.x;
+@@ -758,37 +885,30 @@ static __device__ __forceinline__ void so_attn_q8blk_w16_impl(
+ 
+     K += HOFF_K*head;
+     V += HOFF_V*head;
+-    so_fetch_kv<16, KQ4, VQ4>(K + (int64_t) k_beg*SO_NB*ROW_K, V + (int64_t) k_beg*SO_NB*ROW_V, raw_K, raw_V);
++    const auto fetch_kb = [&](const int k, const int stage) {
++        so_fetch_kv<16, KQ4, VQ4>(K + (int64_t) k*SO_NB*ROW_K, V + (int64_t) k*SO_NB*ROW_V,
++            raw_K + stage*SO_NB*RAW_K, raw_V + stage*SO_NB*RAW_V);
++    };
+ 
+     const so_query * Qr = Q + (active ? row : 0)*2 + head;
+-    float acc[SO_D/8][4] = {};
++    float acc[14][4] = {};
+     float vsum0 = 0.0f, vsum1 = 0.0f;
+     if ((lane & 3) == 0) {
+         s_vmax[warp][lane >> 2] = make_float2(-INFINITY, -INFINITY);
+     }
++    __syncwarp();
+     const float q_scale = scale*SO_LOG2E;
+ 
+-    for (int kb = k_beg; kb < k_end; ++kb) {
+-        cp_async_wait_all();
+-        __syncthreads();
+-        so_unpack_w16<KQ4, VQ4>(raw_K, raw_V, off, tile);
+-        __syncthreads();
+-        if (kb + 1 < k_end) {
+-            so_fetch_kv<16, KQ4, VQ4>(K + (int64_t) (kb + 1)*SO_NB*ROW_K, V + (int64_t) (kb + 1)*SO_NB*ROW_V, raw_K, raw_V);
+-        }
++    const auto process = [&](const int kb, so_tile_t<KQ4> & tile) {
+         if (!active) {
+-            continue;
++            return;
+         }
+-
+         uint32_t keep_lo = 0, keep_hi = 0;
+         if constexpr (MASKFREE) {
+-            const int32_t * kp = kv_pos + kb*SO_NB + 2*lane;
+-            const int32_t p0 = __ldg(kp);
+-            const int32_t p1 = __ldg(kp + 1);
+-            const bool k0 = p0 >= 0 && p0 <= qpos && (n_swa <= 0 || qpos - p0 < n_swa);
+-            const bool k1 = p1 >= 0 && p1 <= qpos && (n_swa <= 0 || qpos - p1 < n_swa);
+-            keep_lo = __ballot_sync(0xFFFFFFFFu, k0);
+-            keep_hi = __ballot_sync(0xFFFFFFFFu, k1);
++            so_maskfree_bits(kv_pos, kb, lane, q_s, q_p, n_swa, keep_lo, keep_hi);
++            if (skip_empty && (keep_lo | keep_hi) == 0) {
++                return;
++            }
+         }
+ 
+         union { float c[SO_NB/8][4]; uint32_t p[SO_NB/16][4]; } cp;
+@@ -799,8 +919,8 @@ static __device__ __forceinline__ void so_attn_q8blk_w16_impl(
+ #pragma unroll 1
+         for (int b = 0; b < 4; ++b) {
+             const uint4 qfrag = __ldg(&Qr->q[0][b][lane]);
+-            const float qs0 = __ldg(&Qr->qs[b][lane >> 2]);
+-            const float qs1 = __ldg(&Qr->qs[b][(lane >> 2) + 8]);
++            const float qs0 = q_scale*__ldg(&Qr->qs[b][lane >> 2]);
++            const float qs1 = q_scale*__ldg(&Qr->qs[b][(lane >> 2) + 8]);
+             float qm0 = 0.0f, qm1 = 0.0f;
+             if constexpr (KQ4) {
+                 qm0 = __ldg(&Qr->qsum[b][lane >> 2]);
+@@ -832,7 +952,10 @@ static __device__ __forceinline__ void so_attn_q8blk_w16_impl(
+         __syncwarp();
+         float vmax0 = vm.x, vmax1 = vm.y;
+         float mx0 = vmax0, mx1 = vmax1;
+-        const half * mp = mask + (int64_t) (active ? row : 0)*mask_stride + (int64_t) kb*SO_NB + 2*(lane & 3);
++        const half * mp = nullptr;
++        if constexpr (!MASKFREE) {
++            mp = mask + (int64_t) (active ? row : 0)*mask_stride + (int64_t) kb*SO_NB + 2*(lane & 3);
++        }
+ #pragma unroll
+         for (int t = 0; t < SO_NB/8; ++t) {
+             float m0, m1;
+@@ -845,10 +968,10 @@ static __device__ __forceinline__ void so_attn_q8blk_w16_impl(
+                 m0 = SO_LOG2E*mf.x;
+                 m1 = SO_LOG2E*mf.y;
+             }
+-            cp.c[t][0] = cp.c[t][0]*q_scale + m0;
+-            cp.c[t][1] = cp.c[t][1]*q_scale + m1;
+-            cp.c[t][2] = cp.c[t][2]*q_scale + m0;
+-            cp.c[t][3] = cp.c[t][3]*q_scale + m1;
++            cp.c[t][0] += m0;
++            cp.c[t][1] += m1;
++            cp.c[t][2] += m0;
++            cp.c[t][3] += m1;
+             mx0 = fmaxf(mx0, fmaxf(cp.c[t][0], cp.c[t][1]));
+             mx1 = fmaxf(mx1, fmaxf(cp.c[t][2], cp.c[t][3]));
+         }
+@@ -865,18 +988,28 @@ static __device__ __forceinline__ void so_attn_q8blk_w16_impl(
+         if (s0 != 1.0f) {
+             vsum0 *= s0;
+ #pragma unroll
+-            for (int n = 0; n < SO_D/8; ++n) {
++            for (int n = 0; n < 14; ++n) {
+                 acc[n][0] *= s0;
+                 acc[n][1] *= s0;
+             }
++#pragma unroll
++            for (int n = 14; n < SO_D/8; ++n) {
++                ah[((n - 14)*4 + 0)*SO_W16_AHI_STRIDE] *= s0;
++                ah[((n - 14)*4 + 1)*SO_W16_AHI_STRIDE] *= s0;
++            }
+         }
+         if (s1 != 1.0f) {
+             vsum1 *= s1;
+ #pragma unroll
+-            for (int n = 0; n < SO_D/8; ++n) {
++            for (int n = 0; n < 14; ++n) {
+                 acc[n][2] *= s1;
+                 acc[n][3] *= s1;
+             }
++#pragma unroll
++            for (int n = 14; n < SO_D/8; ++n) {
++                ah[((n - 14)*4 + 2)*SO_W16_AHI_STRIDE] *= s1;
++                ah[((n - 14)*4 + 3)*SO_W16_AHI_STRIDE] *= s1;
++            }
+         }
+ #pragma unroll
+         for (int t = 0; t < SO_NB/8; ++t) {
+@@ -904,12 +1037,121 @@ static __device__ __forceinline__ void so_attn_q8blk_w16_impl(
+             for (int u = 0; u < 2; ++u) {
+                 const float2 a0 = so_unpack(s[u][0]);
+                 const float2 a1 = so_unpack(s[u][1]);
+-                acc[n + u][0] += a0.x;
+-                acc[n + u][1] += a0.y;
+-                acc[n + u][2] += a1.x;
+-                acc[n + u][3] += a1.y;
++                if (n + u < 14) {
++                    acc[n + u][0] += a0.x;
++                    acc[n + u][1] += a0.y;
++                    acc[n + u][2] += a1.x;
++                    acc[n + u][3] += a1.y;
++                } else {
++                    float * p = ah + (n + u - 14)*4*SO_W16_AHI_STRIDE;
++                    p[0*SO_W16_AHI_STRIDE] += a0.x;
++                    p[1*SO_W16_AHI_STRIDE] += a0.y;
++                    p[2*SO_W16_AHI_STRIDE] += a1.x;
++                    p[3*SO_W16_AHI_STRIDE] += a1.y;
++                }
+             }
+         }
++    };
++
++    if constexpr (DBUF) {
++        int kb_cur = k_beg;
++        if constexpr (MASKFREE) {
++            if (skip_empty) {
++                while (kb_cur < k_end && !so_block_keeps(kv_pos, kb_cur, lane, active, q_s, q_p, n_swa)) {
++                    kb_cur++;
++                }
++            }
++        }
++        if (kb_cur < k_end) {
++            fetch_kb(kb_cur, 0);
++            cp_async_wait_all();
++            __syncthreads();
++            so_unpack_w16<KQ4, VQ4>(raw_K, raw_V, off, tiles[0]);
++            const auto next_nonempty = [&](int k) {
++                if constexpr (MASKFREE) {
++                    if (skip_empty) {
++                        while (k < k_end && !so_block_keeps(kv_pos, k, lane, active, q_s, q_p, n_swa)) {
++                            k++;
++                        }
++                    }
++                }
++                return k;
++            };
++            int kb_nxt = k_end;
++            if (kb_cur + 1 < k_end) {
++                kb_nxt = next_nonempty(kb_cur + 1);
++            }
++            if (kb_nxt < k_end) {
++                fetch_kb(kb_nxt, 1);
++            }
++            int cur = 0;
++            while (kb_cur < k_end) {
++                cp_async_wait_all();
++                __syncthreads();
++                int kb_nxt2 = k_end;
++                if (kb_nxt < k_end && kb_nxt + 1 < k_end) {
++                    kb_nxt2 = next_nonempty(kb_nxt + 1);
++                }
++                if (kb_nxt2 < k_end) {
++                    fetch_kb(kb_nxt2, cur);
++                }
++                process(kb_cur, tiles[cur]);
++                if (kb_nxt < k_end) {
++                    so_unpack_w16<KQ4, VQ4>(raw_K + (cur ^ 1)*SO_NB*RAW_K, raw_V + (cur ^ 1)*SO_NB*RAW_V, off, tiles[cur ^ 1]);
++                }
++                kb_cur = kb_nxt;
++                kb_nxt = kb_nxt2;
++                cur ^= 1;
++            }
++        }
++    } else {
++        int kb = k_beg;
++        if constexpr (MASKFREE) {
++            if (skip_empty) {
++                while (kb < k_end && !so_block_keeps(kv_pos, kb, lane, active, q_s, q_p, n_swa)) {
++                    kb++;
++                }
++            }
++        }
++        if (kb < k_end) {
++            fetch_kb(kb, 0);
++        }
++        for (; kb < k_end; ) {
++            cp_async_wait_all();
++            __syncthreads();
++            so_unpack_w16<KQ4, VQ4>(raw_K, raw_V, off, tiles[0]);
++
++            int next_kb = k_end;
++            if constexpr (MASKFREE) {
++                if (skip_empty) {
++                    next_kb = kb + 1;
++                    if (next_kb < k_end) {
++                        bool any = so_block_keeps(kv_pos, next_kb, lane, active, q_s, q_p, n_swa);
++                        while (!any && next_kb + 1 < k_end) {
++                            next_kb++;
++                            any = so_block_keeps(kv_pos, next_kb, lane, active, q_s, q_p, n_swa);
++                        }
++                        if (!any) {
++                            next_kb = k_end;
++                        }
++                    } else {
++                        __syncthreads();
++                        next_kb = k_end;
++                    }
++                } else {
++                    __syncthreads();
++                    next_kb = kb + 1;
++                }
++            } else {
++                __syncthreads();
++                next_kb = kb + 1;
++            }
++            if (next_kb < k_end) {
++                fetch_kb(next_kb, 0);
++            }
++            process(kb, tiles[0]);
++            kb = next_kb;
++        }
+     }
+ 
+     if (!active) {
+@@ -924,9 +1166,14 @@ static __device__ __forceinline__ void so_attn_q8blk_w16_impl(
+             meta[i0] = make_float2(vm.x, all);
+         }
+ #pragma unroll
+-        for (int n = 0; n < SO_D/8; ++n) {
++        for (int n = 0; n < 14; ++n) {
+             *(float2 *) (parts + i0*SO_D + 8*n + 2*(lane & 3)) = make_float2(acc[n][0], acc[n][1]);
+         }
++#pragma unroll
++        for (int n = 14; n < SO_D/8; ++n) {
++            const float * p = ah + (n - 14)*4*SO_W16_AHI_STRIDE;
++            *(float2 *) (parts + i0*SO_D + 8*n + 2*(lane & 3)) = make_float2(p[0], p[1*SO_W16_AHI_STRIDE]);
++        }
+     }
+     {
+         const float sum = vsum1 + __shfl_xor_sync(0xFFFFFFFF, vsum1, 1);
+@@ -935,27 +1182,476 @@ static __device__ __forceinline__ void so_attn_q8blk_w16_impl(
+             meta[i0 + 8] = make_float2(vm.y, all);
+         }
+ #pragma unroll
+-        for (int n = 0; n < SO_D/8; ++n) {
++        for (int n = 0; n < 14; ++n) {
+             *(float2 *) (parts + (i0 + 8)*SO_D + 8*n + 2*(lane & 3)) = make_float2(acc[n][2], acc[n][3]);
+         }
++#pragma unroll
++        for (int n = 14; n < SO_D/8; ++n) {
++            const float * p = ah + (n - 14)*4*SO_W16_AHI_STRIDE;
++            *(float2 *) (parts + (i0 + 8)*SO_D + 8*n + 2*(lane & 3)) = make_float2(p[2*SO_W16_AHI_STRIDE], p[3*SO_W16_AHI_STRIDE]);
++        }
+     }
+ }
+ 
+-template <bool KQ4, bool VQ4>
++template <bool KQ4, bool VQ4, bool DBUF = false>
+ __launch_bounds__(512, 1)
+ static __global__ void smallops_attn_q8blk_w16(
+         const so_query * Q, const char * K, const char * V, const half * mask, const int64_t mask_stride,
+         const int32_t * kv_pos, const int32_t * q_pos, const int n_swa,
+         float * parts, float2 * meta, const int n_rows, const int n_batches, const float scale) {
+-    so_attn_q8blk_w16_impl<KQ4, VQ4, false>(Q, K, V, mask, mask_stride, kv_pos, q_pos, n_swa, parts, meta, n_rows, n_batches, scale);
++    extern __shared__ __align__(16) char so_smem[];
++    so_attn_q8blk_w16_impl<KQ4, VQ4, false, DBUF>(Q, K, V, mask, mask_stride, kv_pos, q_pos, n_swa, parts, meta, n_rows, n_batches, scale, 0, so_smem);
+ }
+ 
+-template <bool KQ4, bool VQ4>
++template <bool KQ4, bool VQ4, bool DBUF = false>
+ __launch_bounds__(512, 1)
+ static __global__ void smallops_attn_q8blk_w16_maskfree(
+         const so_query * Q, const char * K, const char * V, const int32_t * kv_pos, const int32_t * q_pos, const int n_swa,
+-        float * parts, float2 * meta, const int n_rows, const int n_batches, const float scale) {
+-    so_attn_q8blk_w16_impl<KQ4, VQ4, true>(Q, K, V, nullptr, 0, kv_pos, q_pos, n_swa, parts, meta, n_rows, n_batches, scale);
++        float * parts, float2 * meta, const int n_rows, const int n_batches, const float scale, const int skip_empty) {
++    extern __shared__ __align__(16) char so_smem[];
++    so_attn_q8blk_w16_impl<KQ4, VQ4, true, DBUF>(Q, K, V, nullptr, 0, kv_pos, q_pos, n_swa, parts, meta, n_rows, n_batches, scale, skip_empty, so_smem);
++}
++
++// Sparse maskfree attention for batched decode: one query row and one K/V head per warp. A prepare pass
++// (run once per graph replay and cache) compacts the kept cells of every query row, spread over cache blocks,
++// into a per-row list; the attention kernel then processes an equal slice of that list per chunk in batches of
++// SNB cells. Empty cells are never loaded or computed.
++#define SO_S1_MAX_KV (1 << 20)
++#define SO_S1_MAX_ROWS 256
++#define SO_S1_PREP_P 4
++
++static __device__ int32_t g_s1_cells[2][SO_S1_MAX_KV];
++static __device__ int32_t g_s1_pcnt [2][SO_S1_MAX_ROWS*SO_S1_PREP_P];
++static __device__ int32_t g_s1_poff [2][SO_S1_MAX_ROWS*SO_S1_PREP_P];
++static __device__ int32_t g_s1_roff [2][SO_S1_MAX_ROWS];
++static __device__ int32_t g_s1_rcnt [2][SO_S1_MAX_ROWS];
++
++static __device__ __forceinline__ bool so_s1_keep(const int32_t p, const int32_t q_s, const int32_t q_p, const int n_swa) {
++    const int32_t kvp = p & 0x7FFFFF;
++    return p >= 0 && (p >> 23) == q_s && kvp <= q_p && (n_swa <= 0 || q_p - kvp < n_swa);
++}
++
++// one warp per (row, part): count the kept cells of row in part of the cache
++static __global__ void so_s1_prep_count(const int32_t * kv_pos, const int32_t * q_pos, const int n_swa, const int n_words, const int slot) {
++    const int row = blockIdx.x, part = blockIdx.y, lane = threadIdx.x;
++    const int w_beg = n_words*part/SO_S1_PREP_P;
++    const int w_end = n_words*(part + 1)/SO_S1_PREP_P;
++    const int32_t qp = __ldg(q_pos + row);
++    const int32_t q_s = qp >> 23, q_p = qp & 0x7FFFFF;
++    int cnt = 0;
++    for (int w = w_beg; w < w_end; w += 8) {
++        const int nw = w_end - w < 8 ? w_end - w : 8;
++        int32_t pv[8];
++#pragma unroll
++        for (int k = 0; k < 8; ++k) {
++            if (k < nw) {
++                pv[k] = __ldg(kv_pos + (int64_t) (w + k)*32 + lane);
++            }
++        }
++#pragma unroll
++        for (int k = 0; k < 8; ++k) {
++            if (k < nw) {
++                cnt += __popc(__ballot_sync(0xFFFFFFFFu, so_s1_keep(pv[k], q_s, q_p, n_swa)));
++            }
++        }
++    }
++    if (lane == 0) {
++        g_s1_pcnt[slot][row*SO_S1_PREP_P + part] = cnt;
++    }
++}
++
++// one block: prefix sum of the part counts -> cell offsets and per-row counts
++static __global__ void so_s1_prep_offsets(const int n_rows, const int slot) {
++    __shared__ int s_warp[8];
++    const int t = threadIdx.x, lane = t & 31, warp = t >> 5;
++    int cnt = 0, pre[SO_S1_PREP_P];
++    if (t < n_rows) {
++        for (int p = 0; p < SO_S1_PREP_P; ++p) {
++            pre[p] = cnt;
++            cnt += g_s1_pcnt[slot][t*SO_S1_PREP_P + p];
++        }
++    }
++    int x = cnt;
++#pragma unroll
++    for (int o = 1; o < 32; o *= 2) {
++        const int y = __shfl_up_sync(0xFFFFFFFFu, x, o);
++        if (lane >= o) {
++            x += y;
++        }
++    }
++    if (lane == 31) {
++        s_warp[warp] = x;
++    }
++    __syncthreads();
++    if (t == 0) {
++        int acc = 0;
++        for (int w = 0; w < 8; ++w) {
++            const int v = s_warp[w];
++            s_warp[w] = acc;
++            acc += v;
++        }
++    }
++    __syncthreads();
++    if (t < n_rows) {
++        const int off = s_warp[warp] + (x - cnt);
++        g_s1_roff[slot][t] = off;
++        g_s1_rcnt[slot][t] = cnt;
++        for (int p = 0; p < SO_S1_PREP_P; ++p) {
++            g_s1_poff[slot][t*SO_S1_PREP_P + p] = off + pre[p];
++        }
++    }
++}
++
++// one warp per (row, part): store the kept cell indices in ascending order
++static __global__ void so_s1_prep_scatter(const int32_t * kv_pos, const int32_t * q_pos, const int n_swa, const int n_words, const int slot) {
++    const int row = blockIdx.x, part = blockIdx.y, lane = threadIdx.x;
++    const int w_beg = n_words*part/SO_S1_PREP_P;
++    const int w_end = n_words*(part + 1)/SO_S1_PREP_P;
++    const int32_t qp = __ldg(q_pos + row);
++    const int32_t q_s = qp >> 23, q_p = qp & 0x7FFFFF;
++    int32_t * const dst = g_s1_cells[slot] + g_s1_poff[slot][row*SO_S1_PREP_P + part];
++    const unsigned int mask_lt = (1u << lane) - 1u;
++    int pos = 0;
++    for (int w = w_beg; w < w_end; w += 8) {
++        const int nw = w_end - w < 8 ? w_end - w : 8;
++        int32_t pv[8];
++#pragma unroll
++        for (int k = 0; k < 8; ++k) {
++            if (k < nw) {
++                pv[k] = __ldg(kv_pos + (int64_t) (w + k)*32 + lane);
++            }
++        }
++#pragma unroll
++        for (int k = 0; k < 8; ++k) {
++            if (k < nw) {
++                const bool keep = so_s1_keep(pv[k], q_s, q_p, n_swa);
++                const uint32_t mask = __ballot_sync(0xFFFFFFFFu, keep);
++                if (mask) {
++                    if (keep) {
++                        dst[pos + __popc(mask & mask_lt)] = (w + k)*32 + lane;
++                    }
++                    pos += __popc(mask);
++                }
++            }
++        }
++    }
++}
++
++template <int SNB, bool KQ4>
++struct so_s1_ktile_t {
++    __align__(16) int8_t K[SNB*SO_STRIDE_K];
++    __align__(16) float  d[4][SNB];
++    __align__(16) float  m[4][SNB];
++};
++
++template <int SNB>
++struct so_s1_vtile_t {
++    __align__(16) half V[SNB*SO_STRIDE_V];
++};
++
++template <int SNB, bool KQ4, bool VQ4>
++struct so_s1_smem_t {
++    static constexpr int RAW_K = KQ4 ? SO_RAW_Q4_1 : SO_RAW;
++    static constexpr int RAW_V = VQ4 ? SO_RAW_Q4_1 : SO_RAW;
++    static constexpr int RAW_MAX = RAW_K > RAW_V ? RAW_K : RAW_V;
++    __align__(16) char raw[SNB*RAW_MAX];
++    union {
++        so_s1_ktile_t<SNB, KQ4> kt;
++        so_s1_vtile_t<SNB>      vt;
++    } tile;
++};
++
++template <bool Q4, int SNB>
++static __device__ __forceinline__ void so_s1_gather(const char * src, char * raw, const int * cells, const int nvalid, const int lane) {
++    constexpr int UNITS = Q4 ? 5 : 9;
++    constexpr int ROW   = Q4 ? SO_ROW_Q4_1 : SO_ROW;
++    const int c0 = cells[0];
++#pragma unroll
++    for (int u = lane; u < SNB*UNITS; u += 32) {
++        const int s = u / UNITS;
++        const int c = u - s*UNITS;
++        const int cell = s < nvalid ? cells[s] : c0;
++        cp_async_cg_16<0>(ggml_cuda_cvta_generic_to_shared(raw + u*16), src + (int64_t) cell*ROW + 16*c);
++    }
++}
++
++template <int SNB, bool KQ4>
++static __device__ __forceinline__ void so_s1_unpack_k(const char * raw, const int off, so_s1_ktile_t<SNB, KQ4> & t) {
++    const int j = threadIdx.x & 3, row0 = threadIdx.x >> 2;
++    constexpr int n = SNB/8;
++#pragma unroll
++    for (int r = 0; r < n; ++r) {
++        const int row = row0 + r*8;
++        if constexpr (KQ4) {
++#pragma unroll
++            for (int b = 0; b < 4; ++b) {
++                const char * blk = raw + row*SO_RAW_Q4_1 + 20*b;
++                const uint32_t qs = *(const uint32_t *) (blk + 4 + 4*j);
++                *(uint32_t *) (t.K + row*SO_STRIDE_K + 32*b +      4*j) =  qs       & 0x0F0F0F0Fu;
++                *(uint32_t *) (t.K + row*SO_STRIDE_K + 32*b + 16 + 4*j) = (qs >> 4) & 0x0F0F0F0Fu;
++                if (j == 0) {
++                    const half2 dm = *(const half2 *) blk;
++                    t.d[b][row] = __half2float(__low2half(dm));
++                    t.m[b][row] = __half2float(__high2half(dm));
++                }
++            }
++        } else {
++#pragma unroll
++            for (int b = 0; b < 4; ++b) {
++                const char * blk = raw + row*SO_RAW + off + 34*b;
++                const uint32_t * p = (const uint32_t *) (blk + 2*(b & 1) + 8*j);
++                const uint32_t w0 = p[0], w1 = p[1], w2 = (b & 1) ? 0 : p[2];
++                const uint32_t q0 = (b & 1) ? w0 : __funnelshift_r(w0, w1, 16);
++                const uint32_t q1 = (b & 1) ? w1 : __funnelshift_r(w1, w2, 16);
++                *(uint2 *) (t.K + row*SO_STRIDE_K + 32*b + 8*j) = make_uint2(q0, q1);
++                if (j == 0) {
++                    const uint32_t dd = (*(const uint16_t *) blk)*0x10001u;
++                    t.d[b][row] = __half2float(__low2half(*(const half2 *) &dd));
++                }
++            }
++        }
++    }
++}
++
++template <int SNB, bool VQ4>
++static __device__ __forceinline__ void so_s1_unpack_v(const char * raw, const int off, so_s1_vtile_t<SNB> & t) {
++    const int j = threadIdx.x & 3, row0 = threadIdx.x >> 2;
++    constexpr int n = SNB/8;
++#pragma unroll
++    for (int r = 0; r < n; ++r) {
++        const int row = row0 + r*8;
++        if constexpr (VQ4) {
++            const half2 c1024 = __float2half2_rn(1024.0f);
++#pragma unroll
++            for (int b = 0; b < 4; ++b) {
++                const char * blk = raw + row*SO_RAW_Q4_1 + 20*b;
++                const half2 dm = *(const half2 *) blk;
++                const half2 d2 = __low2half2(dm), m2 = __high2half2(dm);
++                const uint32_t qs = *(const uint32_t *) (blk + 4 + 4*j);
++                const uint32_t qlo = qs & 0x0F0F0F0Fu;
++                const uint32_t qhi = (qs >> 4) & 0x0F0F0F0Fu;
++                const uint32_t x0 = __byte_perm(qlo, 0x64646464u, 0x7170);
++                const uint32_t x1 = __byte_perm(qlo, 0x64646464u, 0x7372);
++                const uint32_t x2 = __byte_perm(qhi, 0x64646464u, 0x7170);
++                const uint32_t x3 = __byte_perm(qhi, 0x64646464u, 0x7372);
++                const half2 h0 = __hfma2(__hsub2(*(const half2 *) &x0, c1024), d2, m2);
++                const half2 h1 = __hfma2(__hsub2(*(const half2 *) &x1, c1024), d2, m2);
++                const half2 h2 = __hfma2(__hsub2(*(const half2 *) &x2, c1024), d2, m2);
++                const half2 h3 = __hfma2(__hsub2(*(const half2 *) &x3, c1024), d2, m2);
++                *(uint2 *) (t.V + row*SO_STRIDE_V + 32*b +      4*j) = make_uint2(*(const uint32_t *) &h0, *(const uint32_t *) &h1);
++                *(uint2 *) (t.V + row*SO_STRIDE_V + 32*b + 16 + 4*j) = make_uint2(*(const uint32_t *) &h2, *(const uint32_t *) &h3);
++            }
++        } else {
++#pragma unroll
++            for (int b = 0; b < 4; ++b) {
++                const char * blk = raw + row*SO_RAW + off + 34*b;
++                const uint32_t * p = (const uint32_t *) (blk + 2*(b & 1) + 8*j);
++                const uint32_t w0 = p[0], w1 = p[1], w2 = (b & 1) ? 0 : p[2];
++                const uint32_t dd = (*(const uint16_t *) blk)*0x10001u;
++                const uint32_t q0 = (b & 1) ? w0 : __funnelshift_r(w0, w1, 16);
++                const uint32_t q1 = (b & 1) ? w1 : __funnelshift_r(w1, w2, 16);
++                uint32_t h[4];
++#pragma unroll
++                for (int k = 0; k < 4; ++k) {
++                    const uint32_t qv = k < 2 ? q0 : q1;
++                    const uint32_t x  = __byte_perm(qv ^ 0x80808080u, 0x64646464u, (k & 1) ? 0x7372 : 0x7170);
++                    const half2    y  = __hmul2(__hsub2(*(const half2 *) &x, __float2half2_rn(1152.0f)), *(const half2 *) &dd);
++                    h[k] = *(const uint32_t *) &y;
++                }
++                *(uint4 *) (t.V + row*SO_STRIDE_V + 32*b + 8*j) = make_uint4(h[0], h[1], h[2], h[3]);
++            }
++        }
++    }
++}
++
++template <int SNB, bool KQ4, bool VQ4>
++static __device__ __forceinline__ void so_attn_s1_impl(
++        const so_query * Q, const char * K, const char * V, const int slot,
++        float * parts, float2 * meta, const int n_rows, const float scale) {
++    constexpr int ROW_K  = KQ4 ? SO_ROW_Q4_1 : SO_ROW;
++    constexpr int ROW_V  = VQ4 ? SO_ROW_Q4_1 : SO_ROW;
++    constexpr int HOFF_K = KQ4 ? SO_RAW_Q4_1 : 128;
++    constexpr int HOFF_V = VQ4 ? SO_RAW_Q4_1 : 128;
++
++    __shared__ so_s1_smem_t<SNB, KQ4, VQ4> sm;
++
++    const int lane  = threadIdx.x & 31;
++    const int head  = blockIdx.z;
++    const int row   = blockIdx.y;
++    const int chunk = blockIdx.x;
++    const int n_chunks = gridDim.x;
++
++    const char * const Khead = K + HOFF_K*head;
++    const char * const Vhead = V + HOFF_V*head;
++    const int off = 8*head;
++
++    const so_query & Qr = Q[row*2 + head];
++    uint32_t q_s8[4][4];
++    float qs[4][2];
++    float q_qsum[4][2];
++#pragma unroll
++    for (int b = 0; b < 4; ++b) {
++        *(uint4 *) q_s8[b] = Qr.q[0][b][lane];
++#pragma unroll
++        for (int i = 0; i < 2; ++i) {
++            qs[b][i] = scale*SO_LOG2E*Qr.qs[b][lane/4 + 8*i];
++            if constexpr (KQ4) {
++                q_qsum[b][i] = Qr.qsum[b][lane/4 + 8*i];
++            }
++        }
++    }
++
++    float acc[SO_D/8][4] = {};
++    float vmax[2] = { -INFINITY, -INFINITY };
++    float vsum[2] = { 0.0f, 0.0f };
++
++    const auto process_batch = [&](const int * cells, const int nvalid) {
++        so_s1_gather<KQ4, SNB>(Khead, sm.raw, cells, nvalid, lane);
++        cp_async_wait_all();
++        __syncwarp();
++        so_s1_unpack_k<SNB, KQ4>(sm.raw, off, sm.tile.kt);
++        __syncwarp();
++        so_s1_gather<VQ4, SNB>(Vhead, sm.raw, cells, nvalid, lane);
++
++        union { float c[SNB/8][4]; uint32_t p[SNB/16][4]; } cp;
++#pragma unroll
++        for (int t = 0; t < SNB/8; ++t) {
++            cp.c[t][0] = cp.c[t][1] = cp.c[t][2] = cp.c[t][3] = 0.0f;
++        }
++#pragma unroll
++        for (int b = 0; b < 4; ++b) {
++#pragma unroll
++            for (int t0 = 0; t0 < SNB/8; t0 += 2) {
++                int s[2][4] = {};
++                uint32_t k[4];
++                so_ldmatrix<false>(k, sm.tile.kt.K + (8*t0 + (lane & 7) + 8*(lane >> 4))*SO_STRIDE_K + 32*b + 16*((lane >> 3) & 1));
++#pragma unroll
++                for (int t = 0; t < 2; ++t) {
++                    so_mma_s8(s[t], q_s8[b], k + 2*t);
++                }
++#pragma unroll
++                for (int t = 0; t < 2; ++t) {
++                    const float2 d = *(const float2 *) (sm.tile.kt.d[b] + 8*(t0 + t) + 2*(lane & 3));
++                    if constexpr (KQ4) {
++                        const float2 mm = *(const float2 *) (sm.tile.kt.m[b] + 8*(t0 + t) + 2*(lane & 3));
++#pragma unroll
++                        for (int e = 0; e < 4; ++e) {
++                            const float dx = (e & 1) ? d.y : d.x;
++                            const float mx = (e & 1) ? mm.y : mm.x;
++                            cp.c[t0 + t][e] += (dx*(float) s[t][e] + mx*q_qsum[b][e/2])*qs[b][e/2];
++                        }
++                    } else {
++#pragma unroll
++                        for (int e = 0; e < 4; ++e) {
++                            cp.c[t0 + t][e] += ((e & 1) ? d.y : d.x)*(float) s[t][e]*qs[b][e/2];
++                        }
++                    }
++                }
++            }
++        }
++#pragma unroll
++        for (int t = 0; t < SNB/8; ++t) {
++            const int col = 8*t + 2*(lane & 3);
++            const float m0 = col     < nvalid ? 0.0f : -INFINITY;
++            const float m1 = col + 1 < nvalid ? 0.0f : -INFINITY;
++            cp.c[t][0] += m0;
++            cp.c[t][1] += m1;
++            cp.c[t][2] += m0;
++            cp.c[t][3] += m1;
++        }
++
++        float mx[2] = { vmax[0], vmax[1] };
++#pragma unroll
++        for (int t = 0; t < SNB/8; ++t) {
++            mx[0] = fmaxf(mx[0], fmaxf(cp.c[t][0], cp.c[t][1]));
++            mx[1] = fmaxf(mx[1], fmaxf(cp.c[t][2], cp.c[t][3]));
++        }
++#pragma unroll
++        for (int i = 0; i < 2; ++i) {
++            mx[i] = fmaxf(mx[i], __shfl_xor_sync(0xFFFFFFFF, mx[i], 1));
++            mx[i] = fmaxf(mx[i], __shfl_xor_sync(0xFFFFFFFF, mx[i], 2));
++            const float s = vmax[i] > -INFINITY ? exp2f(vmax[i] - mx[i]) : 0.0f;
++            vmax[i] = mx[i];
++            mx[i] = mx[i] > -INFINITY ? mx[i] - 4.0f : 0.0f;
++            if (s != 1.0f) {
++                vsum[i] *= s;
++#pragma unroll
++                for (int n = 0; n < SO_D/8; ++n) {
++                    acc[n][2*i + 0] *= s;
++                    acc[n][2*i + 1] *= s;
++                }
++            }
++        }
++#pragma unroll
++        for (int t = 0; t < SNB/8; ++t) {
++#pragma unroll
++            for (int i = 0; i < 2; ++i) {
++                const float x = exp2f(cp.c[t][2*i + 0] - mx[i]);
++                const float y = exp2f(cp.c[t][2*i + 1] - mx[i]);
++                vsum[i] += x + y;
++                cp.p[t/2][2*(t%2) + i] = so_pack(x, y);
++            }
++        }
++
++        cp_async_wait_all();
++        __syncwarp();
++        so_s1_unpack_v<SNB, VQ4>(sm.raw, off, sm.tile.vt);
++        __syncwarp();
++
++#pragma unroll
++        for (int n = 0; n < SO_D/8; n += 2) {
++            uint32_t s[2][2] = {};
++#pragma unroll
++            for (int k = 0; k < SNB/16; ++k) {
++                uint32_t v[4];
++                so_ldmatrix<true>(v, sm.tile.vt.V + (16*k + (lane & 15))*SO_STRIDE_V + 8*(n + (lane >> 4)));
++                so_mma_f16(s[0], cp.p[k], v);
++                so_mma_f16(s[1], cp.p[k], v + 2);
++            }
++#pragma unroll
++            for (int u = 0; u < 2; ++u) {
++#pragma unroll
++                for (int i = 0; i < 2; ++i) {
++                    const float2 x = so_unpack(s[u][i]);
++                    acc[n + u][2*i + 0] += x.x;
++                    acc[n + u][2*i + 1] += x.y;
++                }
++            }
++        }
++    };
++
++    const int m = g_s1_rcnt[slot][row];
++    const int q = m/n_chunks, r = m - q*n_chunks;
++    const int start = chunk*q + (chunk < r ? chunk : r);
++    const int end = start + q + (chunk < r ? 1 : 0);
++    const int * const cells = g_s1_cells[slot] + g_s1_roff[slot][row];
++    for (int i = start; i < end; i += SNB) {
++        const int nv = end - i < SNB ? end - i : SNB;
++        __syncwarp();
++        process_batch(cells + i, nv);
++    }
++
++    const int64_t i0 = ((int64_t) chunk*n_rows + row)*2*SO_HEADS + head*SO_HEADS + lane/4;
++#pragma unroll
++    for (int i = 0; i < 2; ++i) {
++        const float sum = vsum[i] + __shfl_xor_sync(0xFFFFFFFF, vsum[i], 1);
++        const float all = sum     + __shfl_xor_sync(0xFFFFFFFF, sum,     2);
++        if ((lane & 3) == 0) {
++            meta[i0 + 8*i] = make_float2(vmax[i], all);
++        }
++#pragma unroll
++        for (int n = 0; n < SO_D/8; ++n) {
++            *(float2 *) (parts + (i0 + 8*i)*SO_D + 8*n + 2*(lane & 3)) = make_float2(acc[n][2*i], acc[n][2*i+1]);
++        }
++    }
++}
++
++template <bool KQ4, bool VQ4, int SNB>
++__launch_bounds__(32, 12)
++static __global__ void smallops_attn_q8blk_s1_maskfree(
++        const so_query * Q, const char * K, const char * V, const int slot,
++        float * parts, float2 * meta, const int n_rows, const float scale) {
++    so_attn_s1_impl<SNB, KQ4, VQ4>(Q, K, V, slot, parts, meta, n_rows, scale);
+ }
+ 
+ // sums the parts of head i, undoes the Hadamard rotation of V and applies the sigmoid gate: r = H(VKQ)*sigmoid(gate)
+@@ -1012,9 +1708,76 @@ static __global__ void smallops_attn_combine(
+     }
+ }
+ 
+-static int so_attn_chunks(const int n_rows, const int n_batches) {
+-    const int groups = 2*((n_rows + SO_W - 1)/SO_W);
+-    // two blocks fit on an SM, but more chunks also mean more partial sums to write and add up
+-    const int blocks = groups*n_batches >= 480 ? 160 : 80;
+-    return std::max(1, std::min(n_batches, blocks/groups));
++// Number of cache chunks (gridDim.x) for the attention kernels. The blocks
++// per chunk are the actual grid: 2 K/V heads (gridDim.z) times the query-row
++// groups of the launched attn_w, so the target must be divided by that count,
++// not by the W=4 reference groups: with W=16 the old formula under-split by
++// up to 4x and left most of the device idle. GLIMMER_SM86_CHUNKS=0 restores
++// the old W=4-based formula for A/B benchmarking (default: enabled).
++// parts/meta are pool-allocated from this same n_chunks in so_fuse_attn()
++// (smallops.cu), and the combine kernel takes n_chunks as a parameter, so
++// raising n_chunks cannot overflow a fixed buffer; the clamp to n_batches
++// keeps every chunk non-empty (k_beg < k_end in the kernels).
++static int so_attn_chunks(const int n_rows, const int n_batches, const int attn_w) {
++    if (n_batches <= 0) {
++        return 1;
++    }
++    static const bool sm86_chunks = [] {
++        const char * e = getenv("GLIMMER_SM86_CHUNKS");
++        return e == nullptr || atoi(e) != 0;
++    }();
++    if (!sm86_chunks || attn_w <= SO_W || attn_w == 8) {
++        // two blocks fit on an SM, but more chunks also mean more partial sums to write and add up
++        const int ref_groups = 2*((n_rows + SO_W - 1)/SO_W);
++        const int blocks = ref_groups*n_batches >= 480 ? 160 : 80;
++        return std::max(1, std::min(n_batches, blocks/ref_groups));
++    }
++    // RTX 3090: W=16 uses one block per SM. Decode splits the KV batches into 20 chunks;
++    // W=8 keeps the upstream ref_groups rule above because Stage 1 showed 164-block chunking regresses W=8.
++    const int groups = 2*((n_rows + attn_w - 1)/attn_w); // blocks per chunk, gridDim.y * gridDim.z
++    if (attn_w == 16) {
++        if (n_rows >= 256) {
++            // prefill: groups already fill the device, combine overhead of extra chunks costs more
++            static const int prefill_chunks = [] {
++                const char * e = getenv("GLIMMER_SM86_PREFILL_CHUNKS");
++                return e && e[0] ? atoi(e) : 0;
++            }();
++            if (prefill_chunks > 0) {
++                return std::max(1, std::min(n_batches, prefill_chunks));
++            }
++            return 1;
++        }
++        if (n_rows <= 128) {
++            // decode and concurrency: 20 chunks, or more for the small row groups (at least 80 blocks)
++            return std::max(1, std::min(n_batches, std::max(20, 80/groups)));
++        }
++        return std::max(1, std::min(n_batches, (164 + groups - 1)/groups));
++    }
++    const int target_blocks = 164;
++    const int n_chunks = (target_blocks + groups - 1)/groups;
++    return std::max(1, std::min(n_batches, n_chunks));
++}
++
++// Chunk count for the sparse per-row attention kernel: 32-cell halves are split so that the
++// grid (n_chunks * n_rows * 2 warps) fills the 82 SMs with near-equal blocks per SM.
++// GLIMMER_S1_CHUNKS fixes the chunk count and GLIMMER_S1_TARGET sets the target block count.
++static int so_s1_chunks(const int n_rows, const int n_batches) {
++    const int n_half = 2*n_batches;
++    if (n_half <= 0) {
++        return 1;
++    }
++    static const int forced = [] {
++        const char * e = getenv("GLIMMER_S1_CHUNKS");
++        return e && e[0] ? atoi(e) : 0;
++    }();
++    if (forced > 0) {
++        return std::max(1, std::min(n_half, forced));
++    }
++    static const int target = [] {
++        const char * e = getenv("GLIMMER_S1_TARGET");
++        return e && e[0] ? atoi(e) : 656;
++    }();
++    const int groups = 2*n_rows;
++    const int n_chunks = target / groups;
++    return std::max(1, std::min(n_half, n_chunks));
+ }
+diff --git a/ggml/src/ggml-cuda/smallops.cu b/ggml/src/ggml-cuda/smallops.cu
+index 6cd8112..fd0bb63 100644
+--- a/ggml/src/ggml-cuda/smallops.cu
++++ b/ggml/src/ggml-cuda/smallops.cu
+@@ -19,6 +19,72 @@ static bool so_q8_attn_enabled(const bool kq4) {
+     return atoi(e) != 0;
+ }
+ 
++static int so_maskfree_skip_mode() { // -1: auto, 0: force off, 1: force on
++    static const int mode = [] {
++        const char * e = getenv("GLIMMER_MASKFREE_SKIP");
++        if (e == nullptr || !e[0] || strcmp(e, "auto") == 0) {
++            return -1;
++        }
++        const int v = atoi(e);
++        if (v < 0) {
++            return -1;
++        }
++        return v != 0 ? 1 : 0;
++    }();
++    return mode;
++}
++
++static bool so_w16_dbuf_enabled() {
++    static const bool enabled = [] {
++        const char * e = getenv("GLIMMER_W16_DBUF");
++        return e != nullptr && atoi(e) != 0;
++    }();
++    return enabled;
++}
++
++static bool so_s1_attn_enabled() {
++    static const bool enabled = [] {
++        const char * e = getenv("GLIMMER_S1_ATTN");
++        return e == nullptr || atoi(e) != 0;
++    }();
++    return enabled;
++}
++
++static int so_s1_batch() {
++    static const int batch = [] {
++        const char * e = getenv("GLIMMER_S1_BATCH");
++        const int v = e && e[0] ? atoi(e) : 16;
++        return v >= 32 ? 32 : 16;
++    }();
++    return batch;
++}
++
++template <bool KQ4, bool VQ4, int SNB>
++static void so_s1_func_setup() {
++    static bool done = false;
++    if (!done) {
++        cudaFuncSetAttribute(smallops_attn_q8blk_s1_maskfree<KQ4, VQ4, SNB>,
++                             cudaFuncAttributePreferredSharedMemoryCarveout, cudaSharedmemCarveoutMaxShared);
++        done = true;
++    }
++}
++
++static void so_s1_prep_launch(const int32_t * kv_pos, const int32_t * q_pos, const int n_swa, const int n_kv,
++        const int n_rows, const int slot, const cudaStream_t stream) {
++    const int n_words = n_kv/32;
++    so_s1_prep_count<<<dim3(n_rows, SO_S1_PREP_P), 32, 0, stream>>>(kv_pos, q_pos, n_swa, n_words, slot);
++    CUDA_CHECK(cudaGetLastError());
++    so_s1_prep_offsets<<<1, 256, 0, stream>>>(n_rows, slot);
++    CUDA_CHECK(cudaGetLastError());
++    so_s1_prep_scatter<<<dim3(n_rows, SO_S1_PREP_P), 32, 0, stream>>>(kv_pos, q_pos, n_swa, n_words, slot);
++    CUDA_CHECK(cudaGetLastError());
++}
++
++// defined in u4.cu
++bool ggml_cuda_u4_s8_wants(const ggml_cuda_u4_plan & plan);
++int  ggml_cuda_u4_s8_ncg  (int ncol);
++void ggml_cuda_u4_set_act_format(bool is_s8);
++
+ int ggml_cuda_smallops_mode() {
+     static const int mode = [] { const char * e = getenv("SMALLOPS"); return e ? atoi(e) : 15; }();
+     return mode;
+@@ -319,10 +385,14 @@ static int so_next(const ggml_cgraph * cgraph, int j) {
+ // Plan for the Q4_U matmuls after node last if they are all that reads x: then x itself is not written, only its quantized form.
+ static bool so_plan_weights(const ggml_cgraph * cgraph, const int last, const ggml_tensor * x, ggml_cuda_u4_plan & plan) {
+     const int j = so_next(cgraph, last + 1);
+-    if (!so_u4_enabled() || j == cgraph->n_nodes || !ggml_cuda_u4_make_plan(cgraph, j, plan) || plan.ncol > 32 ||
++    if (!so_u4_enabled() || j == cgraph->n_nodes || !ggml_cuda_u4_make_plan(cgraph, j, plan) || plan.ncol > 64 ||
+             so_matcher::root(plan.x) != x || plan.x->data != x->data || !ggml_is_contiguous(plan.x) || (x->flags & GGML_TENSOR_FLAG_OUTPUT)) {
+         return false;
+     }
++    // The fused activation kernels write one column set; the P path needs ncg*8 >= ncol.
++    if (!ggml_cuda_u4_s8_wants(plan) && plan.ncg*8 < plan.ncol) {
++        return false;
++    }
+     int uses = 0;
+     for (int k = last; k < j; ++k) {
+         const ggml_tensor * t = cgraph->nodes[k];
+@@ -335,6 +405,79 @@ static bool so_plan_weights(const ggml_cgraph * cgraph, const int last, const gg
+     return uses == plan.n_reads;
+ }
+ 
++// S8 activations written directly by the fused norm and attention-combine kernels.
++static __global__ void __launch_bounds__(1024) smallops_norm_add_norm_u4_s8(
++        const float * x, const float * w1, const float * res, const float * w2, float * sum, u4_act_s8 * act,
++        const float eps1, const float eps2, const int nu, const int ncg, const int n_rows, const __grid_constant__ u4_first first) {
++    const int lane = threadIdx.x, u = threadIdx.y, row = blockIdx.x;
++    if (row >= n_rows) {
++        u4_prefetch(first, ((row - n_rows)*nu + u)*32 + lane);
++        return;
++    }
++    const int off = u*256 + u4_offset(lane);
++    __shared__ float s_sum[2][32];
++
++    const auto scale = [&](const float (&v)[8], float * sh, const float eps) {
++        float t = 0.0f;
++#pragma unroll
++        for (int i = 0; i < 8; ++i) {
++            t += v[i]*v[i];
++        }
++        t = u4_lane_sum<1>(t);
++        if (lane == 0) {
++            sh[u] = t;
++        }
++        __syncthreads();
++        return rsqrtf(u4_lane_sum<1>(lane < nu ? sh[lane] : 0.0f)/(nu*256) + eps);
++    };
++    float a[8], r[8], f1[8], f2[8];
++#pragma unroll
++    for (int k = 0; k < 2; ++k) {
++        const int i = off + 32*k;
++        ((float4 *) a) [k] = *(const float4 *) (x   + row*nu*256 + i);
++        ((float4 *) r) [k] = *(const float4 *) (res + row*nu*256 + i);
++        ((float4 *) f1)[k] = *(const float4 *) (w1 + i);
++        ((float4 *) f2)[k] = *(const float4 *) (w2 + i);
++    }
++    const float s1 = scale(a, s_sum[0], eps1);
++#pragma unroll
++    for (int i = 0; i < 8; ++i) {
++        a[i] = s1*a[i]*f1[i] + r[i];
++    }
++#pragma unroll
++    for (int k = 0; k < 2; ++k) {
++        *(float4 *) (sum + row*nu*256 + off + 32*k) = ((float4 *) a)[k];
++    }
++    const float s2 = scale(a, s_sum[1], eps2);
++#pragma unroll
++    for (int i = 0; i < 8; ++i) {
++        a[i] *= f2[i];
++    }
++    u4_quant_s8(a, s2, act[u*ncg + row/8], row%8);
++}
++
++__launch_bounds__(256, 1)
++static __global__ void smallops_attn_combine_u4_s8(
++        const float4 * parts, const float2 * meta, const float4 * gate, u4_act_s8 * act,
++        const int n_rows, const int n_chunks, const int ncg) {
++    const int lane = threadIdx.x, warp = threadIdx.y, head0 = blockIdx.x*8;
++    __shared__ float4 x[8][32];
++    if (head0 + warp < n_rows*2*SO_HEADS) {
++        float r[4];
++        so_combine<true>(parts, meta, gate, head0 + warp, n_rows*2*SO_HEADS, n_chunks, lane, r);
++        x[warp][lane] = make_float4(r[0], r[1], r[2], r[3]);
++    }
++    __syncthreads();
++    const int row = (head0 + 2*warp)/(2*SO_HEADS), u = (head0 + 2*warp)/2 % SO_HEADS;
++    if (warp < 4 && row < n_rows) {
++        const float4 * y = x[2*warp] + u4_offset(lane)/4; // in the first or the second head
++        float v[8];
++        ((float4 *) v)[0] = y[0];
++        ((float4 *) v)[1] = y[8];
++        u4_quant_s8(v, 1.0f, act[u*ncg + row/8], row%8);
++    }
++}
++
+ //
+ // attention
+ //
+@@ -378,20 +521,57 @@ static int so_fuse_attn(ggml_backend_cuda_context & ctx, const ggml_cgraph * cgr
+     const int n_rows    = qkv.n_rows;
+     const int n_batches = K->ne[1]/SO_NB;
+     // Long-context: 8 query rows per block halve K/V loads/unpack when the old schedule filled 160
+-    // blocks (n_chunks kept from SO_W=4; per-row arithmetic unchanged -> bit-identical). Short and
+-    // SWA regimes keep W=4 where W=8 would use only half the SMs.
++    // blocks (per-row arithmetic unchanged -> bit-identical). Short and SWA regimes keep W=4 where
++    // W=8 would use only half the SMs. n_chunks is derived from the launched attn_w below
++    // (see so_attn_chunks), not from the W=4 ref_groups used only for the W=8 gate.
+     const int  ref_groups = 2*((n_rows + SO_W - 1)/SO_W);
++    const bool kq4 = K->type == GGML_TYPE_Q4_1;
++    const bool vq4 = V->type == GGML_TYPE_Q4_1;
++    const bool q8blk = so_q8_attn_enabled(kq4);
+     const bool attn_w8 = n_rows % 8 == 0 && n_batches >= 120 && ref_groups*n_batches >= 480;
+     const bool w16_enabled = [] { const char * e = getenv("GLIMMER_Q8_W16"); return !e || atoi(e) != 0; }();
+-    const bool q8blk_w16 = w16_enabled && so_q8_attn_enabled(K->type == GGML_TYPE_Q4_1) && n_rows >= 64 && n_rows % 16 == 0 && n_batches >= 120;
++    // GLIMMER_Q8_W16_MIN_ROWS (default 16): n_rows % 16 and n_batches gates below still apply.
++    const int w16_min_rows = [] {
++        const char * e = getenv("GLIMMER_Q8_W16_MIN_ROWS");
++        const int v = e && e[0] ? atoi(e) : 16;
++        return v > 0 ? v : 16;
++    }();
++    const bool q8blk_w16 = w16_enabled && q8blk &&
++                           n_rows >= w16_min_rows && n_rows % 16 == 0 && n_batches >= 120;
+     const int  attn_w  = q8blk_w16 ? 16 : attn_w8 ? 8 : SO_W;
+     const int n_groups  = (n_rows + attn_w - 1)/attn_w;
+-    const int n_chunks  = so_attn_chunks(n_rows, n_batches);
+     const int n_heads   = 2*SO_HEADS*n_rows;
+     const int n_vec     = (2*SO_HEADS + 4)*n_rows;
+ 
+     const int64_t mask_stride = mask_free ? 0 : mask->nb[1]/sizeof(half);
+     const int32_t n_swa = mask_free ? ggml_get_op_params_i32(m.fa, 5) : 0;
++    const int     n_kv  = (int) K->ne[1];
++    // op_params[6]: n_seqs_unq packed by llama-graph.cpp for compact masks (0 if not set)
++    const int     n_seqs_unq = mask_free ? ggml_get_op_params_i32(m.fa, 6) : 0;
++    const int     skip_mode = so_maskfree_skip_mode();
++    const bool    maskfree_skip = mask_free && (skip_mode >= 0 ? skip_mode != 0 :
++        (n_seqs_unq > 1 || (n_swa > 0 && n_kv > n_swa + 512)));
++    const bool    s1_attn = mask_free && q8blk && maskfree_skip && so_s1_attn_enabled() &&
++                            n_seqs_unq >= 4 && n_rows == n_seqs_unq && n_batches > 0 &&
++                            n_kv <= SO_S1_MAX_KV && n_rows <= SO_S1_MAX_ROWS;
++    const int     s1_batch = so_s1_batch();
++    const int     n_chunks = s1_attn ? so_s1_chunks(n_rows, n_batches) : so_attn_chunks(n_rows, n_batches, attn_w);
++    const int     s1_slot = n_swa > 0 ? 1 : 0;
++    static const ggml_cgraph * s1_last_cg = nullptr;
++    static int s1_last_i = -1;
++    static bool s1_prep_done[2] = { false, false };
++    bool s1_first = false;
++    if (s1_attn) {
++        if (cgraph != s1_last_cg || i <= s1_last_i) {
++            s1_last_cg = cgraph;
++            s1_prep_done[0] = s1_prep_done[1] = false;
++        }
++        s1_last_i = i;
++        if (!s1_prep_done[s1_slot]) {
++            s1_first = true;
++            s1_prep_done[s1_slot] = true;
++        }
++    }
+     const half * mask_ptr = mask_free ? nullptr : (const half *) mask->data;
+     const int32_t * kv_pos_ptr = mask_free ? (const int32_t *) kv_pos->data : nullptr;
+     const int32_t * q_pos_ptr  = mask_free ? (const int32_t *) q_pos ->data : nullptr;
+@@ -402,10 +582,6 @@ static int so_fuse_attn(ggml_backend_cuda_context & ctx, const ggml_cgraph * cgr
+     ggml_cuda_pool_alloc<float>      parts(ctx.pool(), (size_t) n_chunks*n_heads*SO_D);
+     ggml_cuda_pool_alloc<float2>     meta (ctx.pool(), (size_t) n_chunks*n_heads);
+ 
+-    const bool kq4 = K->type == GGML_TYPE_Q4_1;
+-    const bool vq4 = V->type == GGML_TYPE_Q4_1;
+-    const bool q8blk = so_q8_attn_enabled(kq4);
+-
+     const ggml_cuda_kernel_launch_params params(dim3((n_vec + 7)/8, 1, 1), dim3(256, 1, 1), 0, stream);
+     const auto launch_qkv = [&](auto kc, auto vc, auto qc) {
+         constexpr bool KQ = decltype(kc)::value;
+@@ -433,35 +609,90 @@ static int so_fuse_attn(ggml_backend_cuda_context & ctx, const ggml_cgraph * cgr
+         constexpr bool KQ = decltype(kc)::value;
+         constexpr bool VQ = decltype(vc)::value;
+         if (mask_free) {
+-            if (q8blk_w16) {
+-                ggml_cuda_kernel_launch(smallops_attn_q8blk_w16_maskfree<KQ, VQ>, params_a,
+-                    query.ptr, (const char *) K->data, (const char *) V->data, kv_pos_ptr, q_pos_ptr, n_swa,
+-                    parts.ptr, meta.ptr, n_rows, n_batches, scale);
++            if (s1_attn) {
++                const ggml_cuda_kernel_launch_params ps(dim3(n_chunks, n_rows, 2), dim3(32, 1, 1), 0, stream);
++                if (s1_batch >= 32) {
++                    so_s1_func_setup<KQ, VQ, 32>();
++                    ggml_cuda_kernel_launch(smallops_attn_q8blk_s1_maskfree<KQ, VQ, 32>, ps,
++                        query.ptr, (const char *) K->data, (const char *) V->data, s1_slot,
++                        parts.ptr, meta.ptr, n_rows, scale);
++                } else {
++                    so_s1_func_setup<KQ, VQ, 16>();
++                    ggml_cuda_kernel_launch(smallops_attn_q8blk_s1_maskfree<KQ, VQ, 16>, ps,
++                        query.ptr, (const char *) K->data, (const char *) V->data, s1_slot,
++                        parts.ptr, meta.ptr, n_rows, scale);
++                }
++            } else if (q8blk_w16) {
++                if constexpr (KQ && VQ) {
++                    if (so_w16_dbuf_enabled()) {
++                        constexpr size_t smem = so_w16_smem_bytes<true, true, true>();
++                        const ggml_cuda_kernel_launch_params pa(dim3(n_chunks, n_groups, 2), dim3(32*attn_w, 1, 1), smem, stream);
++                        CUDA_SET_SHARED_MEMORY_LIMIT((smallops_attn_q8blk_w16_maskfree<true, true, true>), (int) smem);
++                        ggml_cuda_kernel_launch(smallops_attn_q8blk_w16_maskfree<true, true, true>, pa,
++                            query.ptr, (const char *) K->data, (const char *) V->data, kv_pos_ptr, q_pos_ptr, n_swa,
++                            parts.ptr, meta.ptr, n_rows, n_batches, scale, maskfree_skip ? 1 : 0);
++                    } else {
++                        constexpr size_t smem = so_w16_smem_bytes<true, true, false>();
++                        const ggml_cuda_kernel_launch_params pa(dim3(n_chunks, n_groups, 2), dim3(32*attn_w, 1, 1), smem, stream);
++                        CUDA_SET_SHARED_MEMORY_LIMIT((smallops_attn_q8blk_w16_maskfree<true, true, false>), (int) smem);
++                        ggml_cuda_kernel_launch(smallops_attn_q8blk_w16_maskfree<true, true, false>, pa,
++                            query.ptr, (const char *) K->data, (const char *) V->data, kv_pos_ptr, q_pos_ptr, n_swa,
++                            parts.ptr, meta.ptr, n_rows, n_batches, scale, maskfree_skip ? 1 : 0);
++                    }
++                } else {
++                    constexpr size_t smem = so_w16_smem_bytes<KQ, VQ, false>();
++                    const ggml_cuda_kernel_launch_params pa(dim3(n_chunks, n_groups, 2), dim3(32*attn_w, 1, 1), smem, stream);
++                    CUDA_SET_SHARED_MEMORY_LIMIT((smallops_attn_q8blk_w16_maskfree<KQ, VQ, false>), (int) smem);
++                    ggml_cuda_kernel_launch(smallops_attn_q8blk_w16_maskfree<KQ, VQ, false>, pa,
++                        query.ptr, (const char *) K->data, (const char *) V->data, kv_pos_ptr, q_pos_ptr, n_swa,
++                        parts.ptr, meta.ptr, n_rows, n_batches, scale, maskfree_skip ? 1 : 0);
++                }
+             } else if (attn_w8) {
+                 if (q8blk) {
+                     ggml_cuda_kernel_launch(smallops_attn_q8blk_maskfree<8, KQ, VQ>, params_a,
+                         query.ptr, (const char *) K->data, (const char *) V->data, kv_pos_ptr, q_pos_ptr, n_swa,
+-                        parts.ptr, meta.ptr, n_rows, n_batches, scale);
++                        parts.ptr, meta.ptr, n_rows, n_batches, scale, maskfree_skip ? 1 : 0);
+                 } else {
+                     ggml_cuda_kernel_launch(smallops_attn_maskfree<8, KQ, VQ>, params_a,
+                         query.ptr, (const char *) K->data, (const char *) V->data, kv_pos_ptr, q_pos_ptr, n_swa,
+-                        parts.ptr, meta.ptr, n_rows, n_batches, scale);
++                        parts.ptr, meta.ptr, n_rows, n_batches, scale, maskfree_skip ? 1 : 0);
+                 }
+             } else {
+                 if (q8blk) {
+                     ggml_cuda_kernel_launch(smallops_attn_q8blk_maskfree<SO_W, KQ, VQ>, params_a,
+                         query.ptr, (const char *) K->data, (const char *) V->data, kv_pos_ptr, q_pos_ptr, n_swa,
+-                        parts.ptr, meta.ptr, n_rows, n_batches, scale);
++                        parts.ptr, meta.ptr, n_rows, n_batches, scale, maskfree_skip ? 1 : 0);
+                 } else {
+                     ggml_cuda_kernel_launch(smallops_attn_maskfree<SO_W, KQ, VQ>, params_a,
+                         query.ptr, (const char *) K->data, (const char *) V->data, kv_pos_ptr, q_pos_ptr, n_swa,
+-                        parts.ptr, meta.ptr, n_rows, n_batches, scale);
++                        parts.ptr, meta.ptr, n_rows, n_batches, scale, maskfree_skip ? 1 : 0);
+                 }
+             }
+         } else if (q8blk_w16) {
+-            ggml_cuda_kernel_launch(smallops_attn_q8blk_w16<KQ, VQ>, params_a,
+-                query.ptr, (const char *) K->data, (const char *) V->data, (const half *) mask->data, mask_stride,
+-                nullptr, nullptr, 0, parts.ptr, meta.ptr, n_rows, n_batches, scale);
++            if constexpr (KQ && VQ) {
++                if (so_w16_dbuf_enabled()) {
++                    constexpr size_t smem = so_w16_smem_bytes<true, true, true>();
++                    const ggml_cuda_kernel_launch_params pa(dim3(n_chunks, n_groups, 2), dim3(32*attn_w, 1, 1), smem, stream);
++                    CUDA_SET_SHARED_MEMORY_LIMIT((smallops_attn_q8blk_w16<true, true, true>), (int) smem);
++                    ggml_cuda_kernel_launch(smallops_attn_q8blk_w16<true, true, true>, pa,
++                        query.ptr, (const char *) K->data, (const char *) V->data, (const half *) mask->data, mask_stride,
++                        nullptr, nullptr, 0, parts.ptr, meta.ptr, n_rows, n_batches, scale);
++                } else {
++                    constexpr size_t smem = so_w16_smem_bytes<true, true, false>();
++                    const ggml_cuda_kernel_launch_params pa(dim3(n_chunks, n_groups, 2), dim3(32*attn_w, 1, 1), smem, stream);
++                    CUDA_SET_SHARED_MEMORY_LIMIT((smallops_attn_q8blk_w16<true, true, false>), (int) smem);
++                    ggml_cuda_kernel_launch(smallops_attn_q8blk_w16<true, true, false>, pa,
++                        query.ptr, (const char *) K->data, (const char *) V->data, (const half *) mask->data, mask_stride,
++                        nullptr, nullptr, 0, parts.ptr, meta.ptr, n_rows, n_batches, scale);
++                }
++            } else {
++                constexpr size_t smem = so_w16_smem_bytes<KQ, VQ, false>();
++                const ggml_cuda_kernel_launch_params pa(dim3(n_chunks, n_groups, 2), dim3(32*attn_w, 1, 1), smem, stream);
++                CUDA_SET_SHARED_MEMORY_LIMIT((smallops_attn_q8blk_w16<KQ, VQ, false>), (int) smem);
++                ggml_cuda_kernel_launch(smallops_attn_q8blk_w16<KQ, VQ, false>, pa,
++                    query.ptr, (const char *) K->data, (const char *) V->data, (const half *) mask->data, mask_stride,
++                    nullptr, nullptr, 0, parts.ptr, meta.ptr, n_rows, n_batches, scale);
++            }
+         } else if (attn_w8) {
+             if (q8blk) {
+                 ggml_cuda_kernel_launch(smallops_attn_q8blk<8, KQ, VQ>, params_a,
+@@ -485,6 +716,9 @@ static int so_fuse_attn(ggml_backend_cuda_context & ctx, const ggml_cgraph * cgr
+         }
+     };
+     const int kv_key = (kq4 ? 1 : 0) | (vq4 ? 2 : 0);
++    if (s1_first) {
++        so_s1_prep_launch(kv_pos_ptr, q_pos_ptr, n_swa, n_kv, n_rows, s1_slot, stream);
++    }
+     switch (kv_key) {
+         case 0: launch_attn(std::false_type{}, std::false_type{}); break;
+         case 1: launch_attn(std::true_type{},  std::false_type{}); break;
+@@ -496,10 +730,18 @@ static int so_fuse_attn(ggml_backend_cuda_context & ctx, const ggml_cgraph * cgr
+     if (m.gate && so_plan_weights(cgraph, m.last, m.out, plan) && plan.nu == SO_HEADS) {
+         ggml_cuda_pool_alloc<char> act(ctx.pool(), ggml_cuda_u4_act_size(plan));
+         const ggml_cuda_kernel_launch_params params_c(dim3((n_heads + 7)/8, 1, 1), dim3(32, 8, 1), 0, stream);
+-        ggml_cuda_u4_dispatch(act.ptr, [&](auto * a, auto planes) {
+-            ggml_cuda_kernel_launch(smallops_attn_combine_u4<planes()>, params_c,
+-                (const float4 *) parts.ptr, meta.ptr, (const float4 *) m.gate->data, plan.lora_a, a, n_rows, n_chunks, plan.ncg);
+-        });
++        if (ggml_cuda_u4_s8_wants(plan)) {
++            const int ncg = ggml_cuda_u4_s8_ncg(plan.ncol);
++            ggml_cuda_u4_set_act_format(true);
++            ggml_cuda_kernel_launch(smallops_attn_combine_u4_s8, params_c,
++                (const float4 *) parts.ptr, meta.ptr, (const float4 *) m.gate->data, (u4_act_s8 *) act.ptr, n_rows, n_chunks, ncg);
++        } else {
++            ggml_cuda_u4_set_act_format(false);
++            ggml_cuda_u4_dispatch(act.ptr, [&](auto * a, auto planes) {
++                ggml_cuda_kernel_launch(smallops_attn_combine_u4<planes()>, params_c,
++                    (const float4 *) parts.ptr, meta.ptr, (const float4 *) m.gate->data, plan.lora_a, a, n_rows, n_chunks, plan.ncg);
++            });
++        }
+         ggml_cuda_u4_launch(ctx, plan, act.ptr);
+         return plan.last;
+     }
+@@ -523,11 +765,20 @@ static int so_fuse_norms(ggml_backend_cuda_context & ctx, const ggml_cgraph * cg
+         int lines;
+         const u4_first first = ggml_cuda_u4_first(plan, lines);
+         const ggml_cuda_kernel_launch_params params(dim3(plan.ncol + (lines + 32*plan.nu - 1)/(32*plan.nu), 1, 1), dim3(32, plan.nu, 1), 0, ctx.stream());
+-        ggml_cuda_u4_dispatch(act.ptr, [&](auto * a, auto planes) {
+-            ggml_cuda_kernel_launch(smallops_norm_add_norm_u4<planes()>, params,
++        if (ggml_cuda_u4_s8_wants(plan)) {
++            const int ncg = ggml_cuda_u4_s8_ncg(plan.ncol);
++            ggml_cuda_u4_set_act_format(true);
++            ggml_cuda_kernel_launch(smallops_norm_add_norm_u4_s8, params,
+                 (const float *) m.x->data, (const float *) m.w1->data, (const float *) m.res->data, (const float *) m.w2->data,
+-                (float *) m.sum->data, a, m.eps1, m.eps2, plan.nu, plan.ncg, plan.ncol, first);
+-        });
++                (float *) m.sum->data, (u4_act_s8 *) act.ptr, m.eps1, m.eps2, plan.nu, ncg, plan.ncol, first);
++        } else {
++            ggml_cuda_u4_set_act_format(false);
++            ggml_cuda_u4_dispatch(act.ptr, [&](auto * a, auto planes) {
++                ggml_cuda_kernel_launch(smallops_norm_add_norm_u4<planes()>, params,
++                    (const float *) m.x->data, (const float *) m.w1->data, (const float *) m.res->data, (const float *) m.w2->data,
++                    (float *) m.sum->data, a, m.eps1, m.eps2, plan.nu, plan.ncg, plan.ncol, first);
++            });
++        }
+         ggml_cuda_u4_launch(ctx, plan, act.ptr);
+         return plan.last - i;
+     }
+diff --git a/ggml/src/ggml-cuda/u4-kernels.cuh b/ggml/src/ggml-cuda/u4-kernels.cuh
+index 5042548..3969a36 100644
+--- a/ggml/src/ggml-cuda/u4-kernels.cuh
++++ b/ggml/src/ggml-cuda/u4-kernels.cuh
+@@ -127,6 +127,83 @@ static __device__ __forceinline__ void u4_quant(const float (&v)[8], const float
+     }
+ }
+ 
++// Q8_1-style per-32-block activations for the INT8 m16n8k32 MMA on Q4_U weights.
++// One struct holds 256 values (8 blocks of 32) of 8 columns:
++// q[j][lane] = {block 2j: k=4t..4t+3 (x), k=16+4t..16+4t+3 (y),
++//               block 2j+1: k=4t..4t+3 (z), k=16+4t..16+4t+3 (w)}, lane = col*4 + t
++// s[j][t] = {scale block 2j col 2t, col 2t+1, scale block 2j+1 col 2t, col 2t+1}
++// us[t]: {sum_b scale_b*sum_b col 2t, col 2t+1}
++struct __align__(16) u4_act_s8 {
++    uint4  q[4][32];
++    float4 s[4][4];
++    float2 us[4];
++};
++
++static __device__ __forceinline__ uint32_t u4_pack_s8x4(const int * q) {
++    return ((uint32_t) (q[0] & 0xFF)) | ((uint32_t) (q[1] & 0xFF) << 8) |
++           ((uint32_t) (q[2] & 0xFF) << 16) | ((uint32_t) (q[3] & 0xFF) << 24);
++}
++
++// One warp quantizes 256 values of one column into 8 Q8_1 blocks of 32 values.
++// Lane (j, word, t) holds v[0..3] in block 2j and v[4..7] in block 2j+1 at local k = word*16 + 4t + {0..3}.
++static __device__ __forceinline__ void u4_quant_s8(const float (&v)[8], const float scale, u4_act_s8 & y, const int n) {
++    const int lane = threadIdx.x, j = lane/8, word = (lane/4)%2, t = lane%4;
++    float amax0 = 0.0f, amax1 = 0.0f;
++#pragma unroll
++    for (int i = 0; i < 4; i++) {
++        amax0 = fmaxf(amax0, fabsf(v[i]));
++        amax1 = fmaxf(amax1, fabsf(v[i + 4]));
++    }
++#pragma unroll
++    for (int o = 1; o <= 4; o <<= 1) {
++        amax0 = fmaxf(amax0, __shfl_xor_sync(0xFFFFFFFF, amax0, o));
++        amax1 = fmaxf(amax1, __shfl_xor_sync(0xFFFFFFFF, amax1, o));
++    }
++    const float is0 = amax0 > 0.0f ? 127.0f/amax0 : 0.0f;
++    const float is1 = amax1 > 0.0f ? 127.0f/amax1 : 0.0f;
++    int q[8];
++#pragma unroll
++    for (int i = 0; i < 4; i++) {
++        q[i]     = max(-127, min(127, (int) rintf(v[i]    *is0)));
++        q[i + 4] = max(-127, min(127, (int) rintf(v[i + 4]*is1)));
++    }
++    int sum0 = q[0] + q[1] + q[2] + q[3];
++    int sum1 = q[4] + q[5] + q[6] + q[7];
++#pragma unroll
++    for (int o = 1; o <= 4; o <<= 1) {
++        sum0 += __shfl_xor_sync(0xFFFFFFFF, sum0, o);
++        sum1 += __shfl_xor_sync(0xFFFFFFFF, sum1, o);
++    }
++    const float sc0 = scale*(amax0/127.0f);
++    const float sc1 = scale*(amax1/127.0f);
++    const uint32_t q0 = u4_pack_s8x4(q);
++    const uint32_t q1 = u4_pack_s8x4(q + 4);
++    const uint32_t p0 = __shfl_xor_sync(0xFFFFFFFF, q0, 4);
++    const uint32_t p1 = __shfl_xor_sync(0xFFFFFFFF, q1, 4);
++    uint2 * yq = (uint2 *) &y.q[j][n*4 + t];
++    if (word == 0) {
++        yq[0] = make_uint2(q0, p0);
++    } else {
++        yq[1] = make_uint2(p1, q1);
++    }
++    if (word == 0 && t == 0) {
++        float * s = (float *) &y.s[j];
++        s[(n/2)*4 + (n & 1)]     = sc0;
++        s[(n/2)*4 + 2 + (n & 1)] = sc1;
++    }
++    float us = sc0*(float) sum0 + sc1*(float) sum1;
++    us += __shfl_xor_sync(0xFFFFFFFF, us, 8);
++    us += __shfl_xor_sync(0xFFFFFFFF, us, 16);
++    if (lane == 0) {
++        ((float *) &y.us[n/2])[n & 1] = us;
++    }
++}
++
++// Sign-extend the 4 low nibbles of each byte of m (masked to 0x0F0F0F0F) to int8.
++static __device__ __forceinline__ uint32_t u4_s4x8_signext(uint32_t m) {
++    return m | ((m & 0x08080808u) * 0x1Eu);
++}
++
+ // act: [set of ncg column groups][unit][column group], a set is what one block of the mul_mat kernel reads.
+ template <int P>
+ static __device__ __forceinline__ void u4_store(const float (&v)[8], const float * lora_a, u4_act<P> * act, const int u, const int c, const int nu, const int ncg) {
+@@ -147,6 +224,19 @@ static __global__ void __launch_bounds__(256) u4_quantize(
+     u4_store(v, lora_a, act, u, c, nu, ncg);
+ }
+ 
++static __global__ void __launch_bounds__(256) u4_quantize_s8(
++        const float * x, const int64_t stride, u4_act_s8 * act, const int nu, const int ncg, const int ncol) {
++    const int u = blockIdx.x, cg = blockIdx.y, c = cg*8 + threadIdx.y;
++    float v[8] = {};
++    if (c < ncol) {
++        x += (int64_t) c*stride + (int64_t) u*256 + u4_offset(threadIdx.x);
++        ((float4 *) v)[0] = *(const float4 *) x;
++        ((float4 *) v)[1] = *(const float4 *) (x + 32);
++    }
++    const int set = cg / ncg, cin = cg % ncg;
++    u4_quant_s8(v, 1.0f, act[((int64_t) set*nu + u)*ncg + cin], threadIdx.y);
++}
++
+ // The first weights a matmul loads: units 0 .. units - 1 of the first tiles. The kernel in front of it brings them into L2,
+ // because it leaves the memory idle.
+ struct u4_first {
+@@ -384,3 +474,188 @@ static __global__ void __launch_bounds__(nw*nv*32) u4_mul_mat(
+         }
+     }
+ }
++
++static __device__ __forceinline__ void u4_mma_s8(int (&c)[4], const uint32_t a0, const uint32_t a1, const uint32_t a2, const uint32_t a3, const uint32_t b0, const uint32_t b1) {
++    asm("mma.sync.aligned.m16n8k32.row.col.s32.s8.s8.s32 {%0,%1,%2,%3},{%4,%5,%6,%7},{%8,%9},{%0,%1,%2,%3};"
++        : "+r"(c[0]), "+r"(c[1]), "+r"(c[2]), "+r"(c[3])
++        : "r"(a0), "r"(a1), "r"(a2), "r"(a3), "r"(b0), "r"(b1));
++}
++
++static __device__ __forceinline__ void u4_cp_async_16(void * smem, const void * gmem) {
++    const uint32_t s = (uint32_t) __cvta_generic_to_shared(smem);
++    asm volatile("cp.async.cg.shared.global [%0], [%1], 16;" :: "r"(s), "l"(gmem) : "memory");
++}
++
++static __device__ __forceinline__ void u4_cp_async_commit() {
++    asm volatile("cp.async.commit_group;" ::: "memory");
++}
++
++template <int N>
++static __device__ __forceinline__ void u4_cp_async_wait() {
++    asm volatile("cp.async.wait_group %0;" :: "n"(N) : "memory");
++}
++
++// INT8 m16n8k32 MMA on the existing Q4_U weights: the stored s4 A fragments are
++// sign-extended in registers (even nibbles = first 32-block, odd = second) and
++// multiplied by Q8_1 per-32-block activations. nv warps compute nr tiles each
++// for the same units and column groups, and share one cp.async staged copy of
++// the activations in shared memory.
++template <int ncg, int nt, int nv, bool swiglu, bool dbuf, int mb = 3>
++static __global__ void __launch_bounds__(nv*32, mb) u4_mul_mat_s8(
++        const __grid_constant__ u4_mats mats, const u4_act_s8 * act, const int nu, const int ncol) {
++    constexpr int nr = swiglu ? nt/2 : nt;
++    constexpr int ns = nt*ncg*4;
++    constexpr int nthreads = nv*32;
++    constexpr int n16 = ncg*(int) (sizeof(u4_act_s8)/16);
++    extern __shared__ __align__(16) char smem_raw[];
++    u4_act_s8 * const sbuf = (u4_act_s8 *) smem_raw;
++
++    const int lane = threadIdx.x, g = lane/4, t = lane%4, iv = threadIdx.y;
++    const int tid = lane + 32*iv;
++
++    int im = 0, tile0 = blockIdx.y;
++    while (tile0 >= (mats.tiles[im] + nr*nv - 1)/(nr*nv)) {
++        tile0 -= (mats.tiles[im++] + nr*nv - 1)/(nr*nv);
++    }
++    tile0 = (tile0*nv + iv)*nr;
++    const int tiles = mats.tiles[im];
++
++    act += (int64_t) blockIdx.x*nu*ncg;
++
++    const int4     * xq[nt];
++    const uint32_t * xd[nt];
++    const uint8_t  * xm[nt];
++#pragma unroll
++    for (int k = 0; k < nt; k++) {
++        const int     tile = min(tile0 + k%nr, tiles - 1);
++        const char  * w    = mats.w[swiglu ? k/nr : im];
++        const int64_t size = (int64_t) tiles*nu*16;
++        const int64_t i    = (int64_t) tile*nu*16 + g;
++        xq[k] = (const int4     *) w + (int64_t) tile*nu*128 + lane;
++        xd[k] = (const uint32_t *) (w + size*128) + i;
++        xm[k] = (const uint8_t  *) (w + size*132) + i;
++    }
++
++    float sum[nt][ncg][4];
++    float * fsum = &sum[0][0][0];
++#pragma unroll
++    for (int i = 0; i < ns; i++) {
++        fsum[i] = 0.0f;
++    }
++
++    const auto load_unit = [&](const int u, u4_act_s8 * dst) {
++        const char * src = (const char *) (act + (int64_t) u*ncg);
++        char * d = (char *) dst;
++#pragma unroll
++        for (int i = 0; i < (n16 + nthreads - 1)/nthreads; i++) {
++            const int c = i*nthreads + tid;
++            if (c < n16) {
++                u4_cp_async_16(d + c*16, src + c*16);
++            }
++        }
++        u4_cp_async_commit();
++    };
++
++    if constexpr (dbuf) {
++        load_unit(0, sbuf);
++    }
++    for (int u = 0; u < nu; u++) {
++        if constexpr (dbuf) {
++            if (u + 1 < nu) {
++                load_unit(u + 1, sbuf + ((u + 1) & 1)*ncg);
++                u4_cp_async_wait<1>();
++            } else {
++                u4_cp_async_wait<0>();
++            }
++        } else {
++            load_unit(u, sbuf);
++            u4_cp_async_wait<0>();
++        }
++        __syncthreads();
++        const u4_act_s8 * yb = sbuf + (dbuf ? (u & 1)*ncg : 0);
++
++        float d[nt][2], m[nt][2];
++#pragma unroll
++        for (int k = 0; k < nt; k++) {
++#pragma unroll
++            for (int r = 0; r < 2; r++) {
++                const half2 dm = *(const half2 *) (xd[k] + u*16 + 8*r);
++                d[k][r] = __low2float(dm);
++                m[k][r] = fmaf(8.0f, d[k][r], -__high2float(dm)*(float) xm[k][u*16 + 8*r]);
++            }
++        }
++        for (int j = 0; j < 4; j++) {
++            uint32_t ae[nt][4], ao[nt][4];
++#pragma unroll
++            for (int k = 0; k < nt; k++) {
++                const int4 x = u4_load(xq[k] + (int64_t) u*128 + j*32);
++                ae[k][0] = u4_s4x8_signext(x.x & 0x0F0F0F0Fu);
++                ae[k][1] = u4_s4x8_signext(x.y & 0x0F0F0F0Fu);
++                ae[k][2] = u4_s4x8_signext(x.z & 0x0F0F0F0Fu);
++                ae[k][3] = u4_s4x8_signext(x.w & 0x0F0F0F0Fu);
++                ao[k][0] = u4_s4x8_signext((x.x >> 4) & 0x0F0F0F0Fu);
++                ao[k][1] = u4_s4x8_signext((x.y >> 4) & 0x0F0F0F0Fu);
++                ao[k][2] = u4_s4x8_signext((x.z >> 4) & 0x0F0F0F0Fu);
++                ao[k][3] = u4_s4x8_signext((x.w >> 4) & 0x0F0F0F0Fu);
++            }
++#pragma unroll
++            for (int c = 0; c < ncg; c++) {
++                const u4_act_s8 & y = yb[c];
++                const uint4  bq = y.q[j][lane];
++                const float4 sc = y.s[j][t];
++#pragma unroll
++                for (int hi = 0; hi < 2; hi++) {
++                    const uint32_t b0 = hi ? bq.z : bq.x;
++                    const uint32_t b1 = hi ? bq.w : bq.y;
++                    const float s0 = hi ? sc.z : sc.x;
++                    const float s1 = hi ? sc.w : sc.y;
++#pragma unroll
++                    for (int k = 0; k < nt; k++) {
++                        int q[4] = {0, 0, 0, 0};
++                        if (hi == 0) {
++                            u4_mma_s8(q, ae[k][0], ae[k][1], ae[k][2], ae[k][3], b0, b1);
++                        } else {
++                            u4_mma_s8(q, ao[k][0], ao[k][1], ao[k][2], ao[k][3], b0, b1);
++                        }
++                        const float d0 = d[k][0], d1 = d[k][1];
++                        sum[k][c][0] = fmaf(d0*s0, (float) q[0], sum[k][c][0]);
++                        sum[k][c][1] = fmaf(d0*s1, (float) q[1], sum[k][c][1]);
++                        sum[k][c][2] = fmaf(d1*s0, (float) q[2], sum[k][c][2]);
++                        sum[k][c][3] = fmaf(d1*s1, (float) q[3], sum[k][c][3]);
++                    }
++                }
++            }
++        }
++#pragma unroll
++        for (int c = 0; c < ncg; c++) {
++            const float2 us = yb[c].us[t];
++#pragma unroll
++            for (int k = 0; k < nt; k++) {
++                sum[k][c][0] = fmaf(m[k][0], us.x, sum[k][c][0]);
++                sum[k][c][1] = fmaf(m[k][0], us.y, sum[k][c][1]);
++                sum[k][c][2] = fmaf(m[k][1], us.x, sum[k][c][2]);
++                sum[k][c][3] = fmaf(m[k][1], us.y, sum[k][c][3]);
++            }
++        }
++        __syncthreads();
++    }
++
++    float * dst = mats.dst[im];
++#pragma unroll
++    for (int k = 0; k < nr; k++) {
++#pragma unroll
++        for (int c = 0; c < ncg; c++) {
++#pragma unroll
++            for (int i = 0; i < 4; i++) {
++                const int col = 8*(blockIdx.x*ncg + c) + 2*t + i%2;
++                if (col < ncol && tile0 + k < tiles) {
++                    float f = sum[k][c][i];
++                    if constexpr (swiglu) {
++                        f = f/(1.0f + expf(-f))*sum[nr + k][c][i];
++                    }
++                    dst[(int64_t) col*tiles*16 + (tile0 + k)*16 + g + 8*(i/2)] = f;
++                }
++            }
++        }
++    }
++}
+diff --git a/ggml/src/ggml-cuda/u4.cu b/ggml/src/ggml-cuda/u4.cu
+index 7770f43..7b70391 100644
+--- a/ggml/src/ggml-cuda/u4.cu
++++ b/ggml/src/ggml-cuda/u4.cu
+@@ -2,6 +2,8 @@
+ #include "u4-kernels.cuh"
+ 
+ #include <algorithm>
++#include <climits>
++#include <cstring>
+ 
+ // Accuracy reference: FP32 products with compensated sums, one block per tile of 16 rows and column.
+ static __global__ void u4_mul_mat_ref(const char * w, const int tiles, const int nu, const float * x, const int64_t stride, float * dst) {
+@@ -67,8 +69,183 @@ static u4_kernel<P> u4_get_kernel() {
+     return k;
+ }
+ 
+-static int u4_ncg(const int ncol, const bool swiglu) {
+-    return ncol <= 32 ? (ncol + 7)/8 : swiglu || ggml_cuda_u4_planes() == 3 ? 4 : 8;
++static int u4_ncg8_force() { // 0: off, 1: auto, 2: force on
++    static const int force = [] {
++        const char * e = getenv("GLIMMER_U4_NCG8");
++        if (e == nullptr || !e[0]) {
++            return 1;
++        }
++        const int v = atoi(e);
++        if (v == 0) {
++            return 0;
++        }
++        if (v == 2) {
++            return 2;
++        }
++        return 1;
++    }();
++    return force;
++}
++
++// GLIMMER_U4_S8: 0 = P=3 exact, 1/auto/unset = S8 for ncol >= 64 (default), 2 = ncol >= 32, 3 = ncol >= 16.
++static int u4_s8_threshold() {
++    static const int threshold = [] {
++        const char * e = getenv("GLIMMER_U4_S8");
++        if (e == nullptr || !e[0] || strcmp(e, "auto") == 0) {
++            return 64;
++        }
++        const int v = atoi(e);
++        if (v == 0) {
++            return INT_MAX;
++        }
++        if (v == 2) {
++            return 32;
++        }
++        if (v == 3) {
++            return 16;
++        }
++        return 64;
++    }();
++    return threshold;
++}
++
++static bool u4_s8_enabled_for(const int ncol) {
++    return ncol >= u4_s8_threshold();
++}
++
++// GLIMMER_U4_S8_NCG: 0/auto = ncg=8 (64 cols/set) for ncol > 64, 4 = force ncg=4, 8 = force ncg=8.
++static int u4_s8_ncg_pref() {
++    static const int pref = [] {
++        const char * e = getenv("GLIMMER_U4_S8_NCG");
++        if (e == nullptr || !e[0]) {
++            return 0;
++        }
++        const int v = atoi(e);
++        return v == 4 || v == 8 ? v : 0;
++    }();
++    return pref;
++}
++
++// Up to 64 columns one set must hold them all: the fused smallops producers write set 0 only.
++static int u4_s8_ncg(const int ncol) {
++    if (ncol < 16) {
++        return 0;
++    }
++    if (ncol <= 16) {
++        return 2;
++    }
++    if (ncol <= 32) {
++        return 4;
++    }
++    if (ncol <= 64) {
++        return 8;
++    }
++    const int pref = u4_s8_ncg_pref();
++    return pref == 4 ? 4 : 8;
++}
++
++
++
++static int u4_s8_groups(const int ncol, const int ncg) {
++    return (ncol + 8*ncg - 1)/(8*ncg)*ncg;
++}
++
++static int u4_ncg(const int ncol, const bool swiglu, const bool lora = false) {
++    if (ncol <= 32) {
++        return (ncol + 7)/8;
++    }
++    if (ggml_cuda_u4_planes() == 3) {
++        if (lora) {
++            return 4;
++        }
++        const int force = u4_ncg8_force();
++        if (force == 0) {
++            return 4;
++        }
++        if (force == 2) {
++            return 8;
++        }
++        if (ncol > 128) {
++            return 4;
++        }
++        // ncg=8 only where it helps: S8 handles the larger column counts
++        return u4_s8_enabled_for(ncol) ? 4 : 8;
++    }
++    return swiglu ? 4 : 8;
++}
++
++bool ggml_cuda_u4_s8_wants(const ggml_cuda_u4_plan & plan) {
++    if (plan.lora_a || plan.mats.n_units || plan.ncol <= 0) {
++        return false;
++    }
++    if (!u4_s8_enabled_for(plan.ncol)) {
++        return false;
++    }
++    const int ncg = u4_s8_ncg(plan.ncol);
++    if (ncg <= 0) {
++        return false;
++    }
++    const size_t need = (size_t) plan.nu*u4_s8_groups(plan.ncol, ncg)*sizeof(u4_act_s8);
++    return need <= ggml_cuda_u4_act_size(plan);
++}
++
++int ggml_cuda_u4_s8_ncg(const int ncol) {
++    return u4_s8_ncg(ncol);
++}
++
++static thread_local bool g_u4_act_is_s8 = false;
++
++void ggml_cuda_u4_set_act_format(const bool is_s8) {
++    g_u4_act_is_s8 = is_s8;
++}
++
++struct u4_s8_kernel {
++    void (*fn)(u4_mats, const u4_act_s8 *, int, int);
++    int ncg;
++    int tiles;
++    int warps;
++    int nbytes_shared;
++};
++
++template <int ncg, int nt, int nv, bool swiglu, bool dbuf, int mb = 3>
++static u4_s8_kernel u4_get_s8_kernel() {
++    static const u4_s8_kernel k = [] {
++        u4_s8_kernel r = { u4_mul_mat_s8<ncg, nt, nv, swiglu, dbuf, mb>, ncg, (swiglu ? nt/2 : nt)*nv, nv,
++            ncg*(int) sizeof(u4_act_s8)*(dbuf ? 2 : 1) };
++        CUDA_CHECK(cudaFuncSetAttribute(r.fn, cudaFuncAttributeMaxDynamicSharedMemorySize, r.nbytes_shared));
++        return r;
++    }();
++    return k;
++}
++
++// ncg=4, nt=4: 128 threads, 256 rows/block (128 swiglu), double buffered 18,688 B
++// ncg=8, nt=2: 128 threads, 128 rows/block (64 swiglu), single buffer 18,688 B
++static u4_s8_kernel u4_select_s8(const int ncol, const bool swiglu, const int tiles = 0) {
++    const int ncg = u4_s8_ncg(ncol);
++    if (swiglu) {
++        switch (ncg) {
++            case 2:  return u4_get_s8_kernel<2, 4, 2, true, true>();
++            case 4:  return u4_get_s8_kernel<4, 4, 4, true, true>();
++            // 124 regs and single buffer fit 4 blocks/SM (16 warps), so the 312 blocks of a 64-column decode run in one wave
++            default: return u4_get_s8_kernel<8, 2, 4, true, false, 4>();
++        }
++    }
++    switch (ncg) {
++        case 2:  return u4_get_s8_kernel<2, 4, 2, false, true>();
++        case 4:
++            if (ncol <= 32) {
++                return u4_get_s8_kernel<4, 1, 4, false, false>();
++            }
++            return u4_get_s8_kernel<4, 4, 4, false, true>();
++        default:
++            if (ncol <= 64) {
++                if (tiles > 4096) {
++                    return u4_get_s8_kernel<8, 2, 4, false, false>(); // large output projections favor fewer blocks
++                }
++                return u4_get_s8_kernel<8, 1, 4, false, false>();
++            }
++            return u4_get_s8_kernel<8, 2, 4, false, false>();
++    }
+ }
+ 
+ // fastest configurations on an RTX 3090
+@@ -80,12 +257,19 @@ static u4_kernel<P> u4_select(const int ncol, const bool swiglu, const bool lora
+             case 1:  return u4_get_kernel<P, 1, 2, p3 ? 2 : 4, 1, false, true, false>();
+             case 2:  return u4_get_kernel<P, 2, 4, 2, 1, true,  true, false>();
+             case 3:  return u4_get_kernel<P, 3, 4, 2, 1, true,  true, false>();
++            case 8:
++                if constexpr (p3) {
++                    return u4_get_kernel<P, 8, 2, 2, 2, true, true, false>();
++                } else {
++                    return ncol > 32 ? u4_get_kernel<P, 4, 4, 1, 4, false, true, false>() :
++                                       u4_get_kernel<P, 4, p3 ? 4 : 2, p3 ? 2 : 3, 1, p3, true, false>();
++                }
+             default: return ncol > 32 ? u4_get_kernel<P, 4, 4, 1, 4, false, true, false>() :
+                                         u4_get_kernel<P, 4, p3 ? 4 : 2, p3 ? 2 : 3, 1, p3, true, false>();
+         }
+     }
+     if (lora) {
+-        switch (u4_ncg(ncol, swiglu)) {
++        switch (u4_ncg(ncol, swiglu, lora)) {
+             case 1:  return u4_get_kernel<P, 1, p3 ? 1 : 2, p3 ? 2 : 4, 1, false, false, true>();
+             case 2:  return u4_get_kernel<P, 2, 2, p3 ? 3 : 4, 1, !p3,   false, true>();
+             case 3:  return u4_get_kernel<P, 3, 2, 4, 1, true,  false, true>();
+@@ -105,7 +289,13 @@ static u4_kernel<P> u4_select(const int ncol, const bool swiglu, const bool lora
+             if (ncol <= 32) {
+                 return u4_get_kernel<P, 4, p3 ? 2 : 4, p3 ? 3 : 4, 1, p3, false, false>();
+             }
+-            [[fallthrough]];
++            return u4_get_kernel<P, p3 ? 4 : 8, p3 ? 3 : 2, p3 ? 1 : 2, p3 ? 4 : 2, p3, false, false>();
++        case 8:
++            if constexpr (p3) {
++                return u4_get_kernel<P, 8, 2, 2, 2, true, false, false>();
++            } else {
++                return u4_get_kernel<P, 8, 2, 2, 2, false, false, false>();
++            }
+         default: return u4_get_kernel<P, p3 ? 4 : 8, p3 ? 3 : 2, p3 ? 1 : 2, p3 ? 4 : 2, p3, false, false>();
+     }
+ }
+@@ -125,6 +315,22 @@ bool ggml_cuda_u4_supported(const ggml_tensor * op) {
+ }
+ 
+ void ggml_cuda_u4_launch(ggml_backend_cuda_context & ctx, const ggml_cuda_u4_plan & plan, const void * act) {
++    if (g_u4_act_is_s8 && ggml_cuda_u4_s8_wants(plan)) {
++        int tiles = 0;
++        for (int i = 0; i < (plan.swiglu ? 1 : plan.mats.n); ++i) {
++            tiles += plan.mats.tiles[i];
++        }
++        const auto k = u4_select_s8(plan.ncol, plan.swiglu, tiles);
++        const int nsets = (plan.ncol + 8*k.ncg - 1)/(8*k.ncg);
++        int blocks = 0;
++        for (int i = 0; i < (plan.swiglu ? 1 : plan.mats.n); ++i) {
++            blocks += (plan.mats.tiles[i] + k.tiles - 1)/k.tiles;
++        }
++        k.fn<<<dim3(nsets, blocks), dim3(32, k.warps), k.nbytes_shared, ctx.stream()>>>(
++            plan.mats, (const u4_act_s8 *) act, plan.nu, plan.ncol);
++        CUDA_CHECK(cudaGetLastError());
++        return;
++    }
+     ggml_cuda_u4_dispatch(act, [&](auto * a, auto planes) {
+         const auto k = u4_select<planes()>(plan);
+         const int nsets = (plan.ncol + 8*k.ncg - 1)/(8*k.ncg);
+@@ -156,7 +362,7 @@ static void u4_set_x(ggml_cuda_u4_plan & plan, const ggml_tensor * x) {
+     plan.x    = x;
+     plan.nu   = x->ne[0]/256;
+     plan.ncol = ggml_nrows(x);
+-    plan.ncg  = plan.mats.n_units ? 2 : u4_ncg(plan.ncol, plan.swiglu);
++    plan.ncg  = plan.mats.n_units ? 2 : u4_ncg(plan.ncol, plan.swiglu, plan.lora_a != nullptr);
+ }
+ 
+ static int u4_groups(const ggml_cuda_u4_plan & plan) { // groups of 8 columns in all sets
+@@ -172,11 +378,21 @@ static void u4_run(ggml_backend_cuda_context & ctx, const ggml_cuda_u4_plan & pl
+     ggml_cuda_pool_alloc<char> act(ctx.pool(), ggml_cuda_u4_act_size(plan));
+     if (source) {
+         (*source)(act.get(), plan.nu, plan.ncg, u4_groups(plan));
++        g_u4_act_is_s8 = false;
++    } else if (ggml_cuda_u4_s8_wants(plan)) {
++        const int ncg    = u4_s8_ncg(plan.ncol);
++        const int groups = u4_s8_groups(plan.ncol, ncg);
++        u4_quantize_s8<<<dim3(plan.nu, groups), dim3(32, 8), 0, ctx.stream()>>>(
++            (const float *) plan.x->data, plan.x->nb[1]/sizeof(float), (u4_act_s8 *) act.get(), plan.nu, ncg, plan.ncol);
++        CUDA_CHECK(cudaGetLastError());
++        g_u4_act_is_s8 = true;
+     } else {
+         ggml_cuda_u4_dispatch(act.get(), [&](auto * a, auto planes) {
+             u4_quantize<planes()><<<dim3(plan.nu, u4_groups(plan)), dim3(32, 8), 0, ctx.stream()>>>(
+                 (const float *) plan.x->data, plan.x->nb[1]/sizeof(float), plan.lora_a, a, plan.nu, plan.ncg, plan.ncol);
+         });
++        CUDA_CHECK(cudaGetLastError());
++        g_u4_act_is_s8 = false;
+     }
+     ggml_cuda_u4_launch(ctx, plan, act.get());
+ }
+diff --git a/src/llama-context.cpp b/src/llama-context.cpp
+index 7225d76..16c4ab6 100644
+--- a/src/llama-context.cpp
++++ b/src/llama-context.cpp
+@@ -18,6 +18,7 @@
+ #include <algorithm>
+ #include <cinttypes>
+ #include <cmath>
++#include <cstdlib>
+ #include <cstring>
+ #include <limits>
+ #include <stdexcept>
+@@ -169,6 +170,17 @@ static const llm_fused_op_probe llm_fused_op_conv_2d_dw_probe = {
+     /*.n_tokens_per_seq =*/ 1,
+ };
+ 
++// GLIMMER_MASK_FREE, same semantics as glimmer_mask_free_enabled() in
++// llama-graph.cpp: unset means enabled, GLIMMER_MASK_FREE=0 restores the
++// dense mask (and, below, auto_fkvr).
++static bool glimmer_mask_free_enabled() {
++    static const bool enabled = [] {
++        const char * env = getenv("GLIMMER_MASK_FREE");
++        return env == nullptr || atoi(env) != 0;
++    }();
++    return enabled;
++}
++
+ llama_context::llama_context(
+         const llama_model & model,
+               llama_context_params params) :
+@@ -419,6 +431,23 @@ llama_context::llama_context(
+             LLAMA_LOG_INFO("%s: LLAMA_KV_ROWS_DISABLE set, disabling kv_rows\n", __func__);
+             cparams.auto_fkvr = false;
+         }
++
++        // The mask-free compact mask attends over the whole unified cache in
++        // the kernel, so kv_rows would only replace it with per-sequence row
++        // lists and keep the dense-mask reserve path alive. Suppressing
++        // auto_fkvr lets the startup graph reserve (n_seqs = n_seq_max) pick
++        // the compact kv_pos/q_pos inputs instead, dropping the dense F16
++        // mask buffer. If flash attention ends up disabled, or a ubatch is
++        // unpackable, the graph falls back to the dense mask over the whole
++        // cache, so this stays correct. GLIMMER_MASK_FREE=0 restores the
++        // auto_fkvr probe and the dense mask.
++        if (cparams.auto_fkvr && cparams.kv_unified && model.arch == LLM_ARCH_MUSE_GLIMMER &&
++            glimmer_mask_free_enabled()) {
++            LLAMA_LOG_INFO("%s: GLIMMER_MASK_FREE enabled for %s with a unified KV cache, "
++                           "disabling auto_fkvr (fused_kv_rows) so the compact mask is used\n",
++                           __func__, llm_arch_name(model.arch));
++            cparams.auto_fkvr = false;
++        }
+     }
+ 
+     // initialized later
+diff --git a/src/llama-context.h b/src/llama-context.h
+index 609be16..bc64cda 100644
+--- a/src/llama-context.h
++++ b/src/llama-context.h
+@@ -506,7 +506,7 @@ private:
+ 
+     // top-k of the output rows computed on the device, the whole rows stay there until somebody reads them (SMALLOPS_TOPK=0: off)
+     struct topk_state {
+-        static constexpr int64_t max_rows = 32; // larger batches copy the logits as before
++        static constexpr int64_t max_rows = 256; // larger batches copy the logits as before
+ 
+         bool                         active = false; // logits.data is only valid for the rows in fetched
+         std::vector<bool>            fetched;
+diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
+index e0c36c5..6d89aa8 100644
+--- a/src/llama-graph.cpp
++++ b/src/llama-graph.cpp
+@@ -47,6 +47,14 @@ static bool can_use_compact_attn_mask(
+     if (!glimmer_mask_free_enabled() || cparams.training || ubatch.is_pos_2d() || ubatch.tree_parent != nullptr) {
+         return false;
+     }
++    // The packed mask-free entry holds seq_id in 8 bits and pos in 23 bits:
++    // contexts that could ever exceed either range fall back to the dense mask.
++    // (llama_kv_cache::can_use_compact_mask also rejects any actual seq_id or
++    // position outside the range, so a context below these bounds that grows
++    // into one still falls back per ubatch.)
++    if (cparams.n_seq_max >= 256 || cparams.n_ctx >= (1u << 23)) {
++        return false;
++    }
+     if (cparams.fused_kv_rows && cparams.kv_unified && mctx->get_n_kv_rows() > 0) {
+         return false;
+     }
+@@ -3412,6 +3420,8 @@ ggml_tensor * llm_graph_context::build_attn_mha(
+         }
+         if (compact_mask) {
+             ggml_flash_attn_ext_set_attn_pos(cur, kv_pos, q_pos, n_swa);
++            const int32_t n_seqs_unq = (int32_t) ubatch.n_seqs_unq;
++            memcpy(&cur->op_params[6], &n_seqs_unq, sizeof(int32_t));
+         }
+         res->add_fused_node({kv_rows ? LLM_FUSED_OP_FLASH_ATTN_KV_ROWS : LLM_FUSED_OP_FLASH_ATTN, cur, il});
+ 
+diff --git a/src/llama-kv-cache.cpp b/src/llama-kv-cache.cpp
+index 5f17bae..d00a6d7 100644
+--- a/src/llama-kv-cache.cpp
++++ b/src/llama-kv-cache.cpp
+@@ -19,6 +19,29 @@ static bool ggml_is_power_of_2(int n) {
+     return (n & (n - 1)) == 0;
+ }
+ 
++// Mask-free compact mask packing (see smallops-fattn.cuh, MASKFREE branches):
++// one int32_t holds (seq_id << 23) | pos, with -1 as the empty / unpackable sentinel.
++// Valid for 0 <= seq_id < 256 and 0 <= pos < (1 << 23) = 8,388,608; the largest
++// packable value is (255 << 23) | 0x7FFFFF == INT32_MAX, so no valid entry can
++// collide with the -1 sentinel. seq_id == 0 packs to exactly pos, so the single-
++// sequence case is identical to the unpacked form. The CUDA side unpacks with
++// (kp >> 23), (kp & 0x7FFFFF) and keeps a cell iff the seq matches, kv_p <= q_p
++// and (n_swa <= 0 || q_p - kv_p < n_swa), matching the dense mask for causal
++// attention with STANDARD (or no) SWA: see set_input_attn_mask_impl().
++static constexpr int32_t GLIMMER_MASK_FREE_POS_SHIFT = 23;
++static constexpr int32_t GLIMMER_MASK_FREE_POS_MASK  = (1 << GLIMMER_MASK_FREE_POS_SHIFT) - 1; // 0x7FFFFF
++static constexpr int32_t GLIMMER_MASK_FREE_POS_LIMIT = 1 << GLIMMER_MASK_FREE_POS_SHIFT;      // 8,388,608
++static constexpr int32_t GLIMMER_MASK_FREE_SEQ_LIMIT = 256;
++
++static int32_t glimmer_mask_free_pack(llama_seq_id seq_id, llama_pos pos) {
++    return ((int32_t) seq_id << GLIMMER_MASK_FREE_POS_SHIFT) | (int32_t) pos;
++}
++
++static bool glimmer_mask_free_packable(llama_seq_id seq_id, llama_pos pos) {
++    return seq_id >= 0 && seq_id < GLIMMER_MASK_FREE_SEQ_LIMIT &&
++           pos >= 0 && pos < GLIMMER_MASK_FREE_POS_LIMIT;
++}
++
+ // orthonormal Walsh-Hadamard rotation matrix
+ // note: res^2 == I
+ static void ggml_gen_hadamard(ggml_tensor * tensor) {
+@@ -1398,14 +1421,47 @@ uint32_t llama_kv_cache::get_n_kv(const slot_info & sinfo) const {
+ }
+ 
+ bool llama_kv_cache::use_tree_mask(const llama_ubatch & ubatch) const {
+-    return (ggml_loopopt() & 128) && ubatch.tree_parent && ubatch.n_tokens <= 64 && !ubatch.is_pos_2d() && n_stream == 1 &&
++    return (ggml_loopopt() & 128) && ubatch.tree_parent && ubatch.n_tokens > 0 && ubatch.n_tokens <= 64 && !ubatch.is_pos_2d() && n_stream == 1 &&
++        ubatch.n_seqs_unq == 1 && ubatch.seq_id_unq && ubatch.seq_id && ubatch.n_seq_id &&
++        ubatch.seq_id[0] && ubatch.n_seq_id[0] == 1 && ubatch.seq_id[0][0] == ubatch.seq_id_unq[0] &&
+         !hparams.use_alibi && (swa_type == LLAMA_SWA_TYPE_NONE || swa_type == LLAMA_SWA_TYPE_STANDARD);
+ }
+ 
+ bool llama_kv_cache::can_use_compact_mask(const llama_ubatch & ubatch, bool flash_attn, bool causal_attn) const {
+-    return flash_attn && causal_attn && !hparams.use_alibi && !ubatch.is_pos_2d() && ubatch.tree_parent == nullptr &&
+-        n_stream == 1 && ubatch.n_seqs_unq == 1 && n_rot_k > 0 && n_rot_v > 0 &&
+-        (swa_type == LLAMA_SWA_TYPE_NONE || swa_type == LLAMA_SWA_TYPE_STANDARD);
++    if (!flash_attn || !causal_attn || hparams.use_alibi || ubatch.is_pos_2d() || ubatch.tree_parent != nullptr) {
++        return false;
++    }
++    if (n_stream != 1 || n_rot_k <= 0 || n_rot_v <= 0 ||
++        (swa_type != LLAMA_SWA_TYPE_NONE && swa_type != LLAMA_SWA_TYPE_STANDARD)) {
++        return false;
++    }
++    // The packing has 8 bits for seq_id; n_seq_max >= 256 (== LLAMA_MAX_SEQ) is
++    // rejected conservatively, and the per-token checks below reject any id or
++    // position that would not pack even when n_seq_max is smaller.
++    if (n_seq_max >= (uint32_t) GLIMMER_MASK_FREE_SEQ_LIMIT) {
++        return false;
++    }
++    // Multi-sequence unified caches are allowed (n_seqs_unq >= 1): each query and
++    // each cell carries its own seq_id in the packed entry. A cell or query token
++    // belonging to more than one sequence cannot be represented by one entry, so
++    // any such token, and any used cell shared by several sequences, falls back
++    // to the dense mask. A non-causal SWA (e.g. --swa-full) is already excluded
++    // by the causal_attn check above.
++    if (ubatch.n_tokens == 0 || ubatch.n_seqs_unq == 0 || ubatch.n_seq_id == nullptr || ubatch.seq_id == nullptr ||
++        ubatch.pos == nullptr) {
++        return false;
++    }
++    for (uint32_t i = 0; i < ubatch.n_tokens; ++i) {
++        if (ubatch.n_seq_id[i] != 1 || ubatch.seq_id[i] == nullptr ||
++            !glimmer_mask_free_packable(ubatch.seq_id[i][0], ubatch.pos[i])) {
++            return false;
++        }
++    }
++    // Scanned at graph-build time, on the cache state the graph will attend to.
++    // There is no cached shared-cell flag to go stale (see
++    // llama_kv_cells::has_unpackable_cell); set_input_attn_mask() additionally
++    // packs any cell/query that became unpackable as -1 rather than mis-attending.
++    return !v_cells[0].has_unpackable_cell((uint32_t) GLIMMER_MASK_FREE_POS_LIMIT);
+ }
+ 
+ int32_t llama_kv_cache::get_n_swa() const {
+@@ -2015,6 +2071,28 @@ static void set_input_attn_mask_impl(const args_set_input_attn_mask & args, T *
+     }
+ }
+ 
++// a tree mask needs a single-sequence ubatch, root at token 0, parent[i] in [0, i) and pos[0] minimal
++static bool tree_mask_layout_valid(const llama_ubatch * ubatch) {
++    if (!ubatch || !ubatch->tree_parent || !ubatch->pos || ubatch->n_tokens == 0 || ubatch->n_tokens > 64 ||
++        ubatch->n_seqs_unq != 1 || !ubatch->seq_id_unq || !ubatch->n_seq_id || !ubatch->seq_id ||
++        !ubatch->seq_id[0] || ubatch->n_seq_id[0] != 1 || ubatch->seq_id[0][0] != ubatch->seq_id_unq[0]) {
++        return false;
++    }
++    const int32_t * parent = ubatch->tree_parent;
++    if (parent[0] != -1) {
++        return false;
++    }
++    for (uint32_t i = 1; i < ubatch->n_tokens; ++i) {
++        if (parent[i] < 0 || parent[i] >= (int32_t) i) {
++            return false;
++        }
++        if (ubatch->pos[i] < ubatch->pos[0]) {
++            return false;
++        }
++    }
++    return true;
++}
++
+ // hide the entries of other branches: the positions alone let an entry see the siblings of its ancestors and its own siblings
+ template<typename T>
+ static void set_input_attn_mask_tree(const args_set_input_attn_mask & args, const std::vector<std::pair<int32_t, uint32_t>> & last_cells, T * data) {
+@@ -2024,6 +2102,8 @@ static void set_input_attn_mask_tree(const args_set_input_attn_mask & args, cons
+ 
+     GGML_ASSERT(args.n_stream == 1 && (int64_t) last_cells.size() == n_tokens);
+ 
++    const bool layout_ok = tree_mask_layout_valid(args.ubatch);
++
+     std::vector<int64_t> cols(n_tokens, -1);
+     for (int64_t k = 0; k < n_tokens; ++k) {
+         if (args.rows) {
+@@ -2040,8 +2120,10 @@ static void set_input_attn_mask_tree(const args_set_input_attn_mask & args, cons
+ 
+     std::vector<uint8_t> anc(n_tokens*n_tokens, 0);
+     for (int64_t i = 0; i < n_tokens; ++i) {
+-        if (parent[i] >= 0) {
+-            std::copy_n(anc.begin() + parent[i]*n_tokens, n_tokens, anc.begin() + i*n_tokens);
++        const int32_t p = layout_ok ? parent[i] : -1;
++        if (p >= 0) {
++            GGML_ASSERT(p < i);
++            std::copy_n(anc.begin() + p*n_tokens, n_tokens, anc.begin() + i*n_tokens);
+         }
+         anc[i*n_tokens + i] = 1;
+ 
+@@ -2063,22 +2145,41 @@ static void set_input_attn_mask_impl(const args_set_input_attn_mask & args, T *
+ }
+ 
+ void llama_kv_cache::set_input_attn_mask(const llm_attn_mask & attn_mask, const llama_ubatch * ubatch, bool causal_attn) const {
+-    // compact position mask: cell positions and query positions are compared in the attention kernel
++    // Compact position mask: packed (seq_id, pos) entries are compared in the
++    // attention kernel. can_use_compact_mask() has already verified that the
++    // ubatch and the cache are packable; the checks below are defence in depth
++    // for a cache state that changed after the graph was built: an unpackable
++    // cell or query is packed as the -1 sentinel, which the kernel never keeps,
++    // instead of attributing it to the wrong sequence or position.
+     if (attn_mask.kv_pos && attn_mask.kv_pos->buffer) {
+         GGML_ASSERT(attn_mask.kv_pos->type == GGML_TYPE_I32);
+         GGML_ASSERT(attn_mask.q_pos && attn_mask.q_pos->type == GGML_TYPE_I32);
+         GGML_ASSERT(ggml_backend_buffer_is_host(attn_mask.kv_pos->buffer));
+         GGML_ASSERT(ggml_backend_buffer_is_host(attn_mask.q_pos->buffer));
+         GGML_ASSERT(causal_attn && n_stream == 1);
+-        GGML_ASSERT(ubatch->n_seqs_unq == 1);
+         GGML_ASSERT(ubatch->n_tokens == (uint32_t) attn_mask.q_pos->ne[0]);
+ 
++        const auto & cells = v_cells[0];
+         int32_t * pos = (int32_t *) attn_mask.kv_pos->data;
+-        v_cells[0].get_seq_pos(ubatch->seq_id[0][0], pos, (uint32_t) attn_mask.kv_pos->ne[0]);
++        for (uint32_t c = 0; c < (uint32_t) attn_mask.kv_pos->ne[0]; ++c) {
++            // n_kv is padded to used_max_p1(), so c may be a padding cell past
++            // the last used one, or a cell with no sequence at all: both are -1.
++            if (c < cells.size() && !cells.is_empty(c) && cells.seq_count(c) == 1 &&
++                glimmer_mask_free_packable(cells.seq_get(c), cells.pos_get(c))) {
++                pos[c] = glimmer_mask_free_pack(cells.seq_get(c), cells.pos_get(c));
++            } else {
++                pos[c] = -1;
++            }
++        }
+ 
+         int32_t * qp = (int32_t *) attn_mask.q_pos->data;
+         for (uint32_t i = 0; i < ubatch->n_tokens; ++i) {
+-            qp[i] = ubatch->pos[i];
++            if (ubatch->n_seq_id && ubatch->seq_id && ubatch->seq_id[i] &&
++                ubatch->n_seq_id[i] == 1 && glimmer_mask_free_packable(ubatch->seq_id[i][0], ubatch->pos[i])) {
++                qp[i] = glimmer_mask_free_pack(ubatch->seq_id[i][0], ubatch->pos[i]);
++            } else {
++                qp[i] = -1;
++            }
+         }
+         return;
+     }
+@@ -2102,14 +2203,27 @@ void llama_kv_cache::set_input_attn_mask(const llm_attn_mask & attn_mask, const
+             GGML_ASSERT(causal_attn && "draft trees need causal attention");
+             GGML_ASSERT(ggml_backend_buffer_is_host(attn_mask.tree->buffer) && last_cells.size() == ubatch->n_tokens);
+ 
++            const bool layout_ok = tree_mask_layout_valid(ubatch);
++
+             int32_t * data = (int32_t *) attn_mask.tree->data;
+-            v_cells[0].get_seq_pos(ubatch->seq_id[0][0], data, attn_mask.n_kv);
++            if (layout_ok) {
++                v_cells[0].get_seq_pos(ubatch->seq_id[0][0], data, attn_mask.n_kv);
++            } else {
++                // invalid multi-seq or non-root-first tree: keep the mask empty instead of crashing
++                for (int64_t c = 0; c < attn_mask.n_kv; ++c) {
++                    data[c] = -1;
++                }
++            }
+ 
+             uint64_t anc[64];
+             for (uint32_t i = 0; i < ubatch->n_tokens; ++i) {
+-                const int32_t p = ubatch->tree_parent[i];
+-                GGML_ASSERT(ubatch->pos[i] >= ubatch->pos[0]);
+-                anc[i] = (p >= 0 ? anc[p] : 0) | 1ull << i;
++                const int32_t p = layout_ok ? ubatch->tree_parent[i] : -1;
++                if (p >= 0) {
++                    GGML_ASSERT(p < (int32_t) i);
++                    anc[i] = anc[p] | 1ull << i;
++                } else {
++                    anc[i] = 1ull << i;
++                }
+ 
+                 int32_t * t = data + attn_mask.n_kv + 4*i;
+                 t[0] = ubatch->pos[i];
+@@ -2593,6 +2707,15 @@ void llama_kv_cache::state_write(llama_io_write_i & io, llama_seq_id seq_id, lla
+ 
+     io.write(&n_stream, sizeof(n_stream));
+ 
++    // a sequence id outside the cache is unwritable: emit empty streams instead of cells with no seq_id
++    if (seq_id >= 0 && (uint32_t) seq_id >= n_seq_max) {
++        const uint32_t cell_count = 0;
++        for (uint32_t s = 0; s < n_stream; ++s) {
++            io.write(&cell_count, sizeof(cell_count));
++        }
++        return;
++    }
++
+     if (io.layout_only()) {
+         io.write(&n_swa, sizeof(n_swa));
+         io.write(&swa_type, sizeof(swa_type));
+@@ -2739,6 +2862,7 @@ const slot_info_vec_t *   sinfos_in) {
+ }
+ 
+ void llama_kv_cache::state_write_meta(llama_io_write_i & io, const cell_ranges_t & cr, llama_seq_id seq_id) const {
++    GGML_ASSERT(seq_id == -1 || (uint32_t) seq_id < n_seq_max);
+     const auto & cells = v_cells[cr.strm];
+ 
+     for (const auto & range : cr.data) {
+diff --git a/src/llama-kv-cells.h b/src/llama-kv-cells.h
+index 39308e9..80277ca 100644
+--- a/src/llama-kv-cells.h
++++ b/src/llama-kv-cells.h
+@@ -137,6 +137,21 @@ public:
+         }
+     }
+ 
++    // true if a used cell cannot be represented by one packed (seq_id, pos) mask-free
++    // entry: it belongs to more than one sequence (e.g. after seq_cp in a unified cache)
++    // or its position does not fit in pos_limit values. Scans the used cells only;
++    // no cached flag is kept, as the seq sets are mutated by several paths (seq_add,
++    // seq_rm, seq_keep, set, pos_add, ...), and a stale flag would mis-attend.
++    // Cells with no sequence are packable as the -1 sentinel, not unpackable.
++    bool has_unpackable_cell(uint32_t pos_limit) const {
++        for (const uint32_t i : used) {
++            if (seq[i].count() > 1 || pos[i] < 0 || (uint32_t) pos[i] >= pos_limit) {
++                return true;
++            }
++        }
++        return false;
++    }
++
+     uint32_t get_used() const {
+         return used.size();
+     }
+diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
+index 888ab07..809ba5c 100644
+--- a/tools/server/server-context.cpp
++++ b/tools/server/server-context.cpp
+@@ -63,8 +63,16 @@ static common_speculative_output_limits server_output_limits(const common_params
+         return { params.n_batch, 1 };
+     }
+ 
++    // only a draft context (draft model or MTP) can be capped; n-gram drafters need no ctx_dft
++    // and draft every slot, so they must keep the full per-seq output rows
++    const bool has_draft_ctx = params.speculative.has_dft() ||
++        std::find(params.speculative.types.begin(), params.speculative.types.end(),
++            COMMON_SPECULATIVE_TYPE_DRAFT_MTP) != params.speculative.types.end();
++    const int32_t draft_cap = has_draft_ctx ?
++        common_speculative_draft_n_parallel(&params.speculative, params.n_parallel) : 0;
++
+     auto result = common_speculative_get_output_limits(
+-            params.n_batch, params.n_parallel, common_speculative_n_max(&params.speculative));
++            params.n_batch, params.n_parallel, common_speculative_n_max(&params.speculative), draft_cap);
+ 
+     result.total   = std::max<int32_t>(1, result.total);
+     result.per_seq = std::max<int32_t>(1, result.per_seq);
+@@ -287,6 +295,21 @@ struct server_slot {
+     llama_context * ctx_tgt = nullptr;
+     llama_context * ctx_dft = nullptr;
+ 
++    // slots at or above this id have no draft sequence in ctx_dft
++    int32_t draft_cap = 0;
++
++    bool can_use_draft_ctx() const {
++        return ctx_dft == nullptr || id < draft_cap;
++    }
++
++    void draft_clear() {
++        spec_dft_synced = false;
++        spec_dft_prompt_skipped = false;
++        if (ctx_dft != nullptr && can_use_draft_ctx()) {
++            llama_memory_seq_rm(llama_get_memory(ctx_dft), id, -1, -1);
++        }
++    }
++
+     common_memory mem;
+ 
+     // multimodal
+@@ -329,6 +352,9 @@ struct server_slot {
+     std::vector<float> spec_entropy; // of the target distribution of every generated token
+     common_prompt_checkpoint spec_ckpt;
+     bool spec_is_replay = false;
++    bool spec_draft_this_round = false;
++    bool spec_dft_synced = false;        // ctx_dft holds the full prompt and decode state of this sequence
++    bool spec_dft_prompt_skipped = false; // a prompt batch was skipped, no draft until the next prompt
+     std::mt19937 spec_synth_rng;
+ 
+     // TODO: move members that belong to the task (such as `generated`, `has_new_line`) to task_results_state
+@@ -394,8 +420,10 @@ struct server_slot {
+ 
+         const int64_t t_start = ggml_time_us();
+ 
+-        const size_t cur_size_tgt =           llama_state_seq_get_size_ext(ctx_tgt, id, LLAMA_STATE_SEQ_FLAGS_NONE);
+-        const size_t cur_size_dft = ctx_dft ? llama_state_seq_get_size_ext(ctx_dft, id, LLAMA_STATE_SEQ_FLAGS_NONE) : 0;
++        const bool save_dft = ctx_dft != nullptr && can_use_draft_ctx();
++
++        const size_t cur_size_tgt = llama_state_seq_get_size_ext(ctx_tgt, id, LLAMA_STATE_SEQ_FLAGS_NONE);
++        const size_t cur_size_dft = save_dft ? llama_state_seq_get_size_ext(ctx_dft, id, LLAMA_STATE_SEQ_FLAGS_NONE) : 0;
+ 
+         const size_t cur_size = cur_size_tgt + cur_size_dft;
+ 
+@@ -408,7 +436,7 @@ struct server_slot {
+         }
+ 
+         const size_t n_tgt = llama_state_seq_get_data_ext(ctx_tgt, cur->data.main.data(), cur_size_tgt, id, LLAMA_STATE_SEQ_FLAGS_NONE);
+-        const size_t n_dft = ctx_dft ? llama_state_seq_get_data_ext(ctx_dft, cur->data.drft.data(), cur_size_dft, id, LLAMA_STATE_SEQ_FLAGS_NONE) : 0;
++        const size_t n_dft = save_dft ? llama_state_seq_get_data_ext(ctx_dft, cur->data.drft.data(), cur_size_dft, id, LLAMA_STATE_SEQ_FLAGS_NONE) : 0;
+         if (n_tgt != cur_size_tgt || n_dft != cur_size_dft) {
+             SLT_ERR(*this, "%s", "failed to save complete prompt state\n");
+             prompt_cache.states.pop_back();
+@@ -421,7 +449,8 @@ struct server_slot {
+     }
+ 
+     bool prompt_load(server_prompt_cache & prompt_cache, const server_tokens & tokens, const std::vector<common_adapter_lora_info> & lora_new) {
+-        bool res = prompt_cache.load(prompt, tokens, lora_new, ctx_tgt, ctx_dft, id, n_ctx);
++        const bool slot_can_draft = ctx_dft != nullptr && can_use_draft_ctx();
++        bool res = prompt_cache.load(prompt, tokens, lora_new, ctx_tgt, slot_can_draft ? ctx_dft : nullptr, id, n_ctx);
+         if (!res) {
+             SLT_WRN(*this, "%s", "failed to load prompt from cache\n");
+         }
+@@ -433,6 +462,7 @@ struct server_slot {
+         SLT_TRC(*this, "clearing prompt with %zu tokens\n", prompt.tokens.size());
+ 
+         mem.seq_rm(id, -1, -1);
++        draft_clear();
+ 
+         prompt.clear();
+ 
+@@ -479,6 +509,8 @@ struct server_slot {
+         SLT_DBG(*this, "%s", "\n");
+ 
+         spec_is_replay = false;
++        spec_dft_synced = false;
++        spec_dft_prompt_skipped = false;
+ 
+         last_nl_pos    = 0;
+         generated      = {};
+@@ -617,6 +649,11 @@ struct server_slot {
+             return false;
+         }
+ 
++        // a slot with a draft tree is batch-exclusive: the tree ubatch must hold a single sequence
++        if (!spec_tree.empty() || !other_slot.spec_tree.empty()) {
++            return false;
++        }
++
+         return task->type == other_slot.task->type
+             && inp_embd.size() == other_slot.inp_embd.size()
+             && are_lora_equal(lora, other_slot.lora);
+@@ -758,11 +795,13 @@ struct server_slot {
+             // nor of the stateless slots - no task ever reuses it
+             if (task->is_child() || task->is_stateless() || audio_stream || task->type == SERVER_TASK_TYPE_REALTIME) {
+                 prompt_clear();
++                draft_clear();
+             }
+ 
+             // mtmd_helper always re-eval the whole prompt
+             if (task->type == SERVER_TASK_TYPE_TTS) {
+                 prompt_clear();
++                draft_clear();
+             }
+ 
+             callback_on_reset(*this);
+@@ -975,6 +1014,8 @@ struct server_slot {
+         other.stats = stats;
+ 
+         other.prompt = prompt.clone();
++        other.spec_dft_synced = spec_dft_synced;
++        other.spec_dft_prompt_skipped = spec_dft_prompt_skipped;
+         other.init_sampler();
+     }
+ };
+@@ -1345,6 +1386,34 @@ private:
+         return true;
+     }
+ 
++    // number of sequences the draft context and the speculative state are sized for:
++    // --spec-draft-n-parallel (0 = --n-parallel), clamped to --n-parallel
++    int32_t spec_draft_cap() const {
++        const int32_t cap = params_base.speculative.draft.n_parallel;
++        return cap > 0 ? std::min(cap, params_base.n_parallel) : params_base.n_parallel;
++    }
++
++    // safe to touch ctx_dft / dparams for this slot: with no draft context (n-gram only)
++    // every slot drafts, otherwise only slots below the draft cap have a draft sequence
++    bool slot_can_use_draft_ctx(const server_slot & slot) const {
++        return slot.can_use_draft_ctx();
++    }
++
++    // number of slots currently in prompt processing or generation
++    int32_t count_active_spec_slots() const {
++        int32_t n = 0;
++        for (const auto & s : slots) {
++            if (!s.task || s.task->type == SERVER_TASK_TYPE_TTS || s.task->type == SERVER_TASK_TYPE_REALTIME) {
++                continue;
++            }
++            if (s.state == SLOT_STATE_STARTED || s.state == SLOT_STATE_PROCESSING_PROMPT ||
++                    s.state == SLOT_STATE_DONE_PROMPT || s.state == SLOT_STATE_GENERATING) {
++                n++;
++            }
++        }
++        return n;
++    }
++
+     // load the model and initialize llama_context
+     // this may also be called to resume from sleeping state
+     bool load_model(common_params & params) {
+@@ -1648,7 +1717,9 @@ private:
+         // try speculative decoding
+         if (ctx_tgt_seq_rm_type != COMMON_CONTEXT_SEQ_RM_TYPE_NO) {
+             try {
+-                spec.reset(common_speculative_init(params_base.speculative, params_base.n_parallel));
++                // size the speculative state to the draft cap when a draft context exists,
++                // n-gram-only decoding has no draft context and drafts every slot
++                spec.reset(common_speculative_init(params_base.speculative, ctx_dft ? spec_draft_cap() : params_base.n_parallel));
+             } catch (const std::exception & e) {
+                 SRV_ERR("failed to initialize speculative decoding context: %s\n", e.what());
+                 if (params_base.speculative.has_synth()) {
+@@ -1725,7 +1796,8 @@ private:
+             slot.id      = i;
+             slot.ctx_tgt = ctx_tgt;
+             slot.ctx_dft = ctx_dft;
+-            slot.mem.init(ctx_tgt, ctx_dft);
++            slot.draft_cap = spec_draft_cap();
++            slot.mem.init(ctx_tgt, ctx_dft, spec_draft_cap());
+             slot.spec    = spec.get();
+             slot.n_ctx   = n_ctx_slot();
+ 
+@@ -2137,6 +2209,9 @@ private:
+                 if (params_base.kv_unified) {
+                     // [TAG_IDLE_SLOT_CLEAR]
+                     slot.prompt_clear();
++                    if (ctx_dft != nullptr && slot_can_use_draft_ctx(slot)) {
++                        llama_memory_seq_rm(llama_get_memory(ctx_dft), slot.id, -1, -1);
++                    }
+                 }
+             }
+         }
+@@ -3069,8 +3144,10 @@ private:
+         cur.update_pos(slot.prompt.n_tokens() - n_tokens_cur, pos_min, pos_max);
+ 
+         cur.update_tgt(ctx_tgt, slot.id, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY);
+-        cur.update_dft(ctx_dft, slot.id, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY);
+-        // stash the draft's speculative state with the checkpoint
++        if (slot_can_use_draft_ctx(slot)) {
++            cur.update_dft(ctx_dft, slot.id, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY);
++        }
++        // stash the draft's speculative state with the checkpoint (no-op above the draft cap)
+         common_speculative_get_state(spec.get(), slot.id, cur.data_spec);
+ 
+         slot.prompt.checkpoints.push_back(std::move(ckpt));
+@@ -3200,7 +3277,7 @@ private:
+             }
+         }
+         // the slot file does not check the draft context - test-load one draft checkpoint, drop the draft data if it does not fit
+-        if (ctx_dft != nullptr && !checkpoints.empty() && !checkpoints.back()->data_dft.empty()) {
++        if (ctx_dft != nullptr && slot_can_use_draft_ctx(slot) && !checkpoints.empty() && !checkpoints.back()->data_dft.empty()) {
+             const bool ok = checkpoints.back()->load_dft(ctx_dft, slot.id, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY);
+             llama_memory_seq_rm(llama_get_memory(ctx_dft), slot.id, -1, -1);
+             if (!ok) {
+@@ -3225,7 +3302,7 @@ private:
+         n_written = 0;
+         std::vector<uint8_t> data_dft;
+         std::vector<uint8_t> data_spec;
+-        if (ctx_dft != nullptr) {
++        if (ctx_dft != nullptr && slot_can_use_draft_ctx(slot)) {
+             data_dft.resize(llama_state_seq_get_size_ext(ctx_dft, slot.id, LLAMA_STATE_SEQ_FLAGS_NONE));
+             llama_state_seq_get_data_ext(ctx_dft, data_dft.data(), data_dft.size(), slot.id, LLAMA_STATE_SEQ_FLAGS_NONE);
+         }
+@@ -3256,7 +3333,7 @@ private:
+     // returns the number of bytes consumed, 0 if there is no usable draft state
+     // the draft starts empty unless the file holds a draft state that fits the draft context
+     size_t load_slot_draft(const std::string & filepath, size_t offset, server_slot & slot) const {
+-        if (ctx_dft != nullptr) {
++        if (ctx_dft != nullptr && slot_can_use_draft_ctx(slot)) {
+             llama_memory_seq_rm(llama_get_memory(ctx_dft), slot.id, -1, -1);
+         }
+         std::ifstream ifs(filepath, std::ios::binary | std::ios::ate);
+@@ -3280,9 +3357,9 @@ private:
+             return 0;
+         }
+         if (!data_dft.empty()) {
+-            if (ctx_dft == nullptr ||
++            if (ctx_dft == nullptr || !slot_can_use_draft_ctx(slot) ||
+                 llama_state_seq_set_data_ext(ctx_dft, data_dft.data(), data_dft.size(), slot.id, LLAMA_STATE_SEQ_FLAGS_NONE) != data_dft.size()) {
+-                if (ctx_dft != nullptr) {
++                if (ctx_dft != nullptr && slot_can_use_draft_ctx(slot)) {
+                     llama_memory_seq_rm(llama_get_memory(ctx_dft), slot.id, -1, -1);
+                 }
+                 SLT_WRN(slot, "draft state in '%s' does not match the draft context - dropped\n", filepath.c_str());
+@@ -4105,7 +4182,11 @@ private:
+                 slot.prompt.checkpoints = std::move(slot.preempt_checkpoints);
+ 
+                 if (slot.state == SLOT_STATE_GENERATING && slot.can_speculate()) {
+-                    common_speculative_begin(spec.get(), slot.id, slot.prompt.tokens.get_text_tokens());
++                    if (!ctx_dft || (slot_can_use_draft_ctx(slot) && slot.spec_dft_synced)) {
++                        common_speculative_begin(spec.get(), slot.id, slot.prompt.tokens.get_text_tokens());
++                    } else {
++                        common_speculative_invalidate(spec.get(), slot.id);
++                    }
+                 }
+ 
+                 // to prevent starvation, requests that waited while a request was paused can start again
+@@ -4184,13 +4265,19 @@ private:
+         // start populating the batch for this iteration
+         batch.clear();
+ 
++        iterate(slots, [&](server_slot & slot) {
++            slot.spec_draft_this_round = false;
++        });
++
+         // track if given slot can be batched with slots already in the batch
+         auto & slot_batched = batch.slot_batched;
+ 
+         std::vector<server_slot *> generating;
+         std::vector<server_slot *> drafting;
+ 
+-        // determine which slots are generating and drafting
++        // first pass: collect the batch-compatible generating slots, with no speculative
++        // side effects (slot_audio_step() consumes audio, the checkpoint captures below
++        // must run exactly once, in the second pass)
+         iterate(slots, [&](server_slot & slot) {
+             if (slot.state != SLOT_STATE_GENERATING || slot.task->type == SERVER_TASK_TYPE_TTS || slot.task->type == SERVER_TASK_TYPE_REALTIME) {
+                 return;
+@@ -4208,69 +4295,112 @@ private:
+             }
+ 
+             generating.push_back(&slot);
++        });
+ 
+-            if (spec) {
+-                common_speculative_get_draft_params(spec.get(), slot.id).drafting = false;
++        // a tree batch must hold one sequence only: no other slot may be processing (prompt or generating)
++        const int n_processing = (int) std::count_if(slots.begin(), slots.end(), [](const server_slot & s) {
++            return s.is_processing() && s.task && s.task->type != SERVER_TASK_TYPE_TTS && s.task->type != SERVER_TASK_TYPE_REALTIME;
++        });
+ 
+-                const bool use_ckpt_tgt = ctx_tgt_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_FULL;
+-                const bool use_ckpt_dft = ctx_dft_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_FULL;
++        // load-aware speculation cutoff: skip drafting while there are more active
++        // prompt/generation slots than the configured limit. A slot with a pending draft
++        // still verifies it below.
++        const bool spec_busy = params_base.speculative.spec_busy_max > 0 &&
++            count_active_spec_slots() > params_base.speculative.spec_busy_max;
+ 
+-                const int n_draft_max = slot.get_n_draft_max();
+-
+-                if (n_draft_max > 0) {
+-                    GGML_ASSERT(slot.can_speculate());
+-
+-                    // stale candidates: a replay never reads them, a new draft refills them
+-                    slot.spec_draft_q.clear();
+-
+-                    if (!slot.spec_draft.empty()) {
+-                        // we have a previous (partial) draft to reuse
+-                        if (use_ckpt_tgt) {
+-                            GGML_ASSERT(!slot.spec_ckpt.empty());
+-                        }
+-                    } else {
+-                        GGML_ASSERT(slot.spec_i_batch.empty());
+-
+-                        slot.spec_ckpt.update_pos(
+-                                slot.prompt.n_tokens(),
+-                                llama_memory_seq_pos_min(llama_get_memory(ctx_tgt), slot.id),
+-                                llama_memory_seq_pos_max(llama_get_memory(ctx_tgt), slot.id));
+-
+-                        if (use_ckpt_dft) {
+-                            slot.spec_ckpt.update_dft(ctx_dft, slot.id, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY);
+-                        }
+-
+-                        slot.spec_prompt = slot.prompt.tokens.get_text_tokens();
+-
+-                        const bool spec_reject = slot.use_spec_rejection();
+-
+-                        // a tree has one batch entry per node and is committed by cell, which needs a KV cache for itself
+-                        const int32_t n_tree = common_draft_tree_n();
+-                        const bool use_tree = n_tree > 0 && slots.size() == 1 && slot.n_ctx - slot.prompt.n_tokens() > n_tree &&
+-                            ctx_tgt_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_PART && ctx_dft_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_PART &&
+-                            common_speculative_get_synth_probs(spec.get()).empty();
+-
+-                        const auto & ent = slot.spec_entropy;
+-                        const size_t n_ent = std::min<size_t>(ent.size(), 8);
+-
+-                        common_speculative_get_draft_params(spec.get(), slot.id) = {
+-                            /* .drafting = */ true,
+-                            /* .n_max    = */ n_draft_max,
+-                            /* .pos0     = */ slot.prompt.tokens.pos_next(),
+-                            /* .id_last  = */ slot.sampled,
+-                            /* .prompt   = */ &slot.spec_prompt,
+-                            /* .result   = */ &slot.spec_draft,
+-                            /* .result_q = */ spec_reject ? &slot.spec_draft_q : nullptr,
+-                            /* .temp     = */ slot.task->params.sampling.temp,
+-                            /* .seed     = */ slot.task->params.sampling.seed,
+-                            /* .result_tree = */ use_tree ? &slot.spec_tree : nullptr,
+-                            /* .entropy  = */ n_ent ? std::accumulate(ent.end() - n_ent, ent.end(), 0.0f)/n_ent : 0.3f,
+-                        };
+-
+-                        drafting.push_back(&slot);
+-                    }
+-                }
++        // second pass: decide drafting for the collected slots, now that the active count
++        // (and hence the tree gate and the busy cutoff) is known exactly
++        iterate(generating, [&](server_slot & slot) {
++            // slots at or above the draft cap have no draft sequence: they decode from
++            // the target only and never touch ctx_dft or dparams[slot.id]
++            if (!spec || !slot_can_use_draft_ctx(slot)) {
++                return;
+             }
++
++            common_speculative_get_draft_params(spec.get(), slot.id).drafting = false;
++
++            if (ctx_dft && !slot.spec_dft_synced) {
++                // draft context does not hold the full prompt of this sequence
++                return;
++            }
++
++            const bool use_ckpt_tgt = ctx_tgt_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_FULL;
++            const bool use_ckpt_dft = ctx_dft_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_FULL;
++
++            const int n_draft_max = slot.get_n_draft_max();
++
++            if (n_draft_max <= 0) {
++                return;
++            }
++
++            GGML_ASSERT(slot.can_speculate());
++
++            // stale candidates: a replay never reads them, a new draft refills them
++            slot.spec_draft_q.clear();
++
++            if (!slot.spec_draft.empty()) {
++                // we have a previous (partial) draft to reuse, verify it even on a busy round
++                if (use_ckpt_tgt) {
++                    GGML_ASSERT(!slot.spec_ckpt.empty());
++                }
++                return;
++            }
++
++            if (spec_busy) {
++                // no fresh draft this round: handle_last_sampled_token() adds the single
++                // sampled token and post_decode() samples it like any non-speculative round
++                return;
++            }
++
++            if (!common_speculative_can_draft(spec.get(), slot.id)) {
++                // the draft state was invalidated when a round was skipped: no stale draft reuse
++                return;
++            }
++
++            GGML_ASSERT(slot.spec_i_batch.empty());
++
++            slot.spec_ckpt.update_pos(
++                    slot.prompt.n_tokens(),
++                    llama_memory_seq_pos_min(llama_get_memory(ctx_tgt), slot.id),
++                    llama_memory_seq_pos_max(llama_get_memory(ctx_tgt), slot.id));
++
++            if (use_ckpt_dft) {
++                slot.spec_ckpt.update_dft(ctx_dft, slot.id, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY);
++            }
++
++            slot.spec_prompt = slot.prompt.tokens.get_text_tokens();
++
++            const bool spec_reject = slot.use_spec_rejection();
++
++            // a tree has one batch entry per node and is committed by cell, which needs a KV cache for itself
++            // seq_keep_batch() commits by cell and returns false unless both caches have n_stream == 1,
++            // which is kv_unified, or a single sequence (llama-kv-cache.cpp:86,619); a single active
++            // slot in this batch is what makes the tree ubatch single-sequence
++            const int32_t n_tree = common_draft_tree_n();
++            const bool use_tree = n_tree > 0 && generating.size() == 1 && n_processing == 1 && slot.n_ctx - slot.prompt.n_tokens() > n_tree &&
++                ctx_tgt_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_PART && ctx_dft_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_PART &&
++                common_speculative_get_synth_probs(spec.get()).empty() &&
++                (params_base.kv_unified || params_base.n_parallel == 1);
++
++            const auto & ent = slot.spec_entropy;
++            const size_t n_ent = std::min<size_t>(ent.size(), 8);
++
++            common_speculative_get_draft_params(spec.get(), slot.id) = {
++                /* .drafting = */ true,
++                /* .n_max    = */ n_draft_max,
++                /* .pos0     = */ slot.prompt.tokens.pos_next(),
++                /* .id_last  = */ slot.sampled,
++                /* .prompt   = */ &slot.spec_prompt,
++                /* .result   = */ &slot.spec_draft,
++                /* .result_q = */ spec_reject ? &slot.spec_draft_q : nullptr,
++                /* .temp     = */ slot.task->params.sampling.temp,
++                /* .seed     = */ slot.task->params.sampling.seed,
++                /* .result_tree = */ use_tree ? &slot.spec_tree : nullptr,
++                /* .entropy  = */ n_ent ? std::accumulate(ent.end() - n_ent, ent.end(), 0.0f)/n_ent : 0.3f,
++            };
++
++            slot.spec_draft_this_round = true;
++            drafting.push_back(&slot);
+         });
+ 
+         // generate the actual drafts (if any)
+@@ -5152,6 +5282,49 @@ private:
+             has_output |= batch.tokens[i].output;
+         }
+ 
++        // draft feature injection for this target sub-batch:
++        // - a prompt slot syncs ctx_dft while the server is under the busy limit
++        // - a generating slot feeds ctx_dft when it drafts or has a pending draft
++        std::vector<int8_t> slot_spec_feed(slots.size(), -1);
++        bool any_spec_active = false;
++        if (spec && ctx_dft) {
++            const int32_t spec_busy_max = params_base.speculative.spec_busy_max;
++            const int32_t n_active_slots = count_active_spec_slots();
++            std::vector<bool> in_batch(slots.size(), false);
++            std::vector<int32_t> first_pos(slots.size(), -1);
++            const int n_view = batch.view.size();
++            for (int i = 0; i < n_view; ++i) {
++                const int32_t id_slot = batch.view.tokens[i].seq_id;
++                if (id_slot >= 0 && id_slot < (int32_t) slots.size() && !in_batch[id_slot]) {
++                    in_batch[id_slot] = true;
++                    first_pos[id_slot] = batch.view.tokens[i].pos[0];
++                }
++            }
++            for (int32_t id_slot = 0; id_slot < (int32_t) slots.size(); ++id_slot) {
++                if (!in_batch[id_slot] || !slot_can_use_draft_ctx(slots[id_slot])) {
++                    continue;
++                }
++                server_slot & slot = slots[id_slot];
++                bool feed = false;
++                const bool is_prompt = slot.state == SLOT_STATE_PROCESSING_PROMPT || slot.state == SLOT_STATE_DONE_PROMPT;
++                if (is_prompt) {
++                    const bool under_busy = spec_busy_max <= 0 || n_active_slots <= spec_busy_max;
++                    feed = !slot.spec_dft_prompt_skipped && under_busy && first_pos[id_slot] >= 0;
++                    if (feed && first_pos[id_slot] > 0) {
++                        const llama_pos pos_max_dft = llama_memory_seq_pos_max(llama_get_memory(ctx_dft), id_slot);
++                        feed = pos_max_dft >= first_pos[id_slot] - 1;
++                    }
++                    if (!feed) {
++                        slot.spec_dft_prompt_skipped = true;
++                    }
++                } else if (slot.state == SLOT_STATE_GENERATING) {
++                    feed = slot.spec_dft_synced && (!slot.spec_draft.empty() || slot.spec_draft_this_round);
++                }
++                slot_spec_feed[id_slot] = feed ? 1 : 0;
++                any_spec_active = any_spec_active || feed;
++            }
++        }
++
+         // yield to the queue, so we can still handle metrics tasks while decoding
+         // note: the sync is done here too, so that the wait is also covered by the yield
+         int ret = 0;
+@@ -5166,7 +5339,7 @@ private:
+             ret = llama_process(ctx_tgt, LLAMA_PROCESS_TYPE_DECODE, batch.view.get());
+             lp.end();
+             // queue the draft injection of a speculative step before waiting for the target, the GPU runs it while the CPU samples
+-            if (ret == 0 && has_output && spec && batch.view.size() <= 64 && (ggml_draftopt() & 32)) {
++            if (ret == 0 && has_output && spec && any_spec_active && batch.view.size() <= 64 && (ggml_draftopt() & 32)) {
+                 ggml_lprof_scope lp3("srv", "3_inject");
+                 injected = true;
+                 inject_ok = common_speculative_process(spec.get(), batch.view);
+@@ -5245,7 +5418,7 @@ private:
+         // TODO: avoid restoring the draft context and re-evaluating the drafted tokens when not needed [TAG_SPEC_AVOID_DRAFT_REEVAL]
+         //       for now, always re-evaluate for simplicity
+         //       ref: https://github.com/ggml-org/llama.cpp/pull/22728#issuecomment-4400925384
+-        if (spec) {
++        if (spec && any_spec_active) {
+             bool ok = inject_ok;
+             if (!injected) queue_tasks.yield_to_queue([&]() {
+                 ggml_lprof_scope lp("srv", "3_inject");
+@@ -5260,6 +5433,37 @@ private:
+             }
+         }
+ 
++        // update the per-slot draft sync state: slots that were not fed drop their draft KV
++        // and stay invalid until a new prompt is injected
++        if (spec && ctx_dft) {
++            std::vector<bool> seen(slots.size(), false);
++            const int n_view = batch.view.size();
++            for (int i = 0; i < n_view; ++i) {
++                const int32_t id_slot = batch.view.tokens[i].seq_id;
++                if (id_slot < 0 || id_slot >= (int32_t) slots.size() || seen[id_slot]) {
++                    continue;
++                }
++                seen[id_slot] = true;
++                if (!slot_can_use_draft_ctx(slots[id_slot])) {
++                    continue;
++                }
++                server_slot & slot = slots[id_slot];
++                const bool is_prompt = slot.state == SLOT_STATE_PROCESSING_PROMPT || slot.state == SLOT_STATE_DONE_PROMPT;
++                if (slot_spec_feed[id_slot] > 0) {
++                    if (is_prompt) {
++                        slot.spec_dft_synced = true;
++                    }
++                } else {
++                    llama_memory_seq_rm(llama_get_memory(ctx_dft), id_slot, -1, -1);
++                    common_speculative_invalidate(spec.get(), id_slot);
++                    slot.spec_dft_synced = false;
++                    if (is_prompt) {
++                        slot.spec_dft_prompt_skipped = true;
++                    }
++                }
++            }
++        }
++
+         // handle `n_cmpl > 1` tasks - when the main prompt is processed, activate all child tasks too
+         for (auto & slot : slots) {
+             if (slot.state == SLOT_STATE_DONE_PROMPT && slot.task->is_parent()) {
+@@ -5351,7 +5555,11 @@ private:
+                 slot.state = SLOT_STATE_GENERATING;
+ 
+                 if (slot.can_speculate()) {
+-                    common_speculative_begin(spec.get(), slot.id, slot.prompt.tokens.get_text_tokens());
++                    if (!ctx_dft || (slot_can_use_draft_ctx(slot) && slot.spec_dft_synced)) {
++                        common_speculative_begin(spec.get(), slot.id, slot.prompt.tokens.get_text_tokens());
++                    } else {
++                        common_speculative_invalidate(spec.get(), slot.id);
++                    }
+                 }
+             } else if (slot.state != SLOT_STATE_GENERATING) {
+                 return;
+diff --git a/tools/server/server-slot-sched.cpp b/tools/server/server-slot-sched.cpp
+index 4c5b980..708c029 100644
+--- a/tools/server/server-slot-sched.cpp
++++ b/tools/server/server-slot-sched.cpp
+@@ -811,6 +811,8 @@ bool server_prompt_cache::has_better(const server_prompt & prompt, const server_
+ }
+ 
+ bool server_prompt_cache::load(server_prompt & prompt, const server_tokens & tokens_new, const std::vector<common_adapter_lora_info> & lora_new, llama_context * ctx_tgt, llama_context * ctx_dft, int32_t id_slot, int32_t n_ctx_slot) {
++    // the caller passes ctx_dft only if the slot can draft: target and draft states restore atomically
++    const bool slot_can_draft = ctx_dft != nullptr;
+     int lcp_best = 0;
+     float f_keep_best = -1.0f;
+     auto it_found = find_better(prompt, tokens_new, lora_new, lcp_best, f_keep_best);
+@@ -833,10 +835,14 @@ bool server_prompt_cache::load(server_prompt & prompt, const server_tokens & tok
+         const int64_t t_start = ggml_time_us();
+ 
+         const bool has_draft_state = !it_best->data.drft.empty();
+-        if (has_draft_state != (ctx_dft != nullptr)) {
++        if (has_draft_state != slot_can_draft) {
+             SRV_WRN("%s", "cached prompt does not match the draft context, skipping\n");
+             states.erase(it_best);
+-            return true;
++            return false;
++        }
++
++        if (slot_can_draft) {
++            llama_memory_seq_rm(llama_get_memory(ctx_dft), id_slot, -1, -1);
+         }
+ 
+         {
+@@ -860,6 +866,8 @@ bool server_prompt_cache::load(server_prompt & prompt, const server_tokens & tok
+                 if (n != size) {
+                     SRV_WRN("failed to restore state with size %zu\n", size);
+ 
++                    llama_memory_seq_rm(llama_get_memory(ctx_tgt), id_slot, -1, -1);
++                    states.erase(it_best);
+                     return false;
+                 }
+             }

@@ -1,0 +1,2198 @@
+diff --git a/common/arg.cpp b/common/arg.cpp
+index 15c6fd6..fcbadc4 100644
+--- a/common/arg.cpp
++++ b/common/arg.cpp
+@@ -2503,6 +2503,32 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
+             params.cache_type_v = kv_cache_type_from_str(value);
+         }
+     ).set_env("LLAMA_ARG_CACHE_TYPE_V"));
++    add_opt(common_arg(
++        {"-ctks", "--cache-type-k-swa"}, "TYPE",
++        string_format(
++            "KV cache data type for K of the SWA layers\n"
++            "allowed values: %s\n"
++            "(default: %s)",
++            get_all_kv_cache_types().c_str(),
++            params.cache_type_k_swa == GGML_TYPE_COUNT ? "same as --cache-type-k" : ggml_type_name(params.cache_type_k_swa)
++        ),
++        [](common_params & params, const std::string & value) {
++            params.cache_type_k_swa = kv_cache_type_from_str(value);
++        }
++    ).set_env("LLAMA_ARG_CACHE_TYPE_K_SWA"));
++    add_opt(common_arg(
++        {"-ctvs", "--cache-type-v-swa"}, "TYPE",
++        string_format(
++            "KV cache data type for V of the SWA layers\n"
++            "allowed values: %s\n"
++            "(default: %s)",
++            get_all_kv_cache_types().c_str(),
++            params.cache_type_v_swa == GGML_TYPE_COUNT ? "same as --cache-type-v" : ggml_type_name(params.cache_type_v_swa)
++        ),
++        [](common_params & params, const std::string & value) {
++            params.cache_type_v_swa = kv_cache_type_from_str(value);
++        }
++    ).set_env("LLAMA_ARG_CACHE_TYPE_V_SWA"));
+     add_opt(common_arg(
+         {"--hellaswag"},
+         "compute HellaSwag score over random tasks from datafile supplied with -f",
+diff --git a/common/common.cpp b/common/common.cpp
+index 7e47829..e5c4c5a 100644
+--- a/common/common.cpp
++++ b/common/common.cpp
+@@ -2247,6 +2247,8 @@ struct llama_context_params common_context_params_to_llama(const common_params &
+ 
+     cparams.type_k = params.cache_type_k;
+     cparams.type_v = params.cache_type_v;
++    cparams.type_k_swa = params.cache_type_k_swa;
++    cparams.type_v_swa = params.cache_type_v_swa;
+ 
+     cparams.moe_cache_size      = params.moe_cache_size;
+     cparams.moe_cache_cpu_share = params.moe_cache_cpu_share;
+diff --git a/common/common.h b/common/common.h
+index e221eaa..844328d 100644
+--- a/common/common.h
++++ b/common/common.h
+@@ -625,6 +625,8 @@ struct common_params {
+ 
+     ggml_type cache_type_k = GGML_TYPE_F16; // KV cache data type for the K
+     ggml_type cache_type_v = GGML_TYPE_F16; // KV cache data type for the V
++    ggml_type cache_type_k_swa = GGML_TYPE_COUNT; // KV cache data type for the K of the SWA layers, GGML_TYPE_COUNT: same as cache_type_k
++    ggml_type cache_type_v_swa = GGML_TYPE_COUNT; // KV cache data type for the V of the SWA layers, GGML_TYPE_COUNT: same as cache_type_v
+ 
+     size_t moe_cache_size      = 0;     // GPU cache size in bytes for the MoE experts kept in the CPU, split among the GPUs like the layers
+     float  moe_cache_cpu_share = 0.0f;  // share of the MoE cache misses computed on the CPU instead of uploaded
+diff --git a/common/spec-tree.cpp b/common/spec-tree.cpp
+index 30237cf..a18b105 100644
+--- a/common/spec-tree.cpp
++++ b/common/spec-tree.cpp
+@@ -112,8 +112,21 @@ bool common_draft_tree_builder::load_model(const std::string & path) {
+ 
+ void common_draft_tree_builder::set_history(const std::vector<llama_token> & prompt, llama_token id_last) {
+     const size_t n = prompt.size();
+-    if (hist.size() > n + 1 || !std::equal(hist.begin(), hist.end() - (hist.size() == n + 1), prompt.begin()) ||
+-            (hist.size() == n + 1 && hist.back() != id_last)) {
++    // the prompt grows by appending tokens between draft steps: check only the tail that can be new and reset on any other change
++    bool reset = hist.size() > n + 1;
++    if (!reset && !hist.empty()) {
++        const size_t m = hist.size();
++        if (n > 0) {
++            reset = hist[0] != prompt[0];
++        }
++        if (!reset) {
++            reset = hist[m - 1] != (m - 1 < n ? prompt[m - 1] : id_last);
++        }
++        if (!reset && m == n + 1) {
++            reset = hist.back() != id_last;
++        }
++    }
++    if (reset) {
+         hist.clear();
+         prev.clear();
+         std::fill(last.begin(), last.end(), -1);
+diff --git a/common/speculative.cpp b/common/speculative.cpp
+index c4b63ad..2a255fe 100644
+--- a/common/speculative.cpp
++++ b/common/speculative.cpp
+@@ -3299,6 +3299,10 @@ common_params common_base_params_to_speculative(const common_params & params) {
+ 
+     result.cache_type_k  = params_spec.cache_type_k;
+     result.cache_type_v  = params_spec.cache_type_v;
++    // draft has its own KV types and its SWA cache must not inherit --swa-full
++    result.cache_type_k_swa = GGML_TYPE_COUNT;
++    result.cache_type_v_swa = GGML_TYPE_COUNT;
++    result.swa_full         = false;
+     result.n_outputs_max = params.n_parallel;
+     result.n_outputs_max_per_seq = 1;
+ 
+diff --git a/ggml/include/ggml.h b/ggml/include/ggml.h
+index cd9c13d..fe37da6 100644
+--- a/ggml/include/ggml.h
++++ b/ggml/include/ggml.h
+@@ -2336,6 +2336,16 @@ extern "C" {
+             struct ggml_tensor * a,
+             int32_t              n_kv_max);
+ 
++    // Use cell and query positions instead of a dense mask. The mask must be NULL.
++    // A cell c is visible to query row i when kv_pos[c] >= 0, kv_pos[c] <= q_pos[i]
++    // and (n_swa <= 0 or q_pos[i] - kv_pos[c] < n_swa).
++    // Only the fused smallops attention path supports this.
++    GGML_API void ggml_flash_attn_ext_set_attn_pos(
++            struct ggml_tensor * a,
++            struct ggml_tensor * kv_pos,
++            struct ggml_tensor * q_pos,
++            int32_t              n_swa);
++
+     GGML_API void ggml_flash_attn_ext_set_sinks(
+             struct ggml_tensor * a,
+             struct ggml_tensor * sinks);
+diff --git a/ggml/src/ggml-cpu/ops.cpp b/ggml/src/ggml-cpu/ops.cpp
+index a92014d..58c461d 100644
+--- a/ggml/src/ggml-cpu/ops.cpp
++++ b/ggml/src/ggml-cpu/ops.cpp
+@@ -9720,6 +9720,9 @@ static void ggml_compute_forward_flash_attn_ext_f16(
+ void ggml_compute_forward_flash_attn_ext(
+         const ggml_compute_params * params,
+         ggml_tensor * dst) {
++    if (dst->src[8] != nullptr) {
++        GGML_ABORT("compact attention mask requires the fused smallops attention path");
++    }
+     GGML_ASSERT(!ggml_flash_attn_ext_has_bias(dst) || ggml_flash_attn_ext_bias_is_indexed(dst));
+     switch (ggml_prec_get_acc(dst)) {
+         case GGML_PREC_UNDEFINED:
+diff --git a/ggml/src/ggml-cuda/fattn.cu b/ggml/src/ggml-cuda/fattn.cu
+index e8de5e0..10baeaf 100644
+--- a/ggml/src/ggml-cuda/fattn.cu
++++ b/ggml/src/ggml-cuda/fattn.cu
+@@ -1180,8 +1180,18 @@ static best_fattn_kernel ggml_cuda_get_best_fattn_kernel(const int device, const
+     return tile_kernel;
+ }
+ 
++static void ggml_cuda_flash_attn_ext_check_compact_mask(const ggml_tensor * dst) {
++    if (dst->src[8] != nullptr) {
++        GGML_ABORT("compact attention mask requires the fused smallops attention path");
++    }
++}
++
+ size_t ggml_cuda_flash_attn_ext_get_alloc_size(int device, const ggml_tensor * dst) {
+     GGML_ASSERT(dst->op == GGML_OP_FLASH_ATTN_EXT);
++    // compact mask nodes are always fused into smallops; the generic FA kernel never runs them
++    if (dst->src[8] != nullptr) {
++        return ggml_nbytes(dst);
++    }
+ 
+     const ggml_tensor * Q = dst->src[0];
+     const ggml_tensor * K = dst->src[1];
+@@ -1220,6 +1230,7 @@ size_t ggml_cuda_flash_attn_ext_get_alloc_size(int device, const ggml_tensor * d
+ }
+ 
+ void ggml_cuda_flash_attn_ext(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
++    ggml_cuda_flash_attn_ext_check_compact_mask(dst);
+     ggml_cuda_set_device(ctx.device);
+     if ((ggml_draftopt() & 64) && ggml_cuda_dflash2_attn_supported(dst)) {
+         ggml_cuda_dflash2_attn(ctx, dst);
+diff --git a/ggml/src/ggml-cuda/smallops-fattn.cuh b/ggml/src/ggml-cuda/smallops-fattn.cuh
+index ed74222..b74966e 100644
+--- a/ggml/src/ggml-cuda/smallops-fattn.cuh
++++ b/ggml/src/ggml-cuda/smallops-fattn.cuh
+@@ -1,7 +1,7 @@
+ #pragma once
+ 
+-// Flash attention on a q8_0 KV cache: 2 K/V heads per row of 256 values, 16 query heads per K/V head, head size 128.
+-// The cache is read as q8_0 (no separate pass to f16), one warp owns one query row with its 16 heads.
++// Flash attention on a q8_0 / q4_1 KV cache: 2 K/V heads per row, 16 query heads per K/V head, head size 128.
++// The cache is read as stored (no separate pass to f16), one warp owns one query row with its 16 heads.
+ // A block handles W query rows on one chunk of the cache and writes partial sums, smallops_attn_combine adds them up.
+ 
+ #include "common.cuh"
+@@ -16,6 +16,8 @@
+ #define SO_HEADS  16               // query heads per K/V head
+ #define SO_ROW    272              // bytes per cache row: 2 heads * 4 q8_0 blocks * 34
+ #define SO_RAW    144              // bytes copied per head row: 136 bytes padded to 16 byte units
++#define SO_ROW_Q4_1 160            // bytes per cache row: 2 heads * 4 q4_1 blocks * 20
++#define SO_RAW_Q4_1 80             // bytes copied per head row: 4 q4_1 blocks * 20
+ #define SO_NB     64               // cache rows per softmax batch
+ #define SO_STRIDE_K (SO_D + 16)      // values per K tile row, 16 bytes off a multiple of 128 so that the rows of one load hit different memory banks
+ #define SO_STRIDE_V (SO_D + 8)     // values per V tile row
+@@ -72,74 +74,66 @@ static __device__ __forceinline__ void so_fwht(float * r, const int lane) {
+     }
+ }
+ 
+-struct so_tile {
++template <bool KQ4>
++struct so_tile_t {
+     __align__(16) int8_t K[SO_NB*SO_STRIDE_K];
+     __align__(16) half   V[SO_NB*SO_STRIDE_V];
+     __align__(16) float  d[4][SO_NB]; // scales of K per block of 32 values
+ };
+ 
++template <>
++struct so_tile_t<true> {
++    __align__(16) int8_t K[SO_NB*SO_STRIDE_K];
++    __align__(16) half   V[SO_NB*SO_STRIDE_V];
++    __align__(16) float  d[4][SO_NB]; // scales of K per block of 32 values
++    __align__(16) float  m[4][SO_NB]; // min offsets of K per block of 32 values
++};
++
+ // The 16 query heads of one row and K/V head as integers in two int8 planes: value = 256*q[0] + q[1], times s.
+ // Each thread reads its MMA fragments: thread l has the heads l/4 and l/4 + 8 and of each 16 values 4*(l%4) .. 4*(l%4) + 3.
++// For Q8_BLK, q[0] holds one int8 plane, qs the 4 per-block scales per head and qsum the exact block sums for Q4_1 K.
+ struct so_query {
+     uint4 q[2][4][32]; // plane, 32 values of K, thread
+     float s[16];
++    float qsum[4][16];
++    float qs[4][16];
+ };
+ 
+-// one batch of q8_0 head rows -> aligned int8 values and scales of K, f16 values of V
+-// All loads come first: the compiler cannot move a load over a store that may alias, and one after the other they take several times longer.
++// copies the 5 units of 16 bytes of each q4_1 head row: 64 rows * 5 = 320 units
+ template <int W>
+-static __device__ __forceinline__ void so_unpack_rows(const char * raw_K, const char * raw_V, const int off, so_tile & tile) {
+-    constexpr int n = SO_NB/(8*W);
+-    const int j = threadIdx.x % 4, row0 = threadIdx.x/4;
+-    uint32_t w[2][n][4][3];
+-    uint16_t d[2][n][4];
+-#pragma unroll
+-    for (int kv = 0; kv < 2; ++kv) {
+-#pragma unroll
+-        for (int r = 0; r < n; ++r) {
+-#pragma unroll
+-            for (int b = 0; b < 4; ++b) {
+-                const char * blk = (kv ? raw_V : raw_K) + (row0 + r*8*W)*SO_RAW + off + 34*b;
+-                const uint32_t * p = (const uint32_t *) (blk + 2*(b%2) + 8*j); // the values of even blocks start in the middle of a word
+-                w[kv][r][b][0] = p[0];
+-                w[kv][r][b][1] = p[1];
+-                w[kv][r][b][2] = b%2 ? 0 : p[2];
+-                d[kv][r][b]    = *(const uint16_t *) blk;
+-            }
++static __device__ __forceinline__ void so_fetch_q4_1(const char * src, char * raw) {
++    const int tid = threadIdx.x;
++    const unsigned int dst0 = ggml_cuda_cvta_generic_to_shared(raw);
++    if constexpr (W == 16) {
++        if (tid < 320) {
++            const int r = tid / 5, c = tid - r*5;
++            cp_async_cg_16<0>(dst0 + r*SO_RAW_Q4_1 + 16*c, src + (int64_t) r*SO_ROW_Q4_1 + 16*c);
+         }
+-    }
++    } else if constexpr (W == 8) {
++        const int r0 = tid / 5, c0 = tid - r0*5;
++        cp_async_cg_16<0>(dst0 + r0*SO_RAW_Q4_1 + 16*c0, src + (int64_t) r0*SO_ROW_Q4_1 + 16*c0);
++        if (tid < 64) {
++            const int u = 256 + tid;
++            const int r1 = u / 5, c1 = u - r1*5;
++            cp_async_cg_16<0>(dst0 + r1*SO_RAW_Q4_1 + 16*c1, src + (int64_t) r1*SO_ROW_Q4_1 + 16*c1);
++        }
++    } else {
++        constexpr int nt = 32*W;
+ #pragma unroll
+-    for (int kv = 0; kv < 2; ++kv) {
+-#pragma unroll
+-        for (int r = 0; r < n; ++r) {
+-            const int row = row0 + r*8*W;
+-#pragma unroll
+-            for (int b = 0; b < 4; ++b) {
+-                const uint32_t * p = w[kv][r][b];
+-                const uint32_t q[2] = { b%2 ? p[0] : __funnelshift_r(p[0], p[1], 16), b%2 ? p[1] : __funnelshift_r(p[1], p[2], 16) };
+-                const uint32_t dd = d[kv][r][b]*0x10001u;
+-                if (kv == 0) {
+-                    *(uint2 *) (tile.K + row*SO_STRIDE_K + 32*b + 8*j) = make_uint2(q[0], q[1]);
+-                    if (j == 0) {
+-                        tile.d[b][row] = __half2float(__low2half(*(const half2 *) &dd));
+-                    }
+-                    continue;
+-                }
+-                // 0x6400 + x is 1024 + x as f16 for 0 <= x < 256, so the values become f16 without a conversion; the product is rounded once
+-                uint32_t h[4];
+-#pragma unroll
+-                for (int k = 0; k < 4; ++k) {
+-                    const uint32_t x = __byte_perm(q[k/2] ^ 0x80808080u, 0x64646464u, k%2 ? 0x7372 : 0x7170);
+-                    const half2    y = __hmul2(__hsub2(*(const half2 *) &x, __float2half2_rn(1152.0f)), *(const half2 *) &dd);
+-                    h[k] = *(const uint32_t *) &y;
+-                }
+-                *(uint4 *) (tile.V + row*SO_STRIDE_V + 32*b + 8*j) = make_uint4(h[0], h[1], h[2], h[3]);
+-            }
++        for (int pass = 0; pass < 256/nt; ++pass) {
++            const int u = pass*nt + tid;
++            const int r = u / 5, c = u - r*5;
++            cp_async_cg_16<0>(dst0 + r*SO_RAW_Q4_1 + 16*c, src + (int64_t) r*SO_ROW_Q4_1 + 16*c);
++        }
++        if (tid < 320 - 256) {
++            const int u = 256 + tid;
++            const int r = u / 5, c = u - r*5;
++            cp_async_cg_16<0>(dst0 + r*SO_RAW_Q4_1 + 16*c, src + (int64_t) r*SO_ROW_Q4_1 + 16*c);
+         }
+     }
+ }
+ 
+-// copies the 9 units of 16 bytes of each head row of a batch: the first 8 by 8 threads next to each other, the last ones in an extra round
++// copies the 9 units of 16 bytes of each q8_0 head row of a batch: the first 8 by 8 threads next to each other, the last ones in an extra round
+ // (constant trip counts and offsets, because this runs between the MMAs of every batch)
+ template <int W>
+ static __device__ __forceinline__ void so_fetch(const char * src, char * raw) {
+@@ -156,55 +150,243 @@ static __device__ __forceinline__ void so_fetch(const char * src, char * raw) {
+     }
+ }
+ 
+-// grid: x = chunk of the cache, y = group of W query rows, z = K/V head
+-// parts: [chunk][query row][32 heads][128], meta: (max, sum) per [chunk][query row][32 heads]
+-template <int W>
+-__launch_bounds__(32*W, 8/W)
+-static __global__ void smallops_attn(
++template <int W, bool KQ4, bool VQ4>
++static __device__ __forceinline__ void so_fetch_kv(const char * srcK, const char * srcV, char * rawK, char * rawV) {
++    if constexpr (KQ4) {
++        so_fetch_q4_1<W>(srcK, rawK);
++    } else {
++        so_fetch<W>(srcK, rawK);
++    }
++    if constexpr (VQ4) {
++        so_fetch_q4_1<W>(srcV, rawV);
++    } else {
++        so_fetch<W>(srcV, rawV);
++    }
++}
++
++// one batch of head rows -> aligned int8 values and scales of K, f16 values of V
++template <int W, bool KQ4, bool VQ4>
++static __device__ __forceinline__ void so_unpack_rows(const char * raw_K, const char * raw_V, const int off, so_tile_t<KQ4> & tile) {
++    constexpr int n = SO_NB/(8*W);
++    const int j = threadIdx.x % 4, row0 = threadIdx.x/4;
++    if constexpr (!KQ4 && !VQ4) {
++        uint32_t w[2][n][4][3];
++        uint16_t d[2][n][4];
++#pragma unroll
++        for (int kv = 0; kv < 2; ++kv) {
++#pragma unroll
++            for (int r = 0; r < n; ++r) {
++#pragma unroll
++                for (int b = 0; b < 4; ++b) {
++                    const char * blk = (kv ? raw_V : raw_K) + (row0 + r*8*W)*SO_RAW + off + 34*b;
++                    const uint32_t * p = (const uint32_t *) (blk + 2*(b%2) + 8*j); // the values of even blocks start in the middle of a word
++                    w[kv][r][b][0] = p[0];
++                    w[kv][r][b][1] = p[1];
++                    w[kv][r][b][2] = b%2 ? 0 : p[2];
++                    d[kv][r][b]    = *(const uint16_t *) blk;
++                }
++            }
++        }
++#pragma unroll
++        for (int kv = 0; kv < 2; ++kv) {
++#pragma unroll
++            for (int r = 0; r < n; ++r) {
++                const int row = row0 + r*8*W;
++#pragma unroll
++                for (int b = 0; b < 4; ++b) {
++                    const uint32_t * p = w[kv][r][b];
++                    const uint32_t q[2] = { b%2 ? p[0] : __funnelshift_r(p[0], p[1], 16), b%2 ? p[1] : __funnelshift_r(p[1], p[2], 16) };
++                    const uint32_t dd = d[kv][r][b]*0x10001u;
++                    if (kv == 0) {
++                        *(uint2 *) (tile.K + row*SO_STRIDE_K + 32*b + 8*j) = make_uint2(q[0], q[1]);
++                        if (j == 0) {
++                            tile.d[b][row] = __half2float(__low2half(*(const half2 *) &dd));
++                        }
++                        continue;
++                    }
++                    // 0x6400 + x is 1024 + x as f16 for 0 <= x < 256, so the values become f16 without a conversion; the product is rounded once
++                    uint32_t h[4];
++#pragma unroll
++                    for (int k = 0; k < 4; ++k) {
++                        const uint32_t x = __byte_perm(q[k/2] ^ 0x80808080u, 0x64646464u, k%2 ? 0x7372 : 0x7170);
++                        const half2    y = __hmul2(__hsub2(*(const half2 *) &x, __float2half2_rn(1152.0f)), *(const half2 *) &dd);
++                        h[k] = *(const uint32_t *) &y;
++                    }
++                    *(uint4 *) (tile.V + row*SO_STRIDE_V + 32*b + 8*j) = make_uint4(h[0], h[1], h[2], h[3]);
++                }
++            }
++        }
++        return;
++    }
++    const half2 c1024 = __float2half2_rn(1024.0f);
++    const half2 c1152 = __float2half2_rn(1152.0f);
++#pragma unroll
++    for (int r = 0; r < n; ++r) {
++        const int row = row0 + r*8*W;
++        if constexpr (KQ4) {
++#pragma unroll
++            for (int b = 0; b < 4; ++b) {
++                const char * blk = raw_K + row*SO_RAW_Q4_1 + 20*b;
++                const uint32_t qs = *(const uint32_t *) (blk + 4 + 4*j);
++                *(uint32_t *) (tile.K + row*SO_STRIDE_K + 32*b +      4*j) =  qs       & 0x0F0F0F0Fu;
++                *(uint32_t *) (tile.K + row*SO_STRIDE_K + 32*b + 16 + 4*j) = (qs >> 4) & 0x0F0F0F0Fu;
++                if (j == 0) {
++                    const half2 dm = *(const half2 *) blk;
++                    tile.d[b][row] = __half2float(__low2half(dm));
++                    tile.m[b][row] = __half2float(__high2half(dm));
++                }
++            }
++        } else {
++#pragma unroll
++            for (int b = 0; b < 4; ++b) {
++                const char * blk = raw_K + row*SO_RAW + off + 34*b;
++                const uint32_t * p = (const uint32_t *) (blk + 2*(b%2) + 8*j);
++                const uint32_t w0 = p[0], w1 = p[1], w2 = b%2 ? 0 : p[2];
++                const uint32_t q0 = b%2 ? w0 : __funnelshift_r(w0, w1, 16);
++                const uint32_t q1 = b%2 ? w1 : __funnelshift_r(w1, w2, 16);
++                *(uint2 *) (tile.K + row*SO_STRIDE_K + 32*b + 8*j) = make_uint2(q0, q1);
++                if (j == 0) {
++                    const uint32_t dd = (*(const uint16_t *) blk)*0x10001u;
++                    tile.d[b][row] = __half2float(__low2half(*(const half2 *) &dd));
++                }
++            }
++        }
++        if constexpr (VQ4) {
++#pragma unroll
++            for (int b = 0; b < 4; ++b) {
++                const char * blk = raw_V + row*SO_RAW_Q4_1 + 20*b;
++                const half2 dm = *(const half2 *) blk;
++                const half2 d2 = __low2half2(dm), m2 = __high2half2(dm);
++                const uint32_t qs = *(const uint32_t *) (blk + 4 + 4*j);
++                const uint32_t qlo = qs & 0x0F0F0F0Fu;
++                const uint32_t qhi = (qs >> 4) & 0x0F0F0F0Fu;
++                const uint32_t x0 = __byte_perm(qlo, 0x64646464u, 0x7170);
++                const uint32_t x1 = __byte_perm(qlo, 0x64646464u, 0x7372);
++                const uint32_t x2 = __byte_perm(qhi, 0x64646464u, 0x7170);
++                const uint32_t x3 = __byte_perm(qhi, 0x64646464u, 0x7372);
++                const half2 h0 = __hfma2(__hsub2(*(const half2 *) &x0, c1024), d2, m2);
++                const half2 h1 = __hfma2(__hsub2(*(const half2 *) &x1, c1024), d2, m2);
++                const half2 h2 = __hfma2(__hsub2(*(const half2 *) &x2, c1024), d2, m2);
++                const half2 h3 = __hfma2(__hsub2(*(const half2 *) &x3, c1024), d2, m2);
++                *(uint2 *) (tile.V + row*SO_STRIDE_V + 32*b +      4*j) = make_uint2(*(const uint32_t *) &h0, *(const uint32_t *) &h1);
++                *(uint2 *) (tile.V + row*SO_STRIDE_V + 32*b + 16 + 4*j) = make_uint2(*(const uint32_t *) &h2, *(const uint32_t *) &h3);
++            }
++        } else {
++#pragma unroll
++            for (int b = 0; b < 4; ++b) {
++                const char * blk = raw_V + row*SO_RAW + off + 34*b;
++                const uint32_t * p = (const uint32_t *) (blk + 2*(b%2) + 8*j);
++                const uint32_t w0 = p[0], w1 = p[1], w2 = b%2 ? 0 : p[2];
++                const uint32_t dd = (*(const uint16_t *) blk)*0x10001u;
++                const uint32_t q0 = b%2 ? w0 : __funnelshift_r(w0, w1, 16);
++                const uint32_t q1 = b%2 ? w1 : __funnelshift_r(w1, w2, 16);
++                uint32_t h[4];
++#pragma unroll
++                for (int k = 0; k < 4; ++k) {
++                    const uint32_t qv = k < 2 ? q0 : q1;
++                    const uint32_t x  = __byte_perm(qv ^ 0x80808080u, 0x64646464u, (k & 1) ? 0x7372 : 0x7170);
++                    const half2    y  = __hmul2(__hsub2(*(const half2 *) &x, c1152), *(const half2 *) &dd);
++                    h[k] = *(const uint32_t *) &y;
++                }
++                *(uint4 *) (tile.V + row*SO_STRIDE_V + 32*b + 8*j) = make_uint4(h[0], h[1], h[2], h[3]);
++            }
++        }
++    }
++}
++
++// MASKFREE reads cell positions kv_pos (I32, -1 for empty cells) and query positions q_pos
++// instead of the F16 mask: keep cell c for query row i if kv_pos[c] >= 0, kv_pos[c] <= q_pos[i]
++// and (n_swa <= 0 or q_pos[i] - kv_pos[c] < n_swa).
++template <int W, bool KQ4, bool VQ4, bool Q8BLK, bool MASKFREE = false>
++static __device__ __forceinline__ void so_attn_impl(
+         const so_query * Q, const char * K, const char * V, const half * mask, const int64_t mask_stride,
+-        float * parts, float2 * meta, const int n_rows, const int n_batches, const float scale) {
++        float * parts, float2 * meta, const int n_rows, const int n_batches, const float scale,
++        const int32_t * kv_pos, const int32_t * q_pos, const int n_swa) {
++    constexpr int RAW_K = KQ4 ? SO_RAW_Q4_1 : SO_RAW;
++    constexpr int RAW_V = VQ4 ? SO_RAW_Q4_1 : SO_RAW;
++    constexpr int ROW_K = KQ4 ? SO_ROW_Q4_1 : SO_ROW;
++    constexpr int ROW_V = VQ4 ? SO_ROW_Q4_1 : SO_ROW;
++    constexpr int HOFF_K = KQ4 ? SO_RAW_Q4_1 : 128;
++    constexpr int HOFF_V = VQ4 ? SO_RAW_Q4_1 : 128;
++
+     const int lane = threadIdx.x % 32;
+     const int head = blockIdx.z;
+     const int row  = blockIdx.y*W + threadIdx.x/32;
+     const bool active = row < n_rows;
+ 
+-    __shared__ __align__(16) char raw_K[SO_NB*SO_RAW];
+-    __shared__ __align__(16) char raw_V[SO_NB*SO_RAW];
+-    __shared__ so_tile tile;
++    int32_t qpos = 0;
++    if constexpr (MASKFREE) {
++        qpos = q_pos[active ? row : 0];
++    } else {
++        (void) kv_pos; (void) q_pos; (void) n_swa;
++    }
+ 
+-    const int off   = 8*head;  // head 1 starts 136 bytes into the row, its 16 byte units at 128
++    __shared__ __align__(16) char raw_K[SO_NB*RAW_K];
++    __shared__ __align__(16) char raw_V[SO_NB*RAW_V];
++    __shared__ so_tile_t<KQ4> tile;
++
++    const int off   = 8*head;  // q8_0 head 1 starts 136 bytes into the row, its 16 byte units at 128
+     const int k_beg = (int64_t) n_batches* blockIdx.x     /gridDim.x;
+     const int k_end = (int64_t) n_batches*(blockIdx.x + 1)/gridDim.x;
+ 
+-    K    += 128*head;
+-    V    += 128*head;
+-    mask += (active ? row : 0)*mask_stride;
++    K    += HOFF_K*head;
++    V    += HOFF_V*head;
++    if constexpr (!MASKFREE) {
++        mask += (active ? row : 0)*mask_stride;
++    }
+ 
+-    so_fetch<W>(K + (int64_t) k_beg*SO_NB*SO_ROW, raw_K);
+-    so_fetch<W>(V + (int64_t) k_beg*SO_NB*SO_ROW, raw_V);
++    so_fetch_kv<W, KQ4, VQ4>(K + (int64_t) k_beg*SO_NB*ROW_K, V + (int64_t) k_beg*SO_NB*ROW_V, raw_K, raw_V);
+ 
+-    half2 m[SO_NB/8];
++    half2 m[SO_NB/8] = {};
+     const auto load_mask = [&](const int kb) {
+ #pragma unroll
+         for (int t = 0; t < SO_NB/8; ++t) {
+             m[t] = *(const half2 *) (mask + kb*SO_NB + 8*t + 2*(lane%4));
+         }
+     };
+-    load_mask(k_beg);
++    if constexpr (!MASKFREE) {
++        load_mask(k_beg);
++    }
+ 
+     uint32_t q_hi[4][4];
+     uint32_t q_lo[4][4];
++    uint32_t q_s8[4][4];
+     float    q_scale[2];
++    float    qs[4][2];
++    float    q_qsum[4][2];
+     {
+         const so_query & Qr = Q[(active ? row : 0)*2 + head];
++        if constexpr (Q8BLK) {
+ #pragma unroll
+-        for (int b = 0; b < 4; ++b) {
+-            *(uint4 *) q_hi[b] = Qr.q[0][b][lane];
+-            *(uint4 *) q_lo[b] = Qr.q[1][b][lane];
++            for (int b = 0; b < 4; ++b) {
++                *(uint4 *) q_s8[b] = Qr.q[0][b][lane];
++            }
++#pragma unroll
++            for (int i = 0; i < 2; ++i) {
++#pragma unroll
++                for (int b = 0; b < 4; ++b) {
++                    qs[b][i] = scale*SO_LOG2E*Qr.qs[b][lane/4 + 8*i];
++                }
++            }
++        } else {
++#pragma unroll
++            for (int b = 0; b < 4; ++b) {
++                *(uint4 *) q_hi[b] = Qr.q[0][b][lane];
++                *(uint4 *) q_lo[b] = Qr.q[1][b][lane];
++            }
++#pragma unroll
++            for (int i = 0; i < 2; ++i) {
++                q_scale[i] = scale*SO_LOG2E*Qr.s[lane/4 + 8*i];
++            }
+         }
++        if constexpr (KQ4) {
+ #pragma unroll
+-        for (int i = 0; i < 2; ++i) {
+-            q_scale[i] = scale*SO_LOG2E*Qr.s[lane/4 + 8*i];
++            for (int i = 0; i < 2; ++i) {
++#pragma unroll
++                for (int b = 0; b < 4; ++b) {
++                    q_qsum[b][i] = Qr.qsum[b][lane/4 + 8*i];
++                }
++            }
+         }
+     }
+ 
+@@ -215,50 +397,132 @@ static __global__ void smallops_attn(
+     for (int kb = k_beg; kb < k_end; ++kb) {
+         cp_async_wait_all();
+         __syncthreads();
+-        so_unpack_rows<W>(raw_K, raw_V, off, tile);
++        so_unpack_rows<W, KQ4, VQ4>(raw_K, raw_V, off, tile);
+         __syncthreads();
+ 
+         float c[SO_NB/8][4] = {};
+         if (kb + 1 < k_end) {
+-            so_fetch<W>(K + (int64_t) (kb + 1)*SO_NB*SO_ROW, raw_K);
+-            so_fetch<W>(V + (int64_t) (kb + 1)*SO_NB*SO_ROW, raw_V);
++            so_fetch_kv<W, KQ4, VQ4>(K + (int64_t) (kb + 1)*SO_NB*ROW_K, V + (int64_t) (kb + 1)*SO_NB*ROW_V, raw_K, raw_V);
+         }
+         if (!active) {
+             continue;
+         }
+ 
++        // lane l checks cells 2*l and 2*l+1, two ballots pack all 64 keep bits of the batch
++        uint32_t keep_lo = 0, keep_hi = 0;
++        if constexpr (MASKFREE) {
++            const int32_t * kp = kv_pos + kb*SO_NB + 2*lane;
++            const int32_t p0 = __ldg(kp);
++            const int32_t p1 = __ldg(kp + 1);
++            const bool k0 = p0 >= 0 && p0 <= qpos && (n_swa <= 0 || qpos - p0 < n_swa);
++            const bool k1 = p1 >= 0 && p1 <= qpos && (n_swa <= 0 || qpos - p1 < n_swa);
++            keep_lo = __ballot_sync(0xFFFFFFFFu, k0);
++            keep_hi = __ballot_sync(0xFFFFFFFFu, k1);
++        }
++
++        if constexpr (Q8BLK) {
+ #pragma unroll
+-        for (int b = 0; b < 4; ++b) {
++            for (int b = 0; b < 4; ++b) {
+ #pragma unroll
+-            for (int t0 = 0; t0 < SO_NB/8; t0 += 2) { // rows 8*t0 .. 8*t0 + 15
+-                int hi[2][4] = {}, lo[2][4] = {};
+-                uint32_t k[4];
+-                so_ldmatrix<false>(k, tile.K + (8*t0 + lane%8 + 8*(lane/16))*SO_STRIDE_K + 32*b + 16*((lane/8)%2));
++                for (int t0 = 0; t0 < SO_NB/8; t0 += 2) { // rows 8*t0 .. 8*t0 + 15
++                    int s[2][4] = {};
++                    uint32_t k[4];
++                    so_ldmatrix<false>(k, tile.K + (8*t0 + lane%8 + 8*(lane/16))*SO_STRIDE_K + 32*b + 16*((lane/8)%2));
+ #pragma unroll
+-                for (int t = 0; t < 2; ++t) {
+-                    so_mma_s8(hi[t], q_hi[b], k + 2*t);
+-                    so_mma_s8(lo[t], q_lo[b], k + 2*t);
++                    for (int t = 0; t < 2; ++t) {
++                        so_mma_s8(s[t], q_s8[b], k + 2*t);
++                    }
++#pragma unroll
++                    for (int t = 0; t < 2; ++t) {
++                        const float2 d = *(const float2 *) (tile.d[b] + 8*(t0 + t) + 2*(lane%4));
++                        if constexpr (KQ4) {
++                            const float2 mm = *(const float2 *) (tile.m[b] + 8*(t0 + t) + 2*(lane%4));
++#pragma unroll
++                            for (int e = 0; e < 4; ++e) {
++                                const float dx = (e%2 ? d.y : d.x);
++                                const float mx = (e%2 ? mm.y : mm.x);
++                                c[t0 + t][e] += (dx*(float) s[t][e] + mx*q_qsum[b][e/2])*qs[b][e/2];
++                            }
++                        } else {
++#pragma unroll
++                            for (int e = 0; e < 4; ++e) {
++                                c[t0 + t][e] += (e%2 ? d.y : d.x)*(float) s[t][e]*qs[b][e/2];
++                            }
++                        }
++                    }
+                 }
++            }
++        } else {
+ #pragma unroll
+-                for (int t = 0; t < 2; ++t) {
+-                    const float2 d = *(const float2 *) (tile.d[b] + 8*(t0 + t) + 2*(lane%4));
++            for (int b = 0; b < 4; ++b) {
+ #pragma unroll
+-                    for (int e = 0; e < 4; ++e) {
+-                        c[t0 + t][e] += (e%2 ? d.y : d.x)*(float) ((hi[t][e] << 8) + lo[t][e]);
++                for (int t0 = 0; t0 < SO_NB/8; t0 += 2) { // rows 8*t0 .. 8*t0 + 15
++                    int hi[2][4] = {}, lo[2][4] = {};
++                    uint32_t k[4];
++                    so_ldmatrix<false>(k, tile.K + (8*t0 + lane%8 + 8*(lane/16))*SO_STRIDE_K + 32*b + 16*((lane/8)%2));
++#pragma unroll
++                    for (int t = 0; t < 2; ++t) {
++                        so_mma_s8(hi[t], q_hi[b], k + 2*t);
++                        so_mma_s8(lo[t], q_lo[b], k + 2*t);
++                    }
++#pragma unroll
++                    for (int t = 0; t < 2; ++t) {
++                        const float2 d = *(const float2 *) (tile.d[b] + 8*(t0 + t) + 2*(lane%4));
++                        if constexpr (KQ4) {
++                            const float2 mm = *(const float2 *) (tile.m[b] + 8*(t0 + t) + 2*(lane%4));
++#pragma unroll
++                            for (int e = 0; e < 4; ++e) {
++                                const int s = (hi[t][e] << 8) + lo[t][e];
++                                const float dx = (e%2 ? d.y : d.x);
++                                const float mx = (e%2 ? mm.y : mm.x);
++                                c[t0 + t][e] += dx*(float) s + mx*q_qsum[b][e/2];
++                            }
++                        } else {
++#pragma unroll
++                            for (int e = 0; e < 4; ++e) {
++                                c[t0 + t][e] += (e%2 ? d.y : d.x)*(float) ((hi[t][e] << 8) + lo[t][e]);
++                            }
++                        }
+                     }
+                 }
+             }
+         }
+ #pragma unroll
+         for (int t = 0; t < SO_NB/8; ++t) {
+-            const float2 mf = __half22float2(m[t]);
+-            c[t][0] = c[t][0]*q_scale[0] + SO_LOG2E*mf.x;
+-            c[t][1] = c[t][1]*q_scale[0] + SO_LOG2E*mf.y;
+-            c[t][2] = c[t][2]*q_scale[1] + SO_LOG2E*mf.x;
+-            c[t][3] = c[t][3]*q_scale[1] + SO_LOG2E*mf.y;
++            if constexpr (MASKFREE) {
++                const int bit = 4*t + (lane & 3);
++                const float m0 = (keep_lo >> bit) & 1u ? 0.0f : -INFINITY;
++                const float m1 = (keep_hi >> bit) & 1u ? 0.0f : -INFINITY;
++                if constexpr (Q8BLK) {
++                    c[t][0] += m0;
++                    c[t][1] += m1;
++                    c[t][2] += m0;
++                    c[t][3] += m1;
++                } else {
++                    c[t][0] = c[t][0]*q_scale[0] + m0;
++                    c[t][1] = c[t][1]*q_scale[0] + m1;
++                    c[t][2] = c[t][2]*q_scale[1] + m0;
++                    c[t][3] = c[t][3]*q_scale[1] + m1;
++                }
++            } else {
++                const float2 mf = __half22float2(m[t]);
++                if constexpr (Q8BLK) {
++                    c[t][0] += SO_LOG2E*mf.x;
++                    c[t][1] += SO_LOG2E*mf.y;
++                    c[t][2] += SO_LOG2E*mf.x;
++                    c[t][3] += SO_LOG2E*mf.y;
++                } else {
++                    c[t][0] = c[t][0]*q_scale[0] + SO_LOG2E*mf.x;
++                    c[t][1] = c[t][1]*q_scale[0] + SO_LOG2E*mf.y;
++                    c[t][2] = c[t][2]*q_scale[1] + SO_LOG2E*mf.x;
++                    c[t][3] = c[t][3]*q_scale[1] + SO_LOG2E*mf.y;
++                }
++            }
+         }
+-        if (kb + 1 < k_end) {
+-            load_mask(kb + 1);
++        if constexpr (!MASKFREE) {
++            if (kb + 1 < k_end) {
++                load_mask(kb + 1);
++            }
+         }
+ 
+         float mx[2] = { vmax[0], vmax[1] };
+@@ -337,6 +601,363 @@ static __global__ void smallops_attn(
+     }
+ }
+ 
++// grid: x = chunk of the cache, y = group of W query rows, z = K/V head
++// parts: [chunk][query row][32 heads][128], meta: (max, sum) per [chunk][query row][32 heads]
++template <int W, bool KQ4, bool VQ4>
++__launch_bounds__(32*W, 8/W)
++static __global__ void smallops_attn(
++        const so_query * Q, const char * K, const char * V, const half * mask, const int64_t mask_stride,
++        float * parts, float2 * meta, const int n_rows, const int n_batches, const float scale) {
++    so_attn_impl<W, KQ4, VQ4, false, false>(Q, K, V, mask, mask_stride, parts, meta, n_rows, n_batches, scale, nullptr, nullptr, 0);
++}
++
++template <int W, bool KQ4, bool VQ4>
++__launch_bounds__(32*W, 8/W)
++static __global__ void smallops_attn_q8blk(
++        const so_query * Q, const char * K, const char * V, const half * mask, const int64_t mask_stride,
++        float * parts, float2 * meta, const int n_rows, const int n_batches, const float scale) {
++    so_attn_impl<W, KQ4, VQ4, true, false>(Q, K, V, mask, mask_stride, parts, meta, n_rows, n_batches, scale, nullptr, nullptr, 0);
++}
++
++template <int W, bool KQ4, bool VQ4>
++__launch_bounds__(32*W, 8/W)
++static __global__ void smallops_attn_maskfree(
++        const so_query * Q, const char * K, const char * V, const int32_t * kv_pos, const int32_t * q_pos, const int n_swa,
++        float * parts, float2 * meta, const int n_rows, const int n_batches, const float scale) {
++    so_attn_impl<W, KQ4, VQ4, false, true>(Q, K, V, nullptr, 0, parts, meta, n_rows, n_batches, scale, kv_pos, q_pos, n_swa);
++}
++
++template <int W, bool KQ4, bool VQ4>
++__launch_bounds__(32*W, 8/W)
++static __global__ void smallops_attn_q8blk_maskfree(
++        const so_query * Q, const char * K, const char * V, const int32_t * kv_pos, const int32_t * q_pos, const int n_swa,
++        float * parts, float2 * meta, const int n_rows, const int n_batches, const float scale) {
++    so_attn_impl<W, KQ4, VQ4, true, true>(Q, K, V, nullptr, 0, parts, meta, n_rows, n_batches, scale, kv_pos, q_pos, n_swa);
++}
++
++static __device__ __forceinline__ void so_ldmatrix_x2(uint32_t * b, const void * p) {
++    const unsigned int ptr = ggml_cuda_cvta_generic_to_shared((void *) p);
++    asm volatile("ldmatrix.sync.aligned.m8n8.x2.shared.b16 {%0,%1}, [%2];" : "=r"(b[0]), "=r"(b[1]) : "r"(ptr));
++}
++
++// W=16 unpack: the first 256 threads unpack K rows, the last 256 unpack V rows
++template <bool KQ4, bool VQ4>
++static __device__ __forceinline__ void so_unpack_w16(const char * raw_K, const char * raw_V, const int off, so_tile_t<KQ4> & tile) {
++    const int j = threadIdx.x & 3;
++    const int g = threadIdx.x >> 2;
++    const int kv = g >> 6;
++    const int row = g & 63;
++    if (kv == 0) {
++        if constexpr (KQ4) {
++#pragma unroll 1
++            for (int b = 0; b < 4; ++b) {
++                const char * blk = raw_K + row*SO_RAW_Q4_1 + 20*b;
++                const uint32_t qs = *(const uint32_t *) (blk + 4 + 4*j);
++                *(uint32_t *) (tile.K + row*SO_STRIDE_K + 32*b +      4*j) =  qs       & 0x0F0F0F0Fu;
++                *(uint32_t *) (tile.K + row*SO_STRIDE_K + 32*b + 16 + 4*j) = (qs >> 4) & 0x0F0F0F0Fu;
++                if (j == 0) {
++                    const half2 dm = *(const half2 *) blk;
++                    tile.d[b][row] = __half2float(__low2half(dm));
++                    tile.m[b][row] = __half2float(__high2half(dm));
++                }
++            }
++        } else {
++#pragma unroll 1
++            for (int b = 0; b < 4; ++b) {
++                const char * blk = raw_K + row*SO_RAW + off + 34*b;
++                const uint32_t * p = (const uint32_t *) (blk + 2*(b & 1) + 8*j);
++                const uint32_t w0 = p[0], w1 = p[1], w2 = (b & 1) ? 0 : p[2];
++                const uint32_t q0 = (b & 1) ? w0 : __funnelshift_r(w0, w1, 16);
++                const uint32_t q1 = (b & 1) ? w1 : __funnelshift_r(w1, w2, 16);
++                *(uint2 *) (tile.K + row*SO_STRIDE_K + 32*b + 8*j) = make_uint2(q0, q1);
++                if (j == 0) {
++                    const uint32_t dd = (*(const uint16_t *) blk)*0x10001u;
++                    tile.d[b][row] = __half2float(__low2half(*(const half2 *) &dd));
++                }
++            }
++        }
++    } else {
++        if constexpr (VQ4) {
++            const half2 c1024 = __float2half2_rn(1024.0f);
++#pragma unroll 1
++            for (int b = 0; b < 4; ++b) {
++                const char * blk = raw_V + row*SO_RAW_Q4_1 + 20*b;
++                const half2 dm = *(const half2 *) blk;
++                const half2 d2 = __low2half2(dm), m2 = __high2half2(dm);
++                const uint32_t qs = *(const uint32_t *) (blk + 4 + 4*j);
++                const uint32_t qlo = qs & 0x0F0F0F0Fu;
++                const uint32_t qhi = (qs >> 4) & 0x0F0F0F0Fu;
++                const uint32_t x0 = __byte_perm(qlo, 0x64646464u, 0x7170);
++                const uint32_t x1 = __byte_perm(qlo, 0x64646464u, 0x7372);
++                const uint32_t x2 = __byte_perm(qhi, 0x64646464u, 0x7170);
++                const uint32_t x3 = __byte_perm(qhi, 0x64646464u, 0x7372);
++                const half2 h0 = __hfma2(__hsub2(*(const half2 *) &x0, c1024), d2, m2);
++                const half2 h1 = __hfma2(__hsub2(*(const half2 *) &x1, c1024), d2, m2);
++                const half2 h2 = __hfma2(__hsub2(*(const half2 *) &x2, c1024), d2, m2);
++                const half2 h3 = __hfma2(__hsub2(*(const half2 *) &x3, c1024), d2, m2);
++                *(uint2 *) (tile.V + row*SO_STRIDE_V + 32*b +      4*j) = make_uint2(*(const uint32_t *) &h0, *(const uint32_t *) &h1);
++                *(uint2 *) (tile.V + row*SO_STRIDE_V + 32*b + 16 + 4*j) = make_uint2(*(const uint32_t *) &h2, *(const uint32_t *) &h3);
++            }
++        } else {
++#pragma unroll 1
++            for (int b = 0; b < 4; ++b) {
++                const char * blk = raw_V + row*SO_RAW + off + 34*b;
++                const uint32_t * p = (const uint32_t *) (blk + 2*(b & 1) + 8*j);
++                const uint32_t w0 = p[0], w1 = p[1], w2 = (b & 1) ? 0 : p[2];
++                const uint32_t dd = (*(const uint16_t *) blk)*0x10001u;
++                const uint32_t q0 = (b & 1) ? w0 : __funnelshift_r(w0, w1, 16);
++                const uint32_t q1 = (b & 1) ? w1 : __funnelshift_r(w1, w2, 16);
++                uint32_t h[4];
++#pragma unroll
++                for (int k = 0; k < 4; ++k) {
++                    const uint32_t qv = k < 2 ? q0 : q1;
++                    const uint32_t x  = __byte_perm(qv ^ 0x80808080u, 0x64646464u, (k & 1) ? 0x7372 : 0x7170);
++                    const half2    y  = __hmul2(__hsub2(*(const half2 *) &x, __float2half2_rn(1152.0f)), *(const half2 *) &dd);
++                    h[k] = *(const uint32_t *) &y;
++                }
++                *(uint4 *) (tile.V + row*SO_STRIDE_V + 32*b + 8*j) = make_uint4(h[0], h[1], h[2], h[3]);
++            }
++        }
++    }
++}
++
++// W=16 q8blk prefill kernel: 128 registers, Q reloaded per K block from L1
++template <bool KQ4, bool VQ4, bool MASKFREE = false>
++static __device__ __forceinline__ void so_attn_q8blk_w16_impl(
++        const so_query * Q, const char * K, const char * V, const half * mask, const int64_t mask_stride,
++        const int32_t * kv_pos, const int32_t * q_pos, const int n_swa,
++        float * parts, float2 * meta, const int n_rows, const int n_batches, const float scale) {
++    constexpr int RAW_K = KQ4 ? SO_RAW_Q4_1 : SO_RAW;
++    constexpr int RAW_V = VQ4 ? SO_RAW_Q4_1 : SO_RAW;
++    constexpr int ROW_K = KQ4 ? SO_ROW_Q4_1 : SO_ROW;
++    constexpr int ROW_V = VQ4 ? SO_ROW_Q4_1 : SO_ROW;
++    constexpr int HOFF_K = KQ4 ? SO_RAW_Q4_1 : 128;
++    constexpr int HOFF_V = VQ4 ? SO_RAW_Q4_1 : 128;
++
++    const int lane = threadIdx.x & 31;
++    const int warp = threadIdx.x >> 5;
++    const int head = blockIdx.z;
++    const int row  = blockIdx.y*16 + warp;
++    const bool active = row < n_rows;
++
++    int32_t qpos = 0;
++    if constexpr (MASKFREE) {
++        qpos = q_pos[active ? row : 0];
++    } else {
++        (void) kv_pos; (void) q_pos; (void) n_swa;
++    }
++
++    __shared__ __align__(16) char raw_K[SO_NB*RAW_K];
++    __shared__ __align__(16) char raw_V[SO_NB*RAW_V];
++    __shared__ so_tile_t<KQ4> tile;
++    __shared__ float2 s_vmax[16][8];
++
++    const int k_beg = (int64_t) n_batches* blockIdx.x     /gridDim.x;
++    const int k_end = (int64_t) n_batches*(blockIdx.x + 1)/gridDim.x;
++    const int off = 8*head;
++
++    K += HOFF_K*head;
++    V += HOFF_V*head;
++    so_fetch_kv<16, KQ4, VQ4>(K + (int64_t) k_beg*SO_NB*ROW_K, V + (int64_t) k_beg*SO_NB*ROW_V, raw_K, raw_V);
++
++    const so_query * Qr = Q + (active ? row : 0)*2 + head;
++    float acc[SO_D/8][4] = {};
++    float vsum0 = 0.0f, vsum1 = 0.0f;
++    if ((lane & 3) == 0) {
++        s_vmax[warp][lane >> 2] = make_float2(-INFINITY, -INFINITY);
++    }
++    const float q_scale = scale*SO_LOG2E;
++
++    for (int kb = k_beg; kb < k_end; ++kb) {
++        cp_async_wait_all();
++        __syncthreads();
++        so_unpack_w16<KQ4, VQ4>(raw_K, raw_V, off, tile);
++        __syncthreads();
++        if (kb + 1 < k_end) {
++            so_fetch_kv<16, KQ4, VQ4>(K + (int64_t) (kb + 1)*SO_NB*ROW_K, V + (int64_t) (kb + 1)*SO_NB*ROW_V, raw_K, raw_V);
++        }
++        if (!active) {
++            continue;
++        }
++
++        uint32_t keep_lo = 0, keep_hi = 0;
++        if constexpr (MASKFREE) {
++            const int32_t * kp = kv_pos + kb*SO_NB + 2*lane;
++            const int32_t p0 = __ldg(kp);
++            const int32_t p1 = __ldg(kp + 1);
++            const bool k0 = p0 >= 0 && p0 <= qpos && (n_swa <= 0 || qpos - p0 < n_swa);
++            const bool k1 = p1 >= 0 && p1 <= qpos && (n_swa <= 0 || qpos - p1 < n_swa);
++            keep_lo = __ballot_sync(0xFFFFFFFFu, k0);
++            keep_hi = __ballot_sync(0xFFFFFFFFu, k1);
++        }
++
++        union { float c[SO_NB/8][4]; uint32_t p[SO_NB/16][4]; } cp;
++#pragma unroll
++        for (int t = 0; t < SO_NB/8; ++t) {
++            cp.c[t][0] = cp.c[t][1] = cp.c[t][2] = cp.c[t][3] = 0.0f;
++        }
++#pragma unroll 1
++        for (int b = 0; b < 4; ++b) {
++            const uint4 qfrag = __ldg(&Qr->q[0][b][lane]);
++            const float qs0 = __ldg(&Qr->qs[b][lane >> 2]);
++            const float qs1 = __ldg(&Qr->qs[b][(lane >> 2) + 8]);
++            float qm0 = 0.0f, qm1 = 0.0f;
++            if constexpr (KQ4) {
++                qm0 = __ldg(&Qr->qsum[b][lane >> 2]);
++                qm1 = __ldg(&Qr->qsum[b][(lane >> 2) + 8]);
++            }
++#pragma unroll
++            for (int t = 0; t < SO_NB/8; ++t) {
++                uint32_t k[2];
++                so_ldmatrix_x2(k, tile.K + (8*t + (lane & 7))*SO_STRIDE_K + 32*b + 16*((lane >> 3) & 1));
++                int s[4] = {};
++                so_mma_s8(s, (const uint32_t *) &qfrag, k);
++                const float2 d = *(const float2 *) (tile.d[b] + 8*t + 2*(lane & 3));
++                if constexpr (KQ4) {
++                    const float2 mm = *(const float2 *) (tile.m[b] + 8*t + 2*(lane & 3));
++                    cp.c[t][0] += (d.x*(float) s[0] + mm.x*qm0)*qs0;
++                    cp.c[t][1] += (d.y*(float) s[1] + mm.y*qm0)*qs0;
++                    cp.c[t][2] += (d.x*(float) s[2] + mm.x*qm1)*qs1;
++                    cp.c[t][3] += (d.y*(float) s[3] + mm.y*qm1)*qs1;
++                } else {
++                    cp.c[t][0] += d.x*(float) s[0]*qs0;
++                    cp.c[t][1] += d.y*(float) s[1]*qs0;
++                    cp.c[t][2] += d.x*(float) s[2]*qs1;
++                    cp.c[t][3] += d.y*(float) s[3]*qs1;
++                }
++            }
++        }
++
++        const float2 vm = s_vmax[warp][lane >> 2];
++        __syncwarp();
++        float vmax0 = vm.x, vmax1 = vm.y;
++        float mx0 = vmax0, mx1 = vmax1;
++        const half * mp = mask + (int64_t) (active ? row : 0)*mask_stride + (int64_t) kb*SO_NB + 2*(lane & 3);
++#pragma unroll
++        for (int t = 0; t < SO_NB/8; ++t) {
++            float m0, m1;
++            if constexpr (MASKFREE) {
++                const int bit = 4*t + (lane & 3);
++                m0 = (keep_lo >> bit) & 1u ? 0.0f : -INFINITY;
++                m1 = (keep_hi >> bit) & 1u ? 0.0f : -INFINITY;
++            } else {
++                const float2 mf = __half22float2(__ldg((const half2 *) (mp + 8*t)));
++                m0 = SO_LOG2E*mf.x;
++                m1 = SO_LOG2E*mf.y;
++            }
++            cp.c[t][0] = cp.c[t][0]*q_scale + m0;
++            cp.c[t][1] = cp.c[t][1]*q_scale + m1;
++            cp.c[t][2] = cp.c[t][2]*q_scale + m0;
++            cp.c[t][3] = cp.c[t][3]*q_scale + m1;
++            mx0 = fmaxf(mx0, fmaxf(cp.c[t][0], cp.c[t][1]));
++            mx1 = fmaxf(mx1, fmaxf(cp.c[t][2], cp.c[t][3]));
++        }
++        mx0 = fmaxf(mx0, __shfl_xor_sync(0xFFFFFFFF, mx0, 1));
++        mx0 = fmaxf(mx0, __shfl_xor_sync(0xFFFFFFFF, mx0, 2));
++        mx1 = fmaxf(mx1, __shfl_xor_sync(0xFFFFFFFF, mx1, 1));
++        mx1 = fmaxf(mx1, __shfl_xor_sync(0xFFFFFFFF, mx1, 2));
++        const float s0 = vmax0 > -INFINITY ? exp2f(vmax0 - mx0) : 0.0f;
++        const float s1 = vmax1 > -INFINITY ? exp2f(vmax1 - mx1) : 0.0f;
++        vmax0 = mx0;
++        vmax1 = mx1;
++        mx0 = mx0 > -INFINITY ? mx0 - 4.0f : 0.0f;
++        mx1 = mx1 > -INFINITY ? mx1 - 4.0f : 0.0f;
++        if (s0 != 1.0f) {
++            vsum0 *= s0;
++#pragma unroll
++            for (int n = 0; n < SO_D/8; ++n) {
++                acc[n][0] *= s0;
++                acc[n][1] *= s0;
++            }
++        }
++        if (s1 != 1.0f) {
++            vsum1 *= s1;
++#pragma unroll
++            for (int n = 0; n < SO_D/8; ++n) {
++                acc[n][2] *= s1;
++                acc[n][3] *= s1;
++            }
++        }
++#pragma unroll
++        for (int t = 0; t < SO_NB/8; ++t) {
++            const float x0 = exp2f(cp.c[t][0] - mx0), y0 = exp2f(cp.c[t][1] - mx0);
++            const float x1 = exp2f(cp.c[t][2] - mx1), y1 = exp2f(cp.c[t][3] - mx1);
++            vsum0 += x0 + y0;
++            vsum1 += x1 + y1;
++            cp.p[t/2][2*(t%2) + 0] = so_pack(x0, y0);
++            cp.p[t/2][2*(t%2) + 1] = so_pack(x1, y1);
++        }
++        if ((lane & 3) == 0) {
++            s_vmax[warp][lane >> 2] = make_float2(vmax0, vmax1);
++        }
++#pragma unroll
++        for (int n = 0; n < SO_D/8; n += 2) {
++            uint32_t s[2][2] = {};
++#pragma unroll
++            for (int k = 0; k < SO_NB/16; ++k) {
++                uint32_t v[4];
++                so_ldmatrix<true>(v, tile.V + (16*k + (lane & 15))*SO_STRIDE_V + 8*(n + (lane >> 4)));
++                so_mma_f16(s[0], cp.p[k], v);
++                so_mma_f16(s[1], cp.p[k], v + 2);
++            }
++#pragma unroll
++            for (int u = 0; u < 2; ++u) {
++                const float2 a0 = so_unpack(s[u][0]);
++                const float2 a1 = so_unpack(s[u][1]);
++                acc[n + u][0] += a0.x;
++                acc[n + u][1] += a0.y;
++                acc[n + u][2] += a1.x;
++                acc[n + u][3] += a1.y;
++            }
++        }
++    }
++
++    if (!active) {
++        return;
++    }
++    const float2 vm = s_vmax[warp][lane >> 2];
++    const int64_t i0 = ((int64_t) blockIdx.x*n_rows + row)*2*SO_HEADS + head*SO_HEADS + (lane >> 2);
++    {
++        const float sum = vsum0 + __shfl_xor_sync(0xFFFFFFFF, vsum0, 1);
++        const float all = sum   + __shfl_xor_sync(0xFFFFFFFF, sum,   2);
++        if ((lane & 3) == 0) {
++            meta[i0] = make_float2(vm.x, all);
++        }
++#pragma unroll
++        for (int n = 0; n < SO_D/8; ++n) {
++            *(float2 *) (parts + i0*SO_D + 8*n + 2*(lane & 3)) = make_float2(acc[n][0], acc[n][1]);
++        }
++    }
++    {
++        const float sum = vsum1 + __shfl_xor_sync(0xFFFFFFFF, vsum1, 1);
++        const float all = sum   + __shfl_xor_sync(0xFFFFFFFF, sum,   2);
++        if ((lane & 3) == 0) {
++            meta[i0 + 8] = make_float2(vm.y, all);
++        }
++#pragma unroll
++        for (int n = 0; n < SO_D/8; ++n) {
++            *(float2 *) (parts + (i0 + 8)*SO_D + 8*n + 2*(lane & 3)) = make_float2(acc[n][2], acc[n][3]);
++        }
++    }
++}
++
++template <bool KQ4, bool VQ4>
++__launch_bounds__(512, 1)
++static __global__ void smallops_attn_q8blk_w16(
++        const so_query * Q, const char * K, const char * V, const half * mask, const int64_t mask_stride,
++        const int32_t * kv_pos, const int32_t * q_pos, const int n_swa,
++        float * parts, float2 * meta, const int n_rows, const int n_batches, const float scale) {
++    so_attn_q8blk_w16_impl<KQ4, VQ4, false>(Q, K, V, mask, mask_stride, kv_pos, q_pos, n_swa, parts, meta, n_rows, n_batches, scale);
++}
++
++template <bool KQ4, bool VQ4>
++__launch_bounds__(512, 1)
++static __global__ void smallops_attn_q8blk_w16_maskfree(
++        const so_query * Q, const char * K, const char * V, const int32_t * kv_pos, const int32_t * q_pos, const int n_swa,
++        float * parts, float2 * meta, const int n_rows, const int n_batches, const float scale) {
++    so_attn_q8blk_w16_impl<KQ4, VQ4, true>(Q, K, V, nullptr, 0, kv_pos, q_pos, n_swa, parts, meta, n_rows, n_batches, scale);
++}
++
+ // sums the parts of head i, undoes the Hadamard rotation of V and applies the sigmoid gate: r = H(VKQ)*sigmoid(gate)
+ template <bool gated>
+ static __device__ __forceinline__ void so_combine(
+diff --git a/ggml/src/ggml-cuda/smallops-kernels.cuh b/ggml/src/ggml-cuda/smallops-kernels.cuh
+index b50c665..5759374 100644
+--- a/ggml/src/ggml-cuda/smallops-kernels.cuh
++++ b/ggml/src/ggml-cuda/smallops-kernels.cuh
+@@ -34,32 +34,117 @@ static __device__ __forceinline__ void so_store_q8_0(const float * x, char * dst
+     }
+ }
+ 
++// x -> one q4_1 head row of 4 blocks, thread l holds the values 4*l .. 4*l + 3, same bits as quantize_f32_q4_1_block
++static __device__ __forceinline__ void so_store_q4_1(const float * x, char * dst, const int lane) {
++    const int j = lane & 7; // lane j of each 8-lane group owns values 4*j .. 4*j + 3 of one 32-value block
++    float vmin = FLT_MAX, vmax = -FLT_MAX;
++    int imin = 100, imax = 100;
++#pragma unroll
++    for (int k = 0; k < 4; ++k) {
++        const int idx = 4*j + k;
++        const float v = x[k];
++        if (v < vmin) { vmin = v; imin = idx; }
++        if (v > vmax) { vmax = v; imax = idx; }
++    }
++#pragma unroll
++    for (int h = 1; h < 8; h *= 2) {
++        const float omin = __shfl_xor_sync(0xFFFFFFFF, vmin, h);
++        const int   oimi = __shfl_xor_sync(0xFFFFFFFF, imin, h);
++        if (omin < vmin || (omin == vmin && oimi < imin)) { vmin = omin; imin = oimi; }
++        const float omax = __shfl_xor_sync(0xFFFFFFFF, vmax, h);
++        const int   oima = __shfl_xor_sync(0xFFFFFFFF, imax, h);
++        if (omax > vmax || (omax == vmax && oima < imax)) { vmax = omax; imax = oima; }
++    }
++    const float d_f32 = __fdiv_rn(__fsub_rn(vmax, vmin), 15.0f);
++    const float id = d_f32 != 0.0f ? __fdiv_rn(1.0f, d_f32) : 0.0f;
++    char * blk = dst + 20*(lane/8);
++    uint32_t p = 0;
++#pragma unroll
++    for (int k = 0; k < 4; ++k) {
++        const float x0 = __fmul_rn(__fsub_rn(x[k], vmin), id);
++        const int q = min(15, max(0, (int) __fadd_rn(x0, 0.5f)));
++        p |= (uint32_t) (q & 0xF) << (8*k);
++    }
++    const uint32_t partner = __shfl_xor_sync(0xFFFFFFFF, p, 4);
++    if (j < 4) {
++        *(uint32_t *) (blk + 4 + 4*j) = p | (partner << 4);
++    }
++    if (j == 0) {
++        *(half2 *) blk = __floats2half2_rn(d_f32, vmin);
++    }
++}
++
+ // x -> the MMA fragments of one query head, thread l holds the values 4*l .. 4*l + 3
++template <bool KQ4, bool Q8BLK>
+ static __device__ __forceinline__ void so_store_query(const float * x, so_query & q, const int head, const int lane) {
+-    float amax = fmaxf(fmaxf(fabsf(x[0]), fabsf(x[1])), fmaxf(fabsf(x[2]), fabsf(x[3])));
++    if constexpr (Q8BLK) {
++        const int b = lane/8;
++        float amax = fmaxf(fmaxf(fabsf(x[0]), fabsf(x[1])), fmaxf(fabsf(x[2]), fabsf(x[3])));
+ #pragma unroll
+-    for (int o = 16; o > 0; o /= 2) {
+-        amax = fmaxf(amax, __shfl_xor_sync(0xFFFFFFFF, amax, o));
+-    }
+-    const float inv = amax > 0.0f ? 32512.0f/amax : 0.0f;
+-    uint32_t hi = 0, lo = 0;
++        for (int h = 1; h < 8; h *= 2) {
++            amax = fmaxf(amax, __shfl_xor_sync(0xFFFFFFFF, amax, h));
++        }
++        const float inv = amax > 0.0f ? 127.0f/amax : 0.0f;
++        uint32_t w = 0;
++        int sum_n = 0;
+ #pragma unroll
+-    for (int e = 0; e < 4; ++e) {
+-        const int n = __float2int_rn(x[e]*inv);
+-        const int h = (n + 128) >> 8;
+-        hi |= (uint32_t) (h & 0xFF) << (8*e);
+-        lo |= (uint32_t) (n & 0xFF) << (8*e); // n - 256*h
+-    }
+-    const int k = lane/4, thread = (head%8)*4 + lane%4, word = 2*(k%2) + head/8;
+-    ((uint32_t *) &q.q[0][k/2][thread])[word] = hi;
+-    ((uint32_t *) &q.q[1][k/2][thread])[word] = lo;
+-    if (lane == 0) {
+-        q.s[head] = amax*(1.0f/32512.0f);
++        for (int e = 0; e < 4; ++e) {
++            const int n = __float2int_rn(x[e]*inv);
++            w |= (uint32_t) (n & 0xFF) << (8*e);
++            sum_n += n;
++        }
++        if constexpr (KQ4) {
++#pragma unroll
++            for (int h = 1; h < 8; h *= 2) {
++                sum_n += __shfl_xor_sync(0xFFFFFFFF, sum_n, h);
++            }
++        }
++        const int k = lane/4, thread = (head%8)*4 + lane%4, word = 2*(k%2) + head/8;
++        ((uint32_t *) &q.q[0][b][thread])[word] = w;
++        if ((lane & 7) == 0) {
++            q.qs[b][head] = amax/127.0f;
++            if constexpr (KQ4) {
++                q.qsum[b][head] = (float) sum_n;
++            }
++        }
++    } else {
++        float amax = fmaxf(fmaxf(fabsf(x[0]), fabsf(x[1])), fmaxf(fabsf(x[2]), fabsf(x[3])));
++#pragma unroll
++        for (int o = 16; o > 0; o /= 2) {
++            amax = fmaxf(amax, __shfl_xor_sync(0xFFFFFFFF, amax, o));
++        }
++        const float inv = amax > 0.0f ? 32512.0f/amax : 0.0f;
++        uint32_t hi = 0, lo = 0;
++        int sum_n = 0;
++#pragma unroll
++        for (int e = 0; e < 4; ++e) {
++            const int n = __float2int_rn(x[e]*inv);
++            const int h = (n + 128) >> 8;
++            hi |= (uint32_t) (h & 0xFF) << (8*e);
++            lo |= (uint32_t) (n & 0xFF) << (8*e); // n - 256*h
++            sum_n += n;
++        }
++        const int k = lane/4, thread = (head%8)*4 + lane%4, word = 2*(k%2) + head/8;
++        ((uint32_t *) &q.q[0][k/2][thread])[word] = hi;
++        ((uint32_t *) &q.q[1][k/2][thread])[word] = lo;
++        if (lane == 0) {
++            q.s[head] = amax*(1.0f/32512.0f);
++        }
++        if constexpr (KQ4) {
++#pragma unroll
++            for (int h = 1; h < 8; h *= 2) {
++                sum_n += __shfl_xor_sync(0xFFFFFFFF, sum_n, h);
++            }
++            if ((lane & 7) == 0) {
++                q.qsum[lane/8][head] = (float) sum_n;
++            }
++        }
+     }
+ }
+ 
+ // One warp per head vector of 128 values, 36 per query row: 32 of Q, 2 of K, 2 of V.
+-// Q: RMS norm * wq, rope, Hadamard -> integers; K: the same with wk -> q8_0 cache; V: Hadamard -> q8_0 cache
++// Q: RMS norm * wq, rope, Hadamard -> integers; K: the same with wk -> q8_0/q4_1 cache; V: Hadamard -> q8_0/q4_1 cache
++template <bool KQ4, bool VQ4, bool Q8BLK>
+ __launch_bounds__(256, 1)
+ static __global__ void smallops_qkv(
+         const float4 * q, const float4 * k, const float4 * v, const float4 * wq, const float4 * wk,
+@@ -85,7 +170,11 @@ static __global__ void smallops_qkv(
+ 
+     if (is_v) {
+         so_fwht<SO_ROT_V>(x, lane);
+-        so_store_q8_0(x, v_cache + idx*SO_ROW + head*(SO_ROW/2), lane);
++        if constexpr (VQ4) {
++            so_store_q4_1(x, v_cache + idx*SO_ROW_Q4_1 + head*SO_RAW_Q4_1, lane);
++        } else {
++            so_store_q8_0(x, v_cache + idx*SO_ROW + head*(SO_ROW/2), lane);
++        }
+         return;
+     }
+ 
+@@ -113,9 +202,13 @@ static __global__ void smallops_qkv(
+     }
+     so_fwht<SO_ROT_K>(x, lane);
+     if (is_k) {
+-        so_store_q8_0(x, k_cache + idx*SO_ROW + head*(SO_ROW/2), lane);
++        if constexpr (KQ4) {
++            so_store_q4_1(x, k_cache + idx*SO_ROW_Q4_1 + head*SO_RAW_Q4_1, lane);
++        } else {
++            so_store_q8_0(x, k_cache + idx*SO_ROW + head*(SO_ROW/2), lane);
++        }
+     } else {
+-        so_store_query(x, q_out[row*2 + head/SO_HEADS], head%SO_HEADS, lane);
++        so_store_query<KQ4, Q8BLK>(x, q_out[row*2 + head/SO_HEADS], head%SO_HEADS, lane);
+     }
+ }
+ 
+diff --git a/ggml/src/ggml-cuda/smallops.cu b/ggml/src/ggml-cuda/smallops.cu
+index a15ca7d..6cd8112 100644
+--- a/ggml/src/ggml-cuda/smallops.cu
++++ b/ggml/src/ggml-cuda/smallops.cu
+@@ -9,6 +9,15 @@
+ #include <algorithm>
+ #include <climits>
+ #include <cstring>
++#include <type_traits>
++
++static bool so_q8_attn_enabled(const bool kq4) {
++    const char * e = getenv("GLIMMER_Q8_ATTN");
++    if (!e || !e[0] || strcmp(e, "auto") == 0) {
++        return kq4;
++    }
++    return atoi(e) != 0;
++}
+ 
+ int ggml_cuda_smallops_mode() {
+     static const int mode = [] { const char * e = getenv("SMALLOPS"); return e ? atoi(e) : 15; }();
+@@ -110,6 +119,7 @@ struct so_qkv {
+     const ggml_tensor * k_set, * v_set;
+     float               eps;
+     int64_t             n_rows;
++    ggml_type           type_k, type_v;
+     int                 last;
+ };
+ 
+@@ -153,11 +163,15 @@ static bool so_match_qkv(const ggml_cgraph * cgraph, const int i, so_qkv & m) {
+         return false;
+     }
+     for (const ggml_tensor * s : { m.k_set, m.v_set }) {
+-        if (s->type != GGML_TYPE_Q8_0 || s->ne[0] != 2*SO_D || s->ne[2] != 1 || s->nb[1] != SO_ROW ||
++        const bool q4 = s->type == GGML_TYPE_Q4_1;
++        if ((s->type != GGML_TYPE_Q8_0 && !q4) || s->ne[0] != 2*SO_D || s->ne[2] != 1 ||
++                s->nb[1] != (q4 ? SO_ROW_Q4_1 : SO_ROW) || s->src[0]->type != GGML_TYPE_F32 ||
+                 s->src[1]->type != GGML_TYPE_I64 || s->src[1]->ne[0] != m.n_rows || ggml_nrows(s->src[0]) != m.n_rows) {
+             return false;
+         }
+     }
++    m.type_k = m.k_set->type;
++    m.type_v = m.v_set->type;
+     if ((rope_q == nullptr) != (rope_k == nullptr)) {
+         return false;
+     }
+@@ -199,18 +213,32 @@ static bool so_match_attn(const ggml_cgraph * cgraph, const int i, so_attn & m)
+     so_matcher g{cgraph, i};
+     m.fa = g.next(GGML_OP_FLASH_ATTN_EXT);
+     const ggml_tensor * Q = m.fa->src[0], * K = m.fa->src[1], * V = m.fa->src[2], * mask = m.fa->src[3];
++    const ggml_tensor * kv_pos = m.fa->src[8], * q_pos = m.fa->src[9];
++    const bool mask_free = kv_pos != nullptr;
+     float max_bias, softcap;
+     memcpy(&max_bias, (const float *) m.fa->op_params + 1, sizeof(float));
+     memcpy(&softcap,  (const float *) m.fa->op_params + 2, sizeof(float));
+-    if (!mask || m.fa->src[4] || m.fa->src[5] || max_bias != 0.0f || softcap != 0.0f || ggml_flash_attn_ext_has_bias(m.fa) ||
++    bool mask_ok;
++    if (mask_free) {
++        mask_ok = mask == nullptr && q_pos != nullptr && ggml_get_op_params_i32(m.fa, 5) >= 0 &&
++            kv_pos->type == GGML_TYPE_I32 && ggml_is_contiguous(kv_pos) && kv_pos->ne[0] == K->ne[1] &&
++            kv_pos->ne[1] == 1 && kv_pos->ne[2] == 1 && kv_pos->ne[3] == 1 &&
++            q_pos->type == GGML_TYPE_I32 && ggml_is_contiguous(q_pos) && q_pos->ne[0] >= Q->ne[1] &&
++            q_pos->ne[1] == 1 && q_pos->ne[2] == 1 && q_pos->ne[3] == 1;
++    } else {
++        mask_ok = mask && mask->type == GGML_TYPE_F16 && mask->ne[0] == K->ne[1] && mask->ne[1] >= Q->ne[1] &&
++            mask->ne[2] == 1 && mask->ne[3] == 1;
++    }
++    if (!mask_ok || m.fa->src[4] || m.fa->src[5] || max_bias != 0.0f || softcap != 0.0f || ggml_flash_attn_ext_has_bias(m.fa) ||
+             Q->type != GGML_TYPE_F32 || Q->ne[0] != SO_D || Q->ne[2] != 2*SO_HEADS || Q->ne[3] != 1 ||
+             Q->nb[2] != SO_D*sizeof(float) || Q->nb[1] != 2*SO_HEADS*SO_D*sizeof(float) ||
+-            mask->type != GGML_TYPE_F16 || mask->ne[0] != K->ne[1] || mask->ne[1] < Q->ne[1] || mask->ne[2] != 1 || mask->ne[3] != 1 ||
+             K->ne[1] % SO_NB != 0) {
+         return false;
+     }
+     for (const ggml_tensor * t : { K, V }) {
+-        if (t->type != GGML_TYPE_Q8_0 || t->ne[0] != SO_D || t->ne[2] != 2 || t->ne[3] != 1 || t->nb[1] != SO_ROW || t->nb[2] != SO_ROW/2) {
++        const bool q4 = t->type == GGML_TYPE_Q4_1;
++        if ((t->type != GGML_TYPE_Q8_0 && !q4) || t->ne[0] != SO_D || t->ne[2] != 2 || t->ne[3] != 1 ||
++                t->nb[1] != (q4 ? SO_ROW_Q4_1 : SO_ROW) || t->nb[2] != (q4 ? SO_RAW_Q4_1 : SO_ROW/2)) {
+             return false;
+         }
+     }
+@@ -329,7 +357,12 @@ static int so_fuse_attn(ggml_backend_cuda_context & ctx, const ggml_cgraph * cgr
+         }
+     }
+     const ggml_tensor * K = m.fa->src[1], * V = m.fa->src[2], * mask = m.fa->src[3];
+-    if ((uintptr_t) K->data % 16 != 0 || (uintptr_t) V->data % 16 != 0 || (uintptr_t) mask->data % 16 != 0 || mask->nb[1] % 16 != 0) {
++    const ggml_tensor * kv_pos = m.fa->src[8], * q_pos = m.fa->src[9];
++    const bool mask_free = kv_pos != nullptr;
++    if (K->type != qkv.type_k || V->type != qkv.type_v ||
++            (uintptr_t) K->data % 16 != 0 || (uintptr_t) V->data % 16 != 0 ||
++            (mask && ((uintptr_t) mask->data % 16 != 0 || mask->nb[1] % 16 != 0)) ||
++            (mask_free && ((uintptr_t) kv_pos->data % 16 != 0 || (uintptr_t) q_pos->data % 16 != 0))) {
+         return 0;
+     }
+     so_rope_params rope = { nullptr, 0.0f, 1.0f, 1.0f };
+@@ -349,13 +382,19 @@ static int so_fuse_attn(ggml_backend_cuda_context & ctx, const ggml_cgraph * cgr
+     // SWA regimes keep W=4 where W=8 would use only half the SMs.
+     const int  ref_groups = 2*((n_rows + SO_W - 1)/SO_W);
+     const bool attn_w8 = n_rows % 8 == 0 && n_batches >= 120 && ref_groups*n_batches >= 480;
+-    const int  attn_w  = attn_w8 ? 8 : SO_W;
++    const bool w16_enabled = [] { const char * e = getenv("GLIMMER_Q8_W16"); return !e || atoi(e) != 0; }();
++    const bool q8blk_w16 = w16_enabled && so_q8_attn_enabled(K->type == GGML_TYPE_Q4_1) && n_rows >= 64 && n_rows % 16 == 0 && n_batches >= 120;
++    const int  attn_w  = q8blk_w16 ? 16 : attn_w8 ? 8 : SO_W;
+     const int n_groups  = (n_rows + attn_w - 1)/attn_w;
+     const int n_chunks  = so_attn_chunks(n_rows, n_batches);
+     const int n_heads   = 2*SO_HEADS*n_rows;
+     const int n_vec     = (2*SO_HEADS + 4)*n_rows;
+ 
+-    const int64_t mask_stride = mask->nb[1]/sizeof(half);
++    const int64_t mask_stride = mask_free ? 0 : mask->nb[1]/sizeof(half);
++    const int32_t n_swa = mask_free ? ggml_get_op_params_i32(m.fa, 5) : 0;
++    const half * mask_ptr = mask_free ? nullptr : (const half *) mask->data;
++    const int32_t * kv_pos_ptr = mask_free ? (const int32_t *) kv_pos->data : nullptr;
++    const int32_t * q_pos_ptr  = mask_free ? (const int32_t *) q_pos ->data : nullptr;
+     float scale;
+     memcpy(&scale, m.fa->op_params, sizeof(float));
+ 
+@@ -363,22 +402,94 @@ static int so_fuse_attn(ggml_backend_cuda_context & ctx, const ggml_cgraph * cgr
+     ggml_cuda_pool_alloc<float>      parts(ctx.pool(), (size_t) n_chunks*n_heads*SO_D);
+     ggml_cuda_pool_alloc<float2>     meta (ctx.pool(), (size_t) n_chunks*n_heads);
+ 
+-    const ggml_cuda_kernel_launch_params params(dim3((n_vec + 7)/8, 1, 1), dim3(256, 1, 1), 0, stream);
+-    ggml_cuda_kernel_launch(smallops_qkv, params,
+-        (const float4 *) qkv.q->data, (const float4 *) qkv.k->data, (const float4 *) qkv.v->data, (const float4 *) qkv.wq->data, (const float4 *) qkv.wk->data,
+-        query.ptr, (char *) qkv.k_set->data, (char *) qkv.v_set->data,
+-        (const int64_t *) qkv.k_set->src[1]->data, (const int64_t *) qkv.v_set->src[1]->data, rope, qkv.eps, n_vec);
++    const bool kq4 = K->type == GGML_TYPE_Q4_1;
++    const bool vq4 = V->type == GGML_TYPE_Q4_1;
++    const bool q8blk = so_q8_attn_enabled(kq4);
+ 
+-    if (attn_w8) {
+-        const ggml_cuda_kernel_launch_params params_a(dim3(n_chunks, n_groups, 2), dim3(32*8, 1, 1), 0, stream);
+-        ggml_cuda_kernel_launch(smallops_attn<8>, params_a,
+-            query.ptr, (const char *) K->data, (const char *) V->data, (const half *) mask->data, mask_stride,
+-            parts.ptr, meta.ptr, n_rows, n_batches, scale);
+-    } else {
+-        const ggml_cuda_kernel_launch_params params_a(dim3(n_chunks, n_groups, 2), dim3(32*SO_W, 1, 1), 0, stream);
+-        ggml_cuda_kernel_launch(smallops_attn<SO_W>, params_a,
+-            query.ptr, (const char *) K->data, (const char *) V->data, (const half *) mask->data, mask_stride,
+-            parts.ptr, meta.ptr, n_rows, n_batches, scale);
++    const ggml_cuda_kernel_launch_params params(dim3((n_vec + 7)/8, 1, 1), dim3(256, 1, 1), 0, stream);
++    const auto launch_qkv = [&](auto kc, auto vc, auto qc) {
++        constexpr bool KQ = decltype(kc)::value;
++        constexpr bool VQ = decltype(vc)::value;
++        constexpr bool QB = decltype(qc)::value;
++        ggml_cuda_kernel_launch(smallops_qkv<KQ, VQ, QB>, params,
++            (const float4 *) qkv.q->data, (const float4 *) qkv.k->data, (const float4 *) qkv.v->data, (const float4 *) qkv.wq->data, (const float4 *) qkv.wk->data,
++            query.ptr, (char *) qkv.k_set->data, (char *) qkv.v_set->data,
++            (const int64_t *) qkv.k_set->src[1]->data, (const int64_t *) qkv.v_set->src[1]->data, rope, qkv.eps, n_vec);
++    };
++    const int qkv_key = (kq4 ? 1 : 0) | (vq4 ? 2 : 0) | (q8blk ? 4 : 0);
++    switch (qkv_key) {
++        case 0: launch_qkv(std::false_type{}, std::false_type{}, std::false_type{}); break;
++        case 1: launch_qkv(std::true_type{},  std::false_type{}, std::false_type{}); break;
++        case 2: launch_qkv(std::false_type{}, std::true_type{},  std::false_type{}); break;
++        case 3: launch_qkv(std::true_type{},  std::true_type{},  std::false_type{}); break;
++        case 4: launch_qkv(std::false_type{}, std::false_type{}, std::true_type{});  break;
++        case 5: launch_qkv(std::true_type{},  std::false_type{}, std::true_type{});  break;
++        case 6: launch_qkv(std::false_type{}, std::true_type{},  std::true_type{});  break;
++        default: launch_qkv(std::true_type{}, std::true_type{},  std::true_type{});  break;
++    }
++
++    const ggml_cuda_kernel_launch_params params_a(dim3(n_chunks, n_groups, 2), dim3(32*attn_w, 1, 1), 0, stream);
++    const auto launch_attn = [&](auto kc, auto vc) {
++        constexpr bool KQ = decltype(kc)::value;
++        constexpr bool VQ = decltype(vc)::value;
++        if (mask_free) {
++            if (q8blk_w16) {
++                ggml_cuda_kernel_launch(smallops_attn_q8blk_w16_maskfree<KQ, VQ>, params_a,
++                    query.ptr, (const char *) K->data, (const char *) V->data, kv_pos_ptr, q_pos_ptr, n_swa,
++                    parts.ptr, meta.ptr, n_rows, n_batches, scale);
++            } else if (attn_w8) {
++                if (q8blk) {
++                    ggml_cuda_kernel_launch(smallops_attn_q8blk_maskfree<8, KQ, VQ>, params_a,
++                        query.ptr, (const char *) K->data, (const char *) V->data, kv_pos_ptr, q_pos_ptr, n_swa,
++                        parts.ptr, meta.ptr, n_rows, n_batches, scale);
++                } else {
++                    ggml_cuda_kernel_launch(smallops_attn_maskfree<8, KQ, VQ>, params_a,
++                        query.ptr, (const char *) K->data, (const char *) V->data, kv_pos_ptr, q_pos_ptr, n_swa,
++                        parts.ptr, meta.ptr, n_rows, n_batches, scale);
++                }
++            } else {
++                if (q8blk) {
++                    ggml_cuda_kernel_launch(smallops_attn_q8blk_maskfree<SO_W, KQ, VQ>, params_a,
++                        query.ptr, (const char *) K->data, (const char *) V->data, kv_pos_ptr, q_pos_ptr, n_swa,
++                        parts.ptr, meta.ptr, n_rows, n_batches, scale);
++                } else {
++                    ggml_cuda_kernel_launch(smallops_attn_maskfree<SO_W, KQ, VQ>, params_a,
++                        query.ptr, (const char *) K->data, (const char *) V->data, kv_pos_ptr, q_pos_ptr, n_swa,
++                        parts.ptr, meta.ptr, n_rows, n_batches, scale);
++                }
++            }
++        } else if (q8blk_w16) {
++            ggml_cuda_kernel_launch(smallops_attn_q8blk_w16<KQ, VQ>, params_a,
++                query.ptr, (const char *) K->data, (const char *) V->data, (const half *) mask->data, mask_stride,
++                nullptr, nullptr, 0, parts.ptr, meta.ptr, n_rows, n_batches, scale);
++        } else if (attn_w8) {
++            if (q8blk) {
++                ggml_cuda_kernel_launch(smallops_attn_q8blk<8, KQ, VQ>, params_a,
++                    query.ptr, (const char *) K->data, (const char *) V->data, mask_ptr, mask_stride,
++                    parts.ptr, meta.ptr, n_rows, n_batches, scale);
++            } else {
++                ggml_cuda_kernel_launch(smallops_attn<8, KQ, VQ>, params_a,
++                    query.ptr, (const char *) K->data, (const char *) V->data, mask_ptr, mask_stride,
++                    parts.ptr, meta.ptr, n_rows, n_batches, scale);
++            }
++        } else {
++            if (q8blk) {
++                ggml_cuda_kernel_launch(smallops_attn_q8blk<SO_W, KQ, VQ>, params_a,
++                    query.ptr, (const char *) K->data, (const char *) V->data, mask_ptr, mask_stride,
++                    parts.ptr, meta.ptr, n_rows, n_batches, scale);
++            } else {
++                ggml_cuda_kernel_launch(smallops_attn<SO_W, KQ, VQ>, params_a,
++                    query.ptr, (const char *) K->data, (const char *) V->data, mask_ptr, mask_stride,
++                    parts.ptr, meta.ptr, n_rows, n_batches, scale);
++            }
++        }
++    };
++    const int kv_key = (kq4 ? 1 : 0) | (vq4 ? 2 : 0);
++    switch (kv_key) {
++        case 0: launch_attn(std::false_type{}, std::false_type{}); break;
++        case 1: launch_attn(std::true_type{},  std::false_type{}); break;
++        case 2: launch_attn(std::false_type{}, std::true_type{});  break;
++        default: launch_attn(std::true_type{}, std::true_type{});  break;
+     }
+ 
+     ggml_cuda_u4_plan plan;
+diff --git a/ggml/src/ggml.c b/ggml/src/ggml.c
+index 78acf04..02cf7f6 100644
+--- a/ggml/src/ggml.c
++++ b/ggml/src/ggml.c
+@@ -5668,6 +5668,28 @@ void ggml_flash_attn_ext_set_n_kv_max(
+     ggml_set_op_params_i32(a, 4, n_kv_max);
+ }
+ 
++void ggml_flash_attn_ext_set_attn_pos(
++        struct ggml_tensor * a,
++        struct ggml_tensor * kv_pos,
++        struct ggml_tensor * q_pos,
++        int32_t              n_swa) {
++    GGML_ASSERT(a->op == GGML_OP_FLASH_ATTN_EXT);
++    GGML_ASSERT(a->src[3] == NULL);
++    GGML_ASSERT(a->src[5] == NULL);
++    GGML_ASSERT(a->src[8] == NULL && a->src[9] == NULL);
++    GGML_ASSERT(kv_pos != NULL && kv_pos->type == GGML_TYPE_I32 && ggml_is_contiguous(kv_pos));
++    GGML_ASSERT(q_pos  != NULL && q_pos ->type == GGML_TYPE_I32 && ggml_is_contiguous(q_pos));
++    GGML_ASSERT(kv_pos->ne[0] == a->src[1]->ne[1]);
++    GGML_ASSERT(kv_pos->ne[1] == 1 && kv_pos->ne[2] == 1 && kv_pos->ne[3] == 1);
++    GGML_ASSERT(q_pos ->ne[0] == a->src[0]->ne[1]);
++    GGML_ASSERT(q_pos ->ne[1] == 1 && q_pos ->ne[2] == 1 && q_pos ->ne[3] == 1);
++    GGML_ASSERT(n_swa >= 0);
++
++    a->src[8] = kv_pos;
++    a->src[9] = q_pos;
++    ggml_set_op_params_i32(a, 5, n_swa);
++}
++
+ void ggml_flash_attn_ext_set_sinks(
+         struct ggml_tensor * a,
+         struct ggml_tensor * sinks) {
+diff --git a/include/llama.h b/include/llama.h
+index a827f52..dda5289 100644
+--- a/include/llama.h
++++ b/include/llama.h
+@@ -406,6 +406,8 @@ extern "C" {
+ 
+         enum ggml_type type_k; // data type for K cache [EXPERIMENTAL]
+         enum ggml_type type_v; // data type for V cache [EXPERIMENTAL]
++        enum ggml_type type_k_swa; // data type for K in the SWA cache, GGML_TYPE_COUNT: same as type_k [EXPERIMENTAL]
++        enum ggml_type type_v_swa; // data type for V in the SWA cache, GGML_TYPE_COUNT: same as type_v [EXPERIMENTAL]
+ 
+         size_t moe_cache_size;      // device cache in bytes for the experts kept in host memory, split among the devices like the layers, 0 = disabled [EXPERIMENTAL]
+         float  moe_cache_cpu_share; // share of the MoE cache misses computed on the CPU instead of uploaded, 0 = all uploaded [EXPERIMENTAL]
+diff --git a/src/llama-context.cpp b/src/llama-context.cpp
+index 015abfc..7225d76 100644
+--- a/src/llama-context.cpp
++++ b/src/llama-context.cpp
+@@ -393,7 +393,8 @@ llama_context::llama_context(
+ 
+     cparams.op_offload     = params.op_offload;
+     cparams.kv_unified     = params.kv_unified;
+-    cparams.kv_quantized   = ggml_is_quantized(params.type_k) || ggml_is_quantized(params.type_v);
++    cparams.kv_quantized   = ggml_is_quantized(params.type_k) || ggml_is_quantized(params.type_v) ||
++                             ggml_is_quantized(params.type_k_swa) || ggml_is_quantized(params.type_v_swa);
+ 
+     // the Hy4 flash pools gather their members from a single KV stream
+     if (model.arch == LLM_ARCH_HY_V4_FLASH && !cparams.kv_unified && cparams.n_seq_max > 1) {
+@@ -569,9 +570,11 @@ llama_context::llama_context(
+     // init the memory module
+     if (!hparams.vocab_only) {
+         llama_memory_params params_mem = {
+-            /*.type_k    =*/ params.type_k,
+-            /*.type_v    =*/ params.type_v,
+-            /*.swa_full  =*/ params.swa_full,
++            /*.type_k     =*/ params.type_k,
++            /*.type_v     =*/ params.type_v,
++            /*.type_k_swa =*/ params.type_k_swa,
++            /*.type_v_swa =*/ params.type_v_swa,
++            /*.swa_full   =*/ params.swa_full,
+             /*.ctx_type  =*/ cparams.ctx_type,
+             /*.mem_other =*/ llama_get_memory(cparams.ctx_other),
+             /*.no_alloc  =*/ model.no_alloc(),
+@@ -653,7 +656,7 @@ llama_context::llama_context(
+         sched_reserve();
+ 
+         if (!cparams.flash_attn) {
+-            if (ggml_is_quantized(params.type_v)) {
++            if (ggml_is_quantized(params.type_v) || ggml_is_quantized(params.type_v_swa)) {
+                 throw std::runtime_error("quantized V cache was requested, but this requires Flash Attention");
+             }
+         }
+@@ -4996,6 +4999,8 @@ llama_context_params llama_context_default_params() {
+         /*.cb_eval_user_data           =*/ nullptr,
+         /*.type_k                      =*/ GGML_TYPE_F16,
+         /*.type_v                      =*/ GGML_TYPE_F16,
++        /*.type_k_swa                  =*/ GGML_TYPE_COUNT,
++        /*.type_v_swa                  =*/ GGML_TYPE_COUNT,
+         /*.moe_cache_size              =*/ 0,
+         /*.moe_cache_cpu_share         =*/ 0.0f,
+         /*.abort_callback              =*/ nullptr,
+@@ -5022,6 +5027,13 @@ llama_context * llama_init_from_model(
+         return nullptr;
+     }
+ 
++    if (params.type_k_swa == GGML_TYPE_COUNT) {
++        params.type_k_swa = params.type_k;
++    }
++    if (params.type_v_swa == GGML_TYPE_COUNT) {
++        params.type_v_swa = params.type_v;
++    }
++
+     if (params.n_batch == 0 && params.n_ubatch == 0) {
+         LLAMA_LOG_ERROR("%s: n_batch and n_ubatch cannot both be zero\n", __func__);
+         return nullptr;
+@@ -5056,7 +5068,8 @@ llama_context * llama_init_from_model(
+         return nullptr;
+     }
+ 
+-    const bool fp8_cache = params.type_k == GGML_TYPE_F8_E4M3 || params.type_v == GGML_TYPE_F8_E4M3;
++    const bool fp8_cache = params.type_k == GGML_TYPE_F8_E4M3 || params.type_v == GGML_TYPE_F8_E4M3 ||
++            params.type_k_swa == GGML_TYPE_F8_E4M3 || params.type_v_swa == GGML_TYPE_F8_E4M3;
+     // Direct cache consumers do not use the shared attention scaling helpers.
+     if (fp8_cache && (model->hparams.is_mla() ||
+             model->arch == LLM_ARCH_DEEPSEEK32 ||
+@@ -5095,7 +5108,7 @@ llama_context * llama_init_from_model(
+         }
+     }
+ 
+-    if (ggml_is_quantized(params.type_v) && params.flash_attn_type != LLAMA_FLASH_ATTN_TYPE_ENABLED) {
++    if ((ggml_is_quantized(params.type_v) || ggml_is_quantized(params.type_v_swa)) && params.flash_attn_type != LLAMA_FLASH_ATTN_TYPE_ENABLED) {
+         if (params.flash_attn_type == LLAMA_FLASH_ATTN_TYPE_AUTO) {
+             LLAMA_LOG_INFO("%s: enabling flash_attn since it is required for quantized V cache\n", __func__);
+             params.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_ENABLED;
+@@ -5106,24 +5119,38 @@ llama_context * llama_init_from_model(
+         }
+     }
+ 
+-    if (params.flash_attn_type != LLAMA_FLASH_ATTN_TYPE_DISABLED && ggml_is_quantized(params.type_k)) {
+-        const uint32_t blck_size = ggml_blck_size(params.type_k);
+-        for (uint32_t il = 0; il < model->hparams.n_layer(); ++il) {
+-            if (model->hparams.n_embd_head_k(il) % blck_size != 0) {
+-                LLAMA_LOG_ERROR("%s: K cache type %s with block size %u does not divide n_embd_head_k=%u\n",
+-                    __func__, ggml_type_name(params.type_k), blck_size, model->hparams.n_embd_head_k(il));
+-                return nullptr;
++    if (params.flash_attn_type != LLAMA_FLASH_ATTN_TYPE_DISABLED &&
++            (ggml_is_quantized(params.type_k) || ggml_is_quantized(params.type_k_swa))) {
++        const ggml_type types[] = { params.type_k, params.type_k_swa };
++        for (const ggml_type type_k : types) {
++            if (!ggml_is_quantized(type_k)) {
++                continue;
++            }
++            const uint32_t blck_size = ggml_blck_size(type_k);
++            for (uint32_t il = 0; il < model->hparams.n_layer(); ++il) {
++                if (model->hparams.n_embd_head_k(il) % blck_size != 0) {
++                    LLAMA_LOG_ERROR("%s: K cache type %s with block size %u does not divide n_embd_head_k=%u\n",
++                        __func__, ggml_type_name(type_k), blck_size, model->hparams.n_embd_head_k(il));
++                    return nullptr;
++                }
+             }
+         }
+     }
+ 
+-    if (params.flash_attn_type != LLAMA_FLASH_ATTN_TYPE_DISABLED && ggml_is_quantized(params.type_v)) {
+-        const uint32_t blck_size = ggml_blck_size(params.type_v);
+-        for (uint32_t il = 0; il < model->hparams.n_layer(); ++il) {
+-            if (model->hparams.n_embd_head_v(il) % blck_size != 0) {
+-                LLAMA_LOG_ERROR("%s: V cache type %s with block size %u does not divide n_embd_head_v=%u\n",
+-                    __func__, ggml_type_name(params.type_v), blck_size, model->hparams.n_embd_head_v(il));
+-                return nullptr;
++    if (params.flash_attn_type != LLAMA_FLASH_ATTN_TYPE_DISABLED &&
++            (ggml_is_quantized(params.type_v) || ggml_is_quantized(params.type_v_swa))) {
++        const ggml_type types[] = { params.type_v, params.type_v_swa };
++        for (const ggml_type type_v : types) {
++            if (!ggml_is_quantized(type_v)) {
++                continue;
++            }
++            const uint32_t blck_size = ggml_blck_size(type_v);
++            for (uint32_t il = 0; il < model->hparams.n_layer(); ++il) {
++                if (model->hparams.n_embd_head_v(il) % blck_size != 0) {
++                    LLAMA_LOG_ERROR("%s: V cache type %s with block size %u does not divide n_embd_head_v=%u\n",
++                        __func__, ggml_type_name(type_v), blck_size, model->hparams.n_embd_head_v(il));
++                    return nullptr;
++                }
+             }
+         }
+     }
+diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
+index 45f8d42..e0c36c5 100644
+--- a/src/llama-graph.cpp
++++ b/src/llama-graph.cpp
+@@ -20,6 +20,7 @@
+ 
+ #include <cassert>
+ #include <cmath>
++#include <cstdlib>
+ #include <algorithm>
+ #include <array>
+ #include <cstring>
+@@ -29,8 +30,29 @@
+ #include <string>
+ #include <unordered_set>
+ 
++static bool glimmer_mask_free_enabled() {
++    static const bool enabled = [] {
++        const char * env = getenv("GLIMMER_MASK_FREE");
++        return env == nullptr || atoi(env) != 0;
++    }();
++    return enabled;
++}
++
+ // dedup helpers
+ 
++static bool can_use_compact_attn_mask(
++        const llama_kv_cache_context * mctx,
++        const llama_ubatch & ubatch,
++        const llama_cparams & cparams) {
++    if (!glimmer_mask_free_enabled() || cparams.training || ubatch.is_pos_2d() || ubatch.tree_parent != nullptr) {
++        return false;
++    }
++    if (cparams.fused_kv_rows && cparams.kv_unified && mctx->get_n_kv_rows() > 0) {
++        return false;
++    }
++    return mctx->can_use_compact_mask(ubatch, cparams.flash_attn, cparams.causal_attn);
++}
++
+ static ggml_tensor * build_attn_inp_kq_mask(
+         ggml_context * ctx,
+         const llama_kv_cache_context * mctx,
+@@ -75,6 +97,15 @@ static bool can_reuse_attn_mask(
+         const llama_kv_cache_context * mctx,
+         const llama_ubatch & ubatch,
+         const llama_cparams & cparams) {
++    const bool want_compact = attn_mask.compact_allowed && can_use_compact_attn_mask(mctx, ubatch, cparams);
++    if ((attn_mask.kv_pos != nullptr) != want_compact) {
++        return false;
++    }
++    if (want_compact) {
++        return attn_mask.kv_pos->ne[0] == (int64_t) mctx->get_n_kv() &&
++               attn_mask.q_pos != nullptr && attn_mask.q_pos->ne[0] == (int64_t) ubatch.n_tokens;
++    }
++
+     const uint32_t n_kv_rows = cparams.fused_kv_rows && cparams.kv_unified ? mctx->get_n_kv_rows() : 0;
+     const uint32_t n_slices  = llama_kv_cache::get_n_kv_slices(ubatch);
+     const auto     n_tokens  = ubatch.n_tokens;
+@@ -111,10 +142,12 @@ static llm_attn_mask build_attn_inp_attn_mask(
+         ggml_context * ctx,
+         const llama_kv_cache_context * mctx,
+         const llama_ubatch & ubatch,
+-        const llama_cparams & cparams) {
++        const llama_cparams & cparams,
++        bool allow_compact = false) {
+     llm_attn_mask attn_mask;
+ 
+-    attn_mask.n_kv = mctx->get_n_kv();
++    attn_mask.n_kv            = mctx->get_n_kv();
++    attn_mask.compact_allowed = allow_compact;
+ 
+     const uint32_t n_kv_rows = cparams.fused_kv_rows && cparams.kv_unified ? mctx->get_n_kv_rows() : 0;
+ 
+@@ -127,6 +160,15 @@ static llm_attn_mask build_attn_inp_attn_mask(
+             attn_mask.raw = ggml_tree_mask(ctx, attn_mask.tree, ubatch.n_tokens, mctx->get_n_swa());
+             return attn_mask;
+         }
++        if (allow_compact && can_use_compact_attn_mask(mctx, ubatch, cparams)) {
++            attn_mask.kv_pos = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, attn_mask.n_kv);
++            ggml_set_input(attn_mask.kv_pos);
++            ggml_set_name(attn_mask.kv_pos, "attn_inp_kv_pos");
++            attn_mask.q_pos = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, ubatch.n_tokens);
++            ggml_set_input(attn_mask.q_pos);
++            ggml_set_name(attn_mask.q_pos, "attn_inp_q_pos");
++            return attn_mask;
++        }
+         attn_mask.raw = build_attn_inp_kq_mask(ctx, mctx, ubatch, cparams);
+     } else {
+         const uint32_t n_slices = llama_kv_cache::get_n_kv_slices(ubatch);
+@@ -947,7 +989,8 @@ bool llm_graph_input_attn_kv_iswa::can_reuse(const llm_graph_params & params) {
+       //res &= self_v_idxs->ne[0] == params.ubatch.n_tokens; // TODO: need to move this to the unified cache and check there
+     }
+ 
+-    if (self_attn_mask.raw && self_attn_mask.raw->buffer) {
++    if ((self_attn_mask.raw && self_attn_mask.raw->buffer) ||
++        (self_attn_mask.kv_pos && self_attn_mask.kv_pos->buffer)) {
+         res &= can_reuse_attn_mask(self_attn_mask, mctx->get_base(), params.ubatch, params.cparams);
+     }
+ 
+@@ -957,7 +1000,8 @@ bool llm_graph_input_attn_kv_iswa::can_reuse(const llm_graph_params & params) {
+       //res &= self_v_idxs_swa->ne[0] == params.ubatch.n_tokens; // TODO: need to move this to the unified cache and check there
+     }
+ 
+-    if (self_attn_mask_swa.raw && self_attn_mask_swa.raw->buffer) {
++    if ((self_attn_mask_swa.raw && self_attn_mask_swa.raw->buffer) ||
++        (self_attn_mask_swa.kv_pos && self_attn_mask_swa.kv_pos->buffer)) {
+         res &= can_reuse_attn_mask(self_attn_mask_swa, mctx->get_swa(), params.ubatch, params.cparams);
+     }
+ 
+@@ -993,7 +1037,8 @@ bool llm_graph_input_attn_k_iswa::can_reuse(const llm_graph_params & params) {
+         res &= self_k_idxs->ne[0] == params.ubatch.n_tokens;
+     }
+ 
+-    if (self_attn_mask.raw && self_attn_mask.raw->buffer) {
++    if ((self_attn_mask.raw && self_attn_mask.raw->buffer) ||
++        (self_attn_mask.kv_pos && self_attn_mask.kv_pos->buffer)) {
+         res &= can_reuse_attn_mask(self_attn_mask, mctx->get_base(), params.ubatch, params.cparams);
+     }
+ 
+@@ -3312,7 +3357,10 @@ ggml_tensor * llm_graph_context::build_attn_mha(
+                float   kq_scale,
+                  int   il,
+          ggml_tensor * k_scale,
+-         ggml_tensor * v_scale) const {
++         ggml_tensor * v_scale,
++         ggml_tensor * kv_pos,
++         ggml_tensor * q_pos,
++             int32_t n_swa) const {
+     const bool v_trans = v->nb[1] > v->nb[2];
+ 
+     // split the batch into streams if needed
+@@ -3330,7 +3378,11 @@ ggml_tensor * llm_graph_context::build_attn_mha(
+     ggml_tensor * cur;
+ 
+     const bool use_flash_attn = cparams.flash_attn && (!bias || bias_idxs);
++    const bool compact_mask  = kv_pos != nullptr;
+     GGML_ASSERT(use_flash_attn || kv_rows == nullptr);
++    if (compact_mask) {
++        GGML_ASSERT(use_flash_attn && !kv_rows && !bias && !bias_idxs && !kq_mask);
++    }
+     if (use_flash_attn) {
+         GGML_ASSERT(!bias || bias_idxs);
+ 
+@@ -3358,6 +3410,9 @@ ggml_tensor * llm_graph_context::build_attn_mha(
+             cur = ggml_flash_attn_ext(ctx0, q, k, v, kq_mask, kq_scale, hparams.f_max_alibi_bias,
+                                       hparams.attn_soft_cap ? hparams.f_attn_logit_softcapping : 0.0f);
+         }
++        if (compact_mask) {
++            ggml_flash_attn_ext_set_attn_pos(cur, kv_pos, q_pos, n_swa);
++        }
+         res->add_fused_node({kv_rows ? LLM_FUSED_OP_FLASH_ATTN_KV_ROWS : LLM_FUSED_OP_FLASH_ATTN, cur, il});
+ 
+         ggml_flash_attn_ext_set_bias(cur, bias, bias_idxs);
+@@ -3889,8 +3944,7 @@ static ggml_tensor * build_attn_iswa_impl(
+         ggml_tensor * q_cur,
+         ggml_tensor * k_cur,
+         ggml_tensor * v_cur,
+-        ggml_tensor * kq_mask,
+-        ggml_tensor * kv_rows,
++        const llm_attn_mask & attn_mask,
+         ggml_tensor * sinks,
+         ggml_tensor * v_mla,
+             float     kq_scale,
+@@ -3962,8 +4016,8 @@ static ggml_tensor * build_attn_iswa_impl(
+     ggml_tensor * k = use_kv_cur ? k_cur : mctx_cur->get_k(ctx0, il);
+     ggml_tensor * v = use_kv_cur ? v_cur : mctx_cur->get_v(ctx0, il);
+ 
+-    ggml_tensor * cur = gctx.build_attn_mha(q, k, v, kq_mask, kv_rows, bias, bias_idxs, sinks, v_mla, 0, kq_scale, il,
+-            mctx_cur->get_k_scale(il), mctx_cur->get_v_scale(il));
++    ggml_tensor * cur = gctx.build_attn_mha(q, k, v, attn_mask.raw, attn_mask.rows, bias, bias_idxs, sinks, v_mla, 0, kq_scale, il,
++            mctx_cur->get_k_scale(il), mctx_cur->get_v_scale(il), attn_mask.kv_pos, attn_mask.q_pos, mctx_cur->get_n_swa());
+     gctx.cb(cur, "kqv_out", il);
+ 
+     if (v_rot) {
+@@ -3999,10 +4053,9 @@ ggml_tensor * llm_graph_context::build_attn(
+             int       il) const {
+     const bool is_swa = hparams.is_swa(il);
+ 
+-    const auto & kq_mask = is_swa ? inp->self_attn_mask_swa.raw  : inp->self_attn_mask.raw;
+-    const auto & kv_rows = is_swa ? inp->self_attn_mask_swa.rows : inp->self_attn_mask.rows;
++    const auto & attn_mask = is_swa ? inp->self_attn_mask_swa : inp->self_attn_mask;
+ 
+-    return build_attn_iswa_impl(*this, inp, wo, wo_b, q_cur, k_cur, v_cur, kq_mask, kv_rows, sinks, v_mla, kq_scale, il, kq_b, nullptr);
++    return build_attn_iswa_impl(*this, inp, wo, wo_b, q_cur, k_cur, v_cur, attn_mask, sinks, v_mla, kq_scale, il, kq_b, nullptr);
+ }
+ 
+ ggml_tensor * llm_graph_context::build_attn(
+@@ -4215,11 +4268,14 @@ llm_graph_input_attn_kv_iswa * llm_graph_context::build_attn_inp_kv_iswa() const
+ 
+     auto inp = std::make_unique<llm_graph_input_attn_kv_iswa>(hparams, cparams, mctx_cur);
+ 
++    // the compact position mask is only fused for Muse Glimmer (see smallops attention)
++    const bool allow_compact = model.arch == LLM_ARCH_MUSE_GLIMMER;
++
+     {
+         inp->self_k_idxs = mctx_cur->get_base()->build_input_k_idxs(ctx0, ubatch);
+         inp->self_v_idxs = mctx_cur->get_base()->build_input_v_idxs(ctx0, ubatch);
+ 
+-        inp->self_attn_mask = build_attn_inp_attn_mask(ctx0, mctx_cur->get_base(), ubatch, cparams);
++        inp->self_attn_mask = build_attn_inp_attn_mask(ctx0, mctx_cur->get_base(), ubatch, cparams, allow_compact);
+     }
+ 
+     {
+@@ -4228,7 +4284,7 @@ llm_graph_input_attn_kv_iswa * llm_graph_context::build_attn_inp_kv_iswa() const
+         inp->self_k_idxs_swa = mctx_cur->get_swa()->build_input_k_idxs(ctx0, ubatch);
+         inp->self_v_idxs_swa = mctx_cur->get_swa()->build_input_v_idxs(ctx0, ubatch);
+ 
+-        inp->self_attn_mask_swa = build_attn_inp_attn_mask(ctx0, mctx_cur->get_swa(), ubatch, cparams);
++        inp->self_attn_mask_swa = build_attn_inp_attn_mask(ctx0, mctx_cur->get_swa(), ubatch, cparams, allow_compact);
+     }
+ 
+     inp->self_k_rot = mctx_cur->get_base()->get_k_rot();
+@@ -4659,7 +4715,7 @@ ggml_tensor * llm_graph_context::build_attn(
+     GGML_ASSERT(attn_mask.rows == nullptr);
+     ggml_tensor * bias_idxs = is_swa ? inp->self_rel_pos_swa : inp->self_rel_pos;
+ 
+-    return build_attn_iswa_impl(*this, inp_attn, wo, wo_b, q_cur, k_cur, v_cur, attn_mask.raw, nullptr,
++    return build_attn_iswa_impl(*this, inp_attn, wo, wo_b, q_cur, k_cur, v_cur, attn_mask,
+             sinks, nullptr, kq_scale, il, bias, bias_idxs);
+ }
+ 
+diff --git a/src/llama-graph.h b/src/llama-graph.h
+index 18cfac6..bfdec5c 100644
+--- a/src/llama-graph.h
++++ b/src/llama-graph.h
+@@ -399,10 +399,15 @@ struct llm_attn_mask {
+     ggml_tensor * raw  = nullptr;
+     ggml_tensor * rows = nullptr; // I32 [n_kv_rows, n_slices]
+     ggml_tensor * tree = nullptr; // I32, input of ggml_tree_mask if raw is expanded on the device
++    ggml_tensor * kv_pos = nullptr; // I32 [n_kv], cell position or -1: compact mask
++    ggml_tensor * q_pos  = nullptr; // I32 [n_tokens], query position
+     uint32_t      n_kv = 0;
+ 
+     // fill every token of a sequence with the mask row of its first token (dspark draft blocks)
+     bool block_uniform = false;
++
++    // this input was built by a graph that allows the compact mask
++    bool compact_allowed = false;
+ };
+ 
+ class llm_graph_input_attn_no_cache : public llm_graph_input_i {
+@@ -1395,7 +1400,10 @@ struct llm_graph_context {
+                   float   kq_scale,
+                     int   il,
+             ggml_tensor * k_scale = nullptr,
+-            ggml_tensor * v_scale = nullptr) const;
++            ggml_tensor * v_scale = nullptr,
++            ggml_tensor * kv_pos = nullptr,
++            ggml_tensor * q_pos = nullptr,
++                int32_t n_swa = 0) const;
+ 
+     llm_graph_input_attn_no_cache * build_attn_inp_no_cache() const;
+ 
+diff --git a/src/llama-kv-cache-iswa.cpp b/src/llama-kv-cache-iswa.cpp
+index 4feab9e..89cee9a 100644
+--- a/src/llama-kv-cache-iswa.cpp
++++ b/src/llama-kv-cache-iswa.cpp
+@@ -26,9 +26,11 @@ llama_kv_cache_iswa::llama_kv_cache_iswa(
+            llama_memory_t   mem_other,
+     const layer_filter_cb & filter,
+     const  layer_reuse_cb & reuse,
+-    const  layer_share_cb & share) :
++    const  layer_share_cb & share,
++                ggml_type   type_k_swa,
++                ggml_type   type_v_swa) :
+     llama_kv_cache_iswa(model, no_alloc, model.hparams, type_k, type_v, v_trans, offload, swa_full, unified,
+-            kv_size, n_seq_max, n_ubatch, mem_other, filter, reuse, share) {
++            kv_size, n_seq_max, n_ubatch, mem_other, filter, reuse, share, type_k_swa, type_v_swa) {
+ }
+ 
+ llama_kv_cache_iswa::llama_kv_cache_iswa(
+@@ -47,7 +49,9 @@ llama_kv_cache_iswa::llama_kv_cache_iswa(
+            llama_memory_t   mem_other,
+     const layer_filter_cb & filter,
+     const  layer_reuse_cb & reuse,
+-    const  layer_share_cb & share) : unified(unified) {
++    const  layer_share_cb & share,
++                ggml_type   type_k_swa,
++                ggml_type   type_v_swa) : unified(unified) {
+ 
+     // chain filters
+     const layer_filter_cb filter_base = [&](int32_t il) {
+@@ -99,8 +103,15 @@ llama_kv_cache_iswa::llama_kv_cache_iswa(
+ 
+     LLAMA_LOG_INFO("%s: creating     SWA KV cache, size = %u cells\n", __func__, size_swa);
+ 
++    if (type_k_swa == GGML_TYPE_COUNT) {
++        type_k_swa = type_k;
++    }
++    if (type_v_swa == GGML_TYPE_COUNT) {
++        type_v_swa = type_v;
++    }
++
+     kv_swa = std::make_unique<llama_kv_cache>(
+-            model, no_alloc, hparams, type_k, type_v,
++            model, no_alloc, hparams, type_k_swa, type_v_swa,
+             v_trans, offload, unified, size_swa, n_seq_max,
+             hparams.n_swa, hparams.swa_type, mem_other_swa, filter_swa, reuse, share);
+ }
+diff --git a/src/llama-kv-cache-iswa.h b/src/llama-kv-cache-iswa.h
+index 240b684..9548c8c 100644
+--- a/src/llama-kv-cache-iswa.h
++++ b/src/llama-kv-cache-iswa.h
+@@ -28,7 +28,9 @@ public:
+                llama_memory_t   mem_other,
+         const layer_filter_cb & filter,
+         const  layer_reuse_cb & reuse,
+-        const  layer_share_cb & share);
++        const  layer_share_cb & share,
++                    ggml_type   type_k_swa = GGML_TYPE_COUNT,
++                    ggml_type   type_v_swa = GGML_TYPE_COUNT);
+ 
+     llama_kv_cache_iswa(
+             const llama_model & model,
+@@ -46,7 +48,9 @@ public:
+                llama_memory_t   mem_other,
+         const layer_filter_cb & filter,
+         const  layer_reuse_cb & reuse,
+-        const  layer_share_cb & share);
++        const  layer_share_cb & share,
++                    ggml_type   type_k_swa = GGML_TYPE_COUNT,
++                    ggml_type   type_v_swa = GGML_TYPE_COUNT);
+ 
+     ~llama_kv_cache_iswa() = default;
+ 
+diff --git a/src/llama-kv-cache.cpp b/src/llama-kv-cache.cpp
+index 4d2fdc4..5f17bae 100644
+--- a/src/llama-kv-cache.cpp
++++ b/src/llama-kv-cache.cpp
+@@ -1402,6 +1402,12 @@ bool llama_kv_cache::use_tree_mask(const llama_ubatch & ubatch) const {
+         !hparams.use_alibi && (swa_type == LLAMA_SWA_TYPE_NONE || swa_type == LLAMA_SWA_TYPE_STANDARD);
+ }
+ 
++bool llama_kv_cache::can_use_compact_mask(const llama_ubatch & ubatch, bool flash_attn, bool causal_attn) const {
++    return flash_attn && causal_attn && !hparams.use_alibi && !ubatch.is_pos_2d() && ubatch.tree_parent == nullptr &&
++        n_stream == 1 && ubatch.n_seqs_unq == 1 && n_rot_k > 0 && n_rot_v > 0 &&
++        (swa_type == LLAMA_SWA_TYPE_NONE || swa_type == LLAMA_SWA_TYPE_STANDARD);
++}
++
+ int32_t llama_kv_cache::get_n_swa() const {
+     return swa_type == LLAMA_SWA_TYPE_NONE ? 0 : n_swa;
+ }
+@@ -2057,6 +2063,26 @@ static void set_input_attn_mask_impl(const args_set_input_attn_mask & args, T *
+ }
+ 
+ void llama_kv_cache::set_input_attn_mask(const llm_attn_mask & attn_mask, const llama_ubatch * ubatch, bool causal_attn) const {
++    // compact position mask: cell positions and query positions are compared in the attention kernel
++    if (attn_mask.kv_pos && attn_mask.kv_pos->buffer) {
++        GGML_ASSERT(attn_mask.kv_pos->type == GGML_TYPE_I32);
++        GGML_ASSERT(attn_mask.q_pos && attn_mask.q_pos->type == GGML_TYPE_I32);
++        GGML_ASSERT(ggml_backend_buffer_is_host(attn_mask.kv_pos->buffer));
++        GGML_ASSERT(ggml_backend_buffer_is_host(attn_mask.q_pos->buffer));
++        GGML_ASSERT(causal_attn && n_stream == 1);
++        GGML_ASSERT(ubatch->n_seqs_unq == 1);
++        GGML_ASSERT(ubatch->n_tokens == (uint32_t) attn_mask.q_pos->ne[0]);
++
++        int32_t * pos = (int32_t *) attn_mask.kv_pos->data;
++        v_cells[0].get_seq_pos(ubatch->seq_id[0][0], pos, (uint32_t) attn_mask.kv_pos->ne[0]);
++
++        int32_t * qp = (int32_t *) attn_mask.q_pos->data;
++        for (uint32_t i = 0; i < ubatch->n_tokens; ++i) {
++            qp[i] = ubatch->pos[i];
++        }
++        return;
++    }
++
+     // fill the cell rows of each slice
+     if (attn_mask.rows && attn_mask.rows->buffer) {
+         GGML_ASSERT(ggml_backend_buffer_is_host(attn_mask.rows->buffer));
+@@ -3389,6 +3415,10 @@ bool llama_kv_cache_context::use_tree_mask(const llama_ubatch & ubatch) const {
+     return kv->use_tree_mask(ubatch);
+ }
+ 
++bool llama_kv_cache_context::can_use_compact_mask(const llama_ubatch & ubatch, bool flash_attn, bool causal_attn) const {
++    return kv->can_use_compact_mask(ubatch, flash_attn, causal_attn);
++}
++
+ int32_t llama_kv_cache_context::get_n_swa() const {
+     return kv->get_n_swa();
+ }
+diff --git a/src/llama-kv-cache.h b/src/llama-kv-cache.h
+index 4b6f501..c714e56 100644
+--- a/src/llama-kv-cache.h
++++ b/src/llama-kv-cache.h
+@@ -196,6 +196,7 @@ public:
+     uint32_t get_n_kv(const slot_info & sinfo) const;
+ 
+     bool    use_tree_mask(const llama_ubatch & ubatch) const;
++    bool    can_use_compact_mask(const llama_ubatch & ubatch, bool flash_attn, bool causal_attn) const;
+     int32_t get_n_swa() const; // 0: no window
+ 
+     // attention over the cells of each sequence of the ubatch instead of the whole cache (see ggml_flash_attn_ext_rows)
+@@ -440,6 +441,7 @@ public:
+ 
+     // the mask of a draft tree can be expanded on the device, see ggml_tree_mask()
+     bool    use_tree_mask(const llama_ubatch & ubatch) const;
++    bool    can_use_compact_mask(const llama_ubatch & ubatch, bool flash_attn, bool causal_attn) const;
+     int32_t get_n_swa() const;
+     uint32_t get_n_kv_rows() const;
+ 
+diff --git a/src/llama-memory-hybrid-iswa.cpp b/src/llama-memory-hybrid-iswa.cpp
+index 569a09e..16a357e 100644
+--- a/src/llama-memory-hybrid-iswa.cpp
++++ b/src/llama-memory-hybrid-iswa.cpp
+@@ -29,7 +29,9 @@ llama_memory_hybrid_iswa::llama_memory_hybrid_iswa(
+                      bool   unified,
+                             /* layer filters */
+     const layer_filter_cb & filter_attn,
+-    const layer_filter_cb & filter_recr) :
++    const layer_filter_cb & filter_recr,
++                ggml_type   type_k_swa,
++                ggml_type   type_v_swa) :
+     hparams(model.hparams),
+     mem_attn(new llama_kv_cache_iswa(
+         model,
+@@ -48,7 +50,9 @@ llama_memory_hybrid_iswa::llama_memory_hybrid_iswa(
+             [&](int32_t il) { return !hparams.is_recr(il); }
+             : filter_attn,
+         nullptr,
+-        nullptr
++        nullptr,
++        type_k_swa,
++        type_v_swa
+     )),
+     mem_recr(new llama_memory_recurrent(
+         model,
+diff --git a/src/llama-memory-hybrid-iswa.h b/src/llama-memory-hybrid-iswa.h
+index 52c885a..e8cc30c 100644
+--- a/src/llama-memory-hybrid-iswa.h
++++ b/src/llama-memory-hybrid-iswa.h
+@@ -39,7 +39,9 @@ public:
+                      bool   unified,
+                             /* layer filters */
+     const layer_filter_cb & filter_attn = nullptr,
+-    const layer_filter_cb & filter_recr = nullptr);
++    const layer_filter_cb & filter_recr = nullptr,
++                ggml_type   type_k_swa = GGML_TYPE_COUNT,
++                ggml_type   type_v_swa = GGML_TYPE_COUNT);
+ 
+     ~llama_memory_hybrid_iswa() = default;
+ 
+diff --git a/src/llama-memory.h b/src/llama-memory.h
+index e9e5773..47de1d3 100644
+--- a/src/llama-memory.h
++++ b/src/llama-memory.h
+@@ -19,6 +19,8 @@ struct llama_memory_params {
+     // kv cache
+     ggml_type type_k;
+     ggml_type type_v;
++    ggml_type type_k_swa;
++    ggml_type type_v_swa;
+ 
+     // use full-size SWA cache
+     bool swa_full;
+diff --git a/src/llama-model.cpp b/src/llama-model.cpp
+index 74a1036..2a63fe1 100644
+--- a/src/llama-model.cpp
++++ b/src/llama-model.cpp
+@@ -2057,6 +2057,8 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
+     // create the backend buffers
+     // note: the buffers are owned by pimpl->ctxs_bufs, this is a raw-pointer view used to load the data
+     std::vector<std::pair<ggml_context *, std::vector<ggml_backend_buffer_t>>> ctx_bufs;
++    // set when any tensor lives directly in an mmap region (CPU-offloaded or lazy tensors)
++    bool has_mapped_host_tensor = false;
+     ctx_bufs.reserve(ml.ctx_map.size());
+ 
+     // reserve hint: each context creates one buffer per file, or more when its tensors are spread
+@@ -2095,8 +2097,17 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
+         // a lazy context is mapped whatever the load mode, but the memory-fit pass maps nothing
+         const bool is_lazy_mapped = ctx_key.lazy && !ml.no_alloc;
+ 
+-        if ((ml.use_mmap || is_lazy_mapped) && use_mmap_buffer && buffer_from_host_ptr_supported && is_default_buft) {
++        // When every repeating layer and the output layer are on GPU, only the small input-layer
++        // tensors remain on CPU. Allocate them normally so all mmap views can be released after load.
++        size_t ctx_bytes = 0;
++        for (ggml_tensor * t = ggml_get_first_tensor(ctx); t != nullptr; t = ggml_get_next_tensor(ctx, t)) {
++            ctx_bytes += ggml_nbytes(t);
++        }
++        const bool prefer_no_host_mapping = act_gpu_layers >= n_layer_all + 1 && !is_lazy_mapped && ctx_bytes <= 4ull*1024*1024*1024;
++
++        if (!prefer_no_host_mapping && (ml.use_mmap || is_lazy_mapped) && use_mmap_buffer && buffer_from_host_ptr_supported && is_default_buft) {
+             GGML_ASSERT(!ml.no_alloc);
++            has_mapped_host_tensor = true;
+             const size_t max_size = ggml_get_max_tensor_size(ctx);
+ 
+             for (uint32_t idx = 0; idx < ml.files.size(); idx++) {
+@@ -2207,9 +2218,15 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
+     }
+ 
+     if (use_mmap_buffer) {
+-        for (size_t idx = 0; idx < ml.mappings.size(); idx++) {
+-            pimpl->mapping_paths.emplace_back(ml.files.at(idx)->path());
+-            pimpl->mappings.emplace_back(std::move(ml.mappings[idx]));
++        if (has_mapped_host_tensor) {
++            for (size_t idx = 0; idx < ml.mappings.size(); idx++) {
++                pimpl->mapping_paths.emplace_back(ml.files.at(idx)->path());
++                pimpl->mappings.emplace_back(std::move(ml.mappings[idx]));
++            }
++        } else {
++            // every tensor was copied into a device buffer: the host mappings are no longer referenced
++            LLAMA_LOG_INFO("%s: releasing %zu mmap mappings, all tensors are in device buffers\n", __func__, ml.mappings.size());
++            ml.mappings.clear();
+         }
+     }
+ 
+@@ -3132,7 +3149,9 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params,
+             /* offload           */ cparams.offload_kqv,
+             /* unified           */ cparams.kv_unified,
+             /* filter_attn       */ std::move(layers.attn),
+-            /* filter_recr       */ std::move(layers.recr));
++            /* filter_recr       */ std::move(layers.recr),
++            /* attn_type_k_swa   */ params.type_k_swa,
++            /* attn_type_v_swa   */ params.type_v_swa);
+     }
+ 
+     if (layers.use_idx) {
+@@ -3215,7 +3234,9 @@ llama_memory_i * llama_model::create_memory_attn(const llama_memory_params & par
+                 layers.share ? llama_get_memory(cparams.ctx_other) : nullptr,
+                 filter,
+                 layers.reuse,
+-                layers.share);
++                layers.share,
++                params.type_k_swa,
++                params.type_v_swa);
+     }
+ 
+     GGML_ASSERT(!hparams.is_swa_any());

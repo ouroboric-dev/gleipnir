@@ -1,0 +1,28 @@
+diff --git a/src/llama-kv-cache.cpp b/src/llama-kv-cache.cpp
+index d00a6d7..8a60e04 100644
+--- a/src/llama-kv-cache.cpp
++++ b/src/llama-kv-cache.cpp
+@@ -1431,6 +1431,23 @@ bool llama_kv_cache::can_use_compact_mask(const llama_ubatch & ubatch, bool flas
+     if (!flash_attn || !causal_attn || hparams.use_alibi || ubatch.is_pos_2d() || ubatch.tree_parent != nullptr) {
+         return false;
+     }
++    if (layers.empty()) {
++        return false;
++    }
++    // Only the fused CUDA smallops attention kernel reads packed compact masks,
++    // and it only supports device-resident Q8_0/Q4_1 KV caches. Any host-memory
++    // KV layer (e.g. partial -ngl or -nkvo) or unsupported KV type (e.g. -ctk f16)
++    // must keep the dense F16 mask.
++    for (const auto & layer : layers) {
++        if (!layer.k || !layer.v || !layer.k->buffer || !layer.v->buffer ||
++                ggml_backend_buffer_is_host(layer.k->buffer) || ggml_backend_buffer_is_host(layer.v->buffer)) {
++            return false;
++        }
++        if ((layer.k->type != GGML_TYPE_Q8_0 && layer.k->type != GGML_TYPE_Q4_1) ||
++            (layer.v->type != GGML_TYPE_Q8_0 && layer.v->type != GGML_TYPE_Q4_1)) {
++            return false;
++        }
++    }
+     if (n_stream != 1 || n_rot_k <= 0 || n_rot_v <= 0 ||
+         (swa_type != LLAMA_SWA_TYPE_NONE && swa_type != LLAMA_SWA_TYPE_STANDARD)) {
+         return false;
