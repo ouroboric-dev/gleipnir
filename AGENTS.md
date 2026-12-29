@@ -15,6 +15,9 @@ This file only adds rules for this repo.
   each adapter's driver (agent adapters spec §3.1).
 - Architecture: `docs/architecture.md`.
 
+- Tasks: work starts with a tracker item. The lifecycle is in the umbrella's `docs/2-engineering/task-tracker.md`;
+  file and claim items with the `write-task` skill, through `scripts/beads.sh`.
+
 ## Standards
 
 This repo obeys these standards, merged from the top down. A lower one may add or tighten, never loosen.

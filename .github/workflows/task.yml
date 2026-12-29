@@ -1,0 +1,22 @@
+# The base CI: the required check "task". It checks the form of the pull request title only: it must
+# hold a task id such as ou-e7q.1. It does not look the id up in the tracker. Written by
+# ouroboric/scripts/add-ci.sh.
+name: task
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+permissions:
+  contents: read
+jobs:
+  task:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: title carries a task id
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          if ! grep -Eq 'ou-[a-z0-9]{3,8}(\.[0-9]+)*' <<<"$PR_TITLE"; then
+            echo "The pull request title holds no task id such as ou-e7q.1." >&2
+            exit 1
+          fi
