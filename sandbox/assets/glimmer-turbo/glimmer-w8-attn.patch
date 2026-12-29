@@ -1,0 +1,41 @@
+diff --git a/ggml/src/ggml-cuda/smallops.cu b/ggml/src/ggml-cuda/smallops.cu
+index be8f2af..a15ca7d 100644
+--- a/ggml/src/ggml-cuda/smallops.cu
++++ b/ggml/src/ggml-cuda/smallops.cu
+@@ -344,7 +344,13 @@ static int so_fuse_attn(ggml_backend_cuda_context & ctx, const ggml_cgraph * cgr
+     const cudaStream_t stream = ctx.stream();
+     const int n_rows    = qkv.n_rows;
+     const int n_batches = K->ne[1]/SO_NB;
+-    const int n_groups  = (n_rows + SO_W - 1)/SO_W;
++    // Long-context: 8 query rows per block halve K/V loads/unpack when the old schedule filled 160
++    // blocks (n_chunks kept from SO_W=4; per-row arithmetic unchanged -> bit-identical). Short and
++    // SWA regimes keep W=4 where W=8 would use only half the SMs.
++    const int  ref_groups = 2*((n_rows + SO_W - 1)/SO_W);
++    const bool attn_w8 = n_rows % 8 == 0 && n_batches >= 120 && ref_groups*n_batches >= 480;
++    const int  attn_w  = attn_w8 ? 8 : SO_W;
++    const int n_groups  = (n_rows + attn_w - 1)/attn_w;
+     const int n_chunks  = so_attn_chunks(n_rows, n_batches);
+     const int n_heads   = 2*SO_HEADS*n_rows;
+     const int n_vec     = (2*SO_HEADS + 4)*n_rows;
+@@ -363,10 +369,17 @@ static int so_fuse_attn(ggml_backend_cuda_context & ctx, const ggml_cgraph * cgr
+         query.ptr, (char *) qkv.k_set->data, (char *) qkv.v_set->data,
+         (const int64_t *) qkv.k_set->src[1]->data, (const int64_t *) qkv.v_set->src[1]->data, rope, qkv.eps, n_vec);
+ 
+-    const ggml_cuda_kernel_launch_params params_a(dim3(n_chunks, n_groups, 2), dim3(32*SO_W, 1, 1), 0, stream);
+-    ggml_cuda_kernel_launch(smallops_attn<SO_W>, params_a,
+-        query.ptr, (const char *) K->data, (const char *) V->data, (const half *) mask->data, mask_stride,
+-        parts.ptr, meta.ptr, n_rows, n_batches, scale);
++    if (attn_w8) {
++        const ggml_cuda_kernel_launch_params params_a(dim3(n_chunks, n_groups, 2), dim3(32*8, 1, 1), 0, stream);
++        ggml_cuda_kernel_launch(smallops_attn<8>, params_a,
++            query.ptr, (const char *) K->data, (const char *) V->data, (const half *) mask->data, mask_stride,
++            parts.ptr, meta.ptr, n_rows, n_batches, scale);
++    } else {
++        const ggml_cuda_kernel_launch_params params_a(dim3(n_chunks, n_groups, 2), dim3(32*SO_W, 1, 1), 0, stream);
++        ggml_cuda_kernel_launch(smallops_attn<SO_W>, params_a,
++            query.ptr, (const char *) K->data, (const char *) V->data, (const half *) mask->data, mask_stride,
++            parts.ptr, meta.ptr, n_rows, n_batches, scale);
++    }
+ 
+     ggml_cuda_u4_plan plan;
+     if (m.gate && so_plan_weights(cgraph, m.last, m.out, plan) && plan.nu == SO_HEADS) {

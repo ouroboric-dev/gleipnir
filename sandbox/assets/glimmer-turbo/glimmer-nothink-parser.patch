@@ -1,0 +1,32 @@
+diff --git a/common/parsers/muse-glimmer.cpp b/common/parsers/muse-glimmer.cpp
+--- a/common/parsers/muse-glimmer.cpp
++++ b/common/parsers/muse-glimmer.cpp
+@@ -13,6 +13,12 @@
+ 
+     data.prompt            = common_chat_template_direct_apply_impl(tmpl, inputs);
+     data.generation_prompt = "<|start|>assistant";
++    static const std::string no_think_gen = "<|start|>assistant to=user<|message|>";
++    const std::string prompt_str = data.prompt.str();
++    if (prompt_str.size() >= no_think_gen.size() &&
++        prompt_str.compare(prompt_str.size() - no_think_gen.size(), no_think_gen.size(), no_think_gen) == 0) {
++        data.generation_prompt = no_think_gen;
++    }
+     data.format            = COMMON_CHAT_FORMAT_PEG_NATIVE;
+     data.supports_thinking = true;
+ 
+diff --git a/common/parsers/muse-spark.cpp b/common/parsers/muse-spark.cpp
+--- a/common/parsers/muse-spark.cpp
++++ b/common/parsers/muse-spark.cpp
+@@ -16,6 +16,12 @@
+ 
+     data.prompt            = common_chat_template_direct_apply_impl(tmpl, inputs);
+     data.generation_prompt = "<|start|>assistant";
++    static const std::string no_think_gen = "<|start|>assistant to=user<|message|>";
++    const std::string prompt_str = data.prompt.str();
++    if (prompt_str.size() >= no_think_gen.size() &&
++        prompt_str.compare(prompt_str.size() - no_think_gen.size(), no_think_gen.size(), no_think_gen) == 0) {
++        data.generation_prompt = no_think_gen;
++    }
+     data.format            = COMMON_CHAT_FORMAT_PEG_NATIVE;
+     data.supports_thinking = true;
+ 

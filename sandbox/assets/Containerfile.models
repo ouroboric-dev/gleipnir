@@ -1,19 +1,21 @@
 # The model server's image (local-models spec §3.4): llama-server in router mode, and ygg-modelgate in front of it.
 # Three stages:
-#   llama   llama-server from ggml-org/llama.cpp at LLAMA_CPP_COMMIT, with CUDA for CUDA_ARCH (default 89)
+#   llama   llama-server from ggml-org/llama.cpp at LLAMA_CPP_COMMIT with the vendored glimmer-turbo
+#           patches (assets/glimmer-turbo) applied, with CUDA for CUDA_ARCH (default 89)
 #   gate    ygg-modelgate from modelgate/main.go: the standard library only
 #   (last)  the CUDA runtime, both programs and the entrypoint, which starts both and exits when either exits
 # Every base is pinned by digest here (the digest of its multi-arch index). The driver (BuildModels) pulls them with
 # the isolated registry auth and builds with --pull=never. The tag is a hash of this file, the entrypoint, the
 # gate's source, and CUDA_ARCH when it is not 89, so a new pin here is a new image.
 # The image is built on the host that runs it (ygg models build), so the CPU code is native to that host.
+# Its tag also hashes the vendored patches (sandbox/models.go).
 ARG CUDA_DEVEL_IMAGE=docker.io/nvidia/cuda:12.9.1-devel-ubuntu22.04@sha256:bd4e2680a261c212f1e2fea241606f71497dc67a417f73175d794ec8212b5ba8
 ARG CUDA_RUNTIME_IMAGE=docker.io/nvidia/cuda:12.9.1-runtime-ubuntu22.04@sha256:d90541b92124899904e0860a4ac1955606b3bc45ad6cc9dab16567fd1111e326
 ARG GO_IMAGE=docker.io/library/golang:1.26.12-bookworm@sha256:3b99e9aac875be108f84977411858dff8155b1ee26f154a4c025139f7b3353ff
 
 FROM ${CUDA_DEVEL_IMAGE} AS llama
 ARG CUDA_ARCH=89
-ARG LLAMA_CPP_COMMIT=9835ebd03ce75497e8c6ab04397d1ef4a5c47ebe
+ARG LLAMA_CPP_COMMIT=e922afc6eaafefa3aafe1ef5a806643171b46841
 # BUILD_JOBS is the number of compile jobs; empty uses every core. It never reaches the image, so it is not in the tag.
 ARG BUILD_JOBS=
 RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates cmake build-essential \
@@ -23,10 +25,18 @@ RUN git init -q /src/llama.cpp && cd /src/llama.cpp \
  && git fetch -q --depth 1 https://github.com/ggml-org/llama.cpp "${LLAMA_CPP_COMMIT}" \
  && git checkout -q --detach FETCH_HEAD \
  && test "$(git rev-parse HEAD)" = "${LLAMA_CPP_COMMIT}"
+# The vendored glimmer-turbo patches, in the fork's install order: they apply to LLAMA_CPP_COMMIT only, and a
+# patch that no longer applies fails this step. The set is part of the image tag (sandbox/models.go).
+COPY glimmer-turbo/ /patches/
+RUN for p in glimmer-turbo.patch glimmer-w8-attn.patch glimmer-v030-longctx.patch glimmer-nothink-parser.patch \
+        glimmer-v040-1m-concurrency-sm86.patch glimmer-v041-compact-mask-guards.patch glimmer-dio-q4u.patch \
+        glimmer-sm89-4090.patch glimmer-opt2-4090.patch glimmer-q4u-unsloth.patch glimmer-opt3-prefill-4090.patch; \
+    do git -C /src/llama.cpp apply --whitespace=nowarn /patches/$p; done
 # No web UI (neither built nor downloaded) and no HTTPS client: the server serves the gate only. The linker flag is
 # upstream's (.devops/cuda.Dockerfile): libcuda comes from the host's driver at run time, not from this image.
 RUN cd /src/llama.cpp \
  && cmake -B build -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=${CUDA_ARCH} \
+       -DGGML_CUDA_FA_QUANTS="f16-f16;bf16-bf16;q8_0-q8_0;q4_1-q4_1;q4_0-q4_0" \
       -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF -DLLAMA_OPENSSL=OFF \
       -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF \
       -DCMAKE_EXE_LINKER_FLAGS=-Wl,--allow-shlib-undefined \
@@ -49,4 +59,9 @@ RUN chmod 0755 /usr/local/bin/ygg-models-entrypoint /usr/local/bin/ygg-modelgate
  && mkdir -p /models /etc/ygg-models
 ENV PATH=/opt/llama/bin:$PATH \
     LD_LIBRARY_PATH=/opt/llama/lib:$LD_LIBRARY_PATH
+# The glimmer-turbo drafting defaults; other models ignore them (their fast paths are Glimmer-only).
+ENV SPEC_TREE_N=32 \
+    SPEC_TREE_GROW=0.01,0.03,0.06 \
+    LLAMA_Q4U=force \
+    GLIMMER_MASK_FREE=1
 ENTRYPOINT ["/usr/local/bin/ygg-models-entrypoint"]

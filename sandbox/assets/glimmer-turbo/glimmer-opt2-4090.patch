@@ -1,0 +1,395 @@
+diff --git a/ggml/src/ggml-cuda/dflash2-fuse.cu b/ggml/src/ggml-cuda/dflash2-fuse.cu
+index 68d0c8b9f..9e88b42ae 100644
+--- a/ggml/src/ggml-cuda/dflash2-fuse.cu
++++ b/ggml/src/ggml-cuda/dflash2-fuse.cu
+@@ -235,7 +235,7 @@ static int d2_fuse_norm(ggml_backend_cuda_context & ctx, const ggml_cgraph * g,
+     const ggml_tensor * conv = g->nodes[i]->op == GGML_OP_DFLASH2_CONV ? g->nodes[i] : nullptr;
+     const int in = conv ? i + 1 : i;
+     const int64_t n = g->nodes[i]->ne[0];
+-    const ggml_tensor * w = n % 64 == 0 && n >= 1024 && n <= 8192 && ggml_nrows(g->nodes[i]) <= 16 ? d2_norm_weight(g, in, n) : nullptr;
++    const ggml_tensor * w = n % 64 == 0 && n >= 1024 && n <= 8192 && ggml_nrows(g->nodes[i]) <= 64 ? d2_norm_weight(g, in, n) : nullptr;
+     if (!w) {
+         return 0;
+     }
+diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
+index d90ac4a18..c1a17b370 100644
+--- a/ggml/src/ggml-cuda/ggml-cuda.cu
++++ b/ggml/src/ggml-cuda/ggml-cuda.cu
+@@ -902,17 +902,22 @@ ggml_backend_cuda_context::ggml_backend_cuda_context(int device) :
+ 
+ #ifdef USE_CUDA_GRAPH
+ ggml_cuda_graph * ggml_backend_cuda_context::cuda_graph(const void * first_node_ptr, int64_t time_now) {
+-    // Give all cached graphs 10s to be reused after an idle period, without updating each graph.
+-    if (!cuda_graphs.empty() && time_now - last_graph_use_time >= 10'000'000) {
+-        next_graph_eviction_time = time_now + 10'000'000;
++    static const int64_t evict_us = [] {
++        const char * e = getenv("GGML_CUDA_GRAPH_EVICT_SEC");
++        const int64_t sec = (e && e[0]) ? std::max<int64_t>(5, atoi(e)) : 600;
++        return sec * 1'000'000;
++    }();
++    // Give all cached graphs evict_us to be reused after an idle period, without updating each graph.
++    if (!cuda_graphs.empty() && time_now - last_graph_use_time >= evict_us) {
++        next_graph_eviction_time = time_now + evict_us;
+     }
+     last_graph_use_time = time_now;
+ 
+-    // Sweep every 5s during active use, evicting graphs unused for at least 10s.
++    // Sweep periodically during active use, evicting graphs unused for at least evict_us.
+     if (time_now >= next_graph_eviction_time) {
+-        next_graph_eviction_time = time_now + 5'000'000;
++        next_graph_eviction_time = time_now + std::min<int64_t>(evict_us / 2, 30'000'000);
+         for (auto it = cuda_graphs.begin(); it != cuda_graphs.end(); ) {
+-            if (it->first != first_node_ptr && time_now - it->second->last_used_time >= 10'000'000) {
++            if (it->first != first_node_ptr && time_now - it->second->last_used_time >= evict_us) {
+                 it = cuda_graphs.erase(it);
+             } else {
+                 ++it;
+diff --git a/ggml/src/ggml-cuda/u4.cu b/ggml/src/ggml-cuda/u4.cu
+index 00169c52e..4f7060b4b 100644
+--- a/ggml/src/ggml-cuda/u4.cu
++++ b/ggml/src/ggml-cuda/u4.cu
+@@ -433,6 +433,9 @@ static u4_kernel<3> u4_select_sm89_p3(const int ncol, const bool swiglu, const b
+ template <int P>
+ static u4_kernel<P> u4_select(const ggml_cuda_u4_plan & plan) {
+     if (plan.mats.n_units) {
++        if (plan.ncol > 16) {
++            return u4_get_kernel<P, 4, 4, 4, 1, true, false, false, true>();
++        }
+         return u4_get_kernel<P, 2, 4, 4, 1, true, false, false, true>();
+     }
+     if constexpr (P == 3) {
+@@ -504,7 +507,7 @@ static void u4_set_x(ggml_cuda_u4_plan & plan, const ggml_tensor * x) {
+     plan.x    = x;
+     plan.nu   = x->ne[0]/256;
+     plan.ncol = ggml_nrows(x);
+-    plan.ncg  = plan.mats.n_units ? 2 : u4_ncg(plan.ncol, plan.swiglu, plan.lora_a != nullptr);
++    plan.ncg  = plan.mats.n_units ? (plan.ncol > 16 ? 4 : 2) : u4_ncg(plan.ncol, plan.swiglu, plan.lora_a != nullptr);
+ }
+ 
+ static int u4_groups(const ggml_cuda_u4_plan & plan) { // groups of 8 columns in all sets
+@@ -586,7 +589,7 @@ void ggml_cuda_u4_mul_vec(cudaStream_t stream, const ggml_tensor * w, const floa
+ }
+ 
+ void ggml_cuda_u4_mul_mat_part(ggml_backend_cuda_context & ctx, ggml_tensor * dst, const uint32_t units, const u4_row * rows, const float * coef, u4_max * maxima) {
+-    GGML_ASSERT(ggml_nrows(dst) <= 16);
++    GGML_ASSERT(ggml_nrows(dst) <= 64);
+     ggml_cuda_u4_plan plan;
+     u4_add(plan.mats, dst, dst);
+     plan.mats.maxima = maxima;
+diff --git a/src/llama-context.cpp b/src/llama-context.cpp
+index 16c4ab61f..a52591573 100644
+--- a/src/llama-context.cpp
++++ b/src/llama-context.cpp
+@@ -2778,7 +2778,8 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
+         ~slot_guard() { if (ctx) { ctx->sched_slot_swap(i); } }
+     } slot = { nullptr, 0 };
+     const bool is_tree = n_tokens_all > 1 && batch_inp.tokens[1].tree_parent >= 0;
+-    if (has_embd_row ? (ggml_loopopt() & 4) : is_tree && (ggml_loopopt() & 8) && !cparams.pipeline_parallel) {
++    const bool is_draft = cparams.ctx_other != nullptr && n_tokens_all > 1 && n_tokens_all <= 64 && n_tokens_all % 8 == 0;
++    if (has_embd_row ? (ggml_loopopt() & 4) : (is_tree || is_draft) && (ggml_loopopt() & 8) && !cparams.pipeline_parallel) {
+         const bool own = (ggml_loopopt() & 8) && n_tokens_all <= 64 && n_tokens_all % 8 == 0;
+         slot.i   = sched_slot_get((has_embd_row ? 1 << 16 : 0) + (own ? n_tokens_all : 0));
+         slot.ctx = this;
+diff --git a/src/llama-kv-cache.cpp b/src/llama-kv-cache.cpp
+index 8a60e04c8..2637865f4 100644
+--- a/src/llama-kv-cache.cpp
++++ b/src/llama-kv-cache.cpp
+@@ -1401,18 +1401,43 @@ uint32_t llama_kv_cache::get_stream(llama_seq_id seq_id) const {
+     return seq_to_stream[seq_id];
+ }
+ 
++static uint32_t glimmer_kv_pad(uint32_t used, uint32_t cells_size) {
++    static const int mode = [] {
++        const char * e = getenv("GLIMMER_KV_PAD");
++        return (e && e[0]) ? atoi(e) : 1;
++    }();
++    if (mode <= 0 || !(ggml_loopopt() & 16)) {
++        return (ggml_loopopt() & 16) && used > 4096 ? 512u : 256u;
++    }
++    if (mode >= 256) {
++        return (uint32_t) GGML_PAD(mode, 256);
++    }
++    // Small caches (e.g. DFlash-2 draft KV <= 4096 cells where dflash2-attn caps k->ne[1] <= 4096)
++    if (cells_size <= 4096) {
++        return 1024u;
++    }
++    if (used <= 2048) {
++        return 512u;
++    }
++    if (used <= 16384) {
++        return 1024u;
++    }
++    if (used <= 32768) {
++        return 2048u;
++    }
++    return 4096u;
++}
++
+ uint32_t llama_kv_cache::get_n_kv(const slot_info & sinfo) const {
+     uint32_t result = 0;
+ 
+     // pad the n_kv value so that the graph remains constant across batches and can be reused
+     // note: this also helps some backends with performance (f.ex https://github.com/ggml-org/llama.cpp/pull/16812#issuecomment-3455112220)
+     // a long context grows in larger steps: each one costs a new graph for every batch shape
+-    const uint32_t n_pad_min = 256;
+-
+     for (uint32_t s = 0; s < sinfo.n_stream(); ++s) {
+         const auto & cells = v_cells[sinfo.strm[s]];
+ 
+-        const uint32_t n_pad = (ggml_loopopt() & 16) && cells.used_max_p1() > 4096 ? 512 : n_pad_min;
++        const uint32_t n_pad = glimmer_kv_pad(cells.used_max_p1(), cells.size());
+ 
+         result = std::max(std::min(cells.size(), std::max(n_pad, GGML_PAD(cells.used_max_p1(), n_pad))), result);
+     }
+@@ -1557,8 +1582,6 @@ uint32_t llama_kv_cache::get_n_kv_rows(const llama_ubatch & ubatch) const {
+ 
+     const auto & cells = v_cells[0];
+ 
+-    const uint32_t n_pad_cur = 256;
+-
+     uint32_t n_max = 0;
+ 
+     const auto slices = get_kv_rows_slices(ubatch, n_slices, n_swa, swa_type);
+@@ -1573,6 +1596,8 @@ uint32_t llama_kv_cache::get_n_kv_rows(const llama_ubatch & ubatch) const {
+         n_max = std::max(n_max, std::min(n, cells.used_max_p1()));
+     }
+ 
++    const uint32_t n_pad_cur = glimmer_kv_pad(n_max, get_size());
++
+     // pad like n_kv so that the graph can be reused
+     // never 0, it means that kv_rows are not used (f.ex. the sequences have no cells yet in a cache that shares the cells of another one)
+     return std::min(std::max(n_pad_cur, GGML_PAD(n_max, n_pad_cur)), get_size());
+diff --git a/src/llama-model-loader.cpp b/src/llama-model-loader.cpp
+index 018d45207..11698a48d 100644
+--- a/src/llama-model-loader.cpp
++++ b/src/llama-model-loader.cpp
+@@ -1228,6 +1228,22 @@ static bool q4u_force() {
+     return env != nullptr && (strcmp(env, "force") == 0 || strcmp(env, "2") == 0);
+ }
+ 
++// GLIMMER_DFLASH_CONV_Q: load-time quantization for BF16 DFlash-2 conv_proj weights
++// values: "q8_0" (default, 0.54% rel err, -104 MB), "q4u" (-164 MB), "0"/"bf16"/"off" (disabled)
++static ggml_type dflash_conv_quant_type() {
++    static const ggml_type t = [] {
++        const char * env = getenv("GLIMMER_DFLASH_CONV_Q");
++        if (!env || !env[0] || strcmp(env, "1") == 0 || strcmp(env, "q8_0") == 0 || strcmp(env, "q8") == 0) {
++            return GGML_TYPE_Q8_0;
++        }
++        if (strcmp(env, "q4u") == 0 || strcmp(env, "q4_u") == 0 || strcmp(env, "q4") == 0) {
++            return GGML_TYPE_Q4_U;
++        }
++        return GGML_TYPE_BF16;
++    }();
++    return t;
++}
++
+ struct ggml_tensor * llama_model_loader::create_tensor(
+         const llama_hparams & hparams, const buft_list_t * buft_list_cpu, const buft_list_t * buft_list_input, const buft_list_t * buft_list_output,
+         const buft_list_t * buft_list_layer, const LLM_TN_IMPL & tn, const std::initializer_list<int64_t> & ne, int flags) {
+@@ -1507,6 +1523,21 @@ struct ggml_tensor * llama_model_loader::create_tensor(
+             }
+         }
+ 
++        // Load-time quantization of BF16 DFlash-2 conv_proj matrices (221.5 MB -> 117.7 MB Q8_0 or 57.5 MB Q4_U)
++        const ggml_type conv_qt = dflash_conv_quant_type();
++        if (conv_qt != GGML_TYPE_BF16 && t_meta->type == GGML_TYPE_BF16 && op == GGML_OP_MUL_MAT && !no_alloc && !files.empty() && !scale_meta &&
++                strstr(t_meta->name, "conv_proj.weight") != nullptr && t_meta->ne[0] % 256 == 0 && t_meta->ne[1] % 16 == 0 &&
++                buft_dev && ggml_backend_dev_type(buft_dev) == GGML_BACKEND_DEVICE_TYPE_GPU && buft == ggml_backend_dev_buffer_type(buft_dev)) {
++            ggml_tensor t_conv = *t_meta;
++            t_conv.type  = conv_qt;
++            t_conv.nb[0] = ggml_type_size(conv_qt);
++            t_conv.nb[1] = ggml_row_size(conv_qt, t_conv.ne[0]);
++            t_conv.nb[2] = t_conv.nb[3] = t_conv.nb[1]*t_conv.ne[1];
++            if (weight_buft_supported(hparams, &t_conv, nullptr, op, buft, buft_dev)) {
++                *t_meta = t_conv;
++            }
++        }
++
+         return buft;
+     };
+ 
+@@ -1990,6 +2021,27 @@ bool llama_model_loader::load_all_data(
+                 continue;
+             }
+ 
++            if (weight->tensor->type == GGML_TYPE_BF16 && (cur->type == GGML_TYPE_Q8_0 || cur->type == GGML_TYPE_Q4_U)) {
++                if (cur->type == GGML_TYPE_Q8_0) {
++                    const int64_t n_blocks32 = ggml_nelements(cur)/32;
++                    std::vector<uint8_t> tmp(n_size);
++                    q8_0_from_bf16((const uint16_t *) data, n_blocks32, tmp.data());
++                    ggml_backend_tensor_set(cur, tmp.data(), 0, n_size);
++                } else {
++                    const int64_t nu       = cur->ne[0]/256;
++                    const int64_t n_groups = cur->ne[1]/16;
++                    const size_t  nt       = (size_t) n_groups*nu*16;
++                    std::vector<uint8_t> tmp(nt*133);
++                    q4u_from_bf16((const uint16_t *) data, nu, n_groups, (uint32_t *) tmp.data(), (uint32_t *) (tmp.data() + nt*128), tmp.data() + nt*132);
++                    ggml_backend_tensor_set(cur, tmp.data(),          0,      nt*128);
++                    ggml_backend_tensor_set(cur, tmp.data() + nt*128, nt*128, nt*4);
++                    ggml_backend_tensor_set(cur, tmp.data() + nt*132, nt*132, nt);
++                }
++                n_q4u_loaded++;
++                size_done += n_size;
++                continue;
++            }
++
+             GGML_ASSERT(buf_mmap || cur->data); // either we have a buffer to allocate the tensor in, or it is already allocated
+             if (buf_mmap && cur->data == nullptr) {
+                 ggml_backend_tensor_alloc(buf_mmap, cur, data);
+@@ -2080,6 +2132,43 @@ bool llama_model_loader::load_all_data(
+                     }
+                 }
+                 n_q4u_loaded++;
++            } else if (weight->tensor->type == GGML_TYPE_BF16 && (cur->type == GGML_TYPE_Q8_0 || cur->type == GGML_TYPE_Q4_U)) {
++                const size_t src_bytes   = ggml_nbytes(weight->tensor);
++                const size_t align       = file->read_alignment();
++                const size_t aligned_off = weight->offs & ~(align - 1);
++                const size_t pad         = weight->offs - aligned_off;
++                const size_t read_size   = (pad + src_bytes + align - 1) & ~(align - 1);
++                const size_t buf_size    = read_size + align - 1;
++
++                const size_t read_buf_size = read_buf ? ggml_backend_buffer_get_size(read_buf.get()) : 0;
++                if (!read_buf || read_buf_size < buf_size) {
++                    read_buf.reset();
++                    read_buf.reset(ggml_backend_buft_alloc_buffer(ggml_backend_cpu_buffer_type(), buf_size));
++                    if (!read_buf) {
++                        throw std::runtime_error(format("failed to allocate a %zu-byte conv_proj staging buffer", buf_size));
++                    }
++                }
++                uint8_t * read_dst = (uint8_t *) GGML_PAD((uintptr_t) ggml_backend_buffer_get_base(read_buf.get()), align);
++                file->seek(aligned_off, SEEK_SET);
++                file->read_raw_unsafe(read_dst, read_size);
++                const uint16_t * src_bf16 = (const uint16_t *) (read_dst + pad);
++
++                if (cur->type == GGML_TYPE_Q8_0) {
++                    const int64_t n_blocks32 = ggml_nelements(cur)/32;
++                    std::vector<uint8_t> tmp(n_size);
++                    q8_0_from_bf16(src_bf16, n_blocks32, tmp.data());
++                    ggml_backend_tensor_set(cur, tmp.data(), 0, n_size);
++                } else {
++                    const int64_t nu       = cur->ne[0]/256;
++                    const int64_t n_groups = cur->ne[1]/16;
++                    const size_t  nt       = (size_t) n_groups*nu*16;
++                    std::vector<uint8_t> tmp(nt*133);
++                    q4u_from_bf16(src_bf16, nu, n_groups, (uint32_t *) tmp.data(), (uint32_t *) (tmp.data() + nt*128), tmp.data() + nt*132);
++                    ggml_backend_tensor_set(cur, tmp.data(),          0,      nt*128);
++                    ggml_backend_tensor_set(cur, tmp.data() + nt*128, nt*128, nt*4);
++                    ggml_backend_tensor_set(cur, tmp.data() + nt*132, nt*132, nt);
++                }
++                n_q4u_loaded++;
+             } else {
+                 // If upload_backend is valid load the tensor in chunks to pinned memory and upload the buffers asynchronously to the GPU.
+                 if (upload_backend) {
+diff --git a/src/llama-q4u.h b/src/llama-q4u.h
+index 960ef5325..a09f06c82 100644
+--- a/src/llama-q4u.h
++++ b/src/llama-q4u.h
+@@ -6,6 +6,7 @@
+ 
+ #include <algorithm>
+ #include <atomic>
++#include <cmath>
+ #include <cstdint>
+ #include <cstring>
+ #include <functional>
+@@ -83,3 +84,80 @@ static inline bool q4u_from_q4k_checked(const uint8_t * data, int64_t nu, int64_
+ static inline void q4u_from_q4k(const uint8_t * data, int64_t nu, int64_t n_groups, uint32_t * xq, uint32_t * xd, uint8_t * xm) {
+     (void) q4u_from_q4k_checked(data, nu, n_groups, xq, xd, xm);
+ }
++
++static inline float q4u_bf16_to_f32(uint16_t u) {
++    uint32_t v = (uint32_t) u << 16;
++    float f;
++    memcpy(&f, &v, sizeof(f));
++    return f;
++}
++
++// Quantize BF16 tensor [n_blocks32 * 32] into Q8_0 (34 bytes per 32-element block)
++static inline void q8_0_from_bf16(const uint16_t * src, int64_t n_blocks32, uint8_t * dst) {
++    constexpr int64_t chunk = 4096;
++    q4u_parallel_for((n_blocks32 + chunk - 1)/chunk, [&](int64_t c) {
++        const int64_t b0 = c*chunk;
++        const int64_t b1 = std::min(n_blocks32, b0 + chunk);
++        for (int64_t b = b0; b < b1; ++b) {
++            const uint16_t * s = src + b*32;
++            float vals[32];
++            float amax = 0.0f;
++            for (int k = 0; k < 32; ++k) {
++                vals[k] = q4u_bf16_to_f32(s[k]);
++                amax = std::max(amax, std::fabs(vals[k]));
++            }
++            const float d  = amax / 127.0f;
++            const float id = d != 0.0f ? 1.0f / d : 0.0f;
++            const ggml_fp16_t d16 = ggml_fp32_to_fp16(d);
++            uint8_t * out = dst + b*34;
++            memcpy(out, &d16, sizeof(d16));
++            int8_t * qs = (int8_t *) (out + 2);
++            for (int k = 0; k < 32; ++k) {
++                int q = (int) lrintf(vals[k] * id);
++                qs[k] = (int8_t) std::clamp(q, -127, 127);
++            }
++        }
++    });
++}
++
++// Quantize BF16 matrix [nu*256, n_groups*16] into GGML_TYPE_Q4_U (asymmetric per-256 block, m=1)
++static inline void q4u_from_bf16(const uint16_t * src, int64_t nu, int64_t n_groups, uint32_t * xq, uint32_t * xd, uint8_t * xm) {
++    q4u_parallel_for(n_groups, [&](int64_t ig) {
++        uint8_t qbytes[128];
++        for (int64_t i = 0; i < 16*nu; ++i) {
++            const int64_t r = i/nu, u = i%nu;
++            const uint16_t * b = src + (ig*16*nu + i)*256;
++            float vals[256];
++            float mn = q4u_bf16_to_f32(b[0]);
++            float mx = mn;
++            vals[0] = mn;
++            for (int k = 1; k < 256; ++k) {
++                const float v = q4u_bf16_to_f32(b[k]);
++                vals[k] = v;
++                if (v < mn) mn = v;
++                if (v > mx) mx = v;
++            }
++            const float d  = (mx > mn) ? (mx - mn) / 15.0f : 0.0f;
++            const float id = (d != 0.0f) ? 1.0f / d : 0.0f;
++            const ggml_fp16_t d16    = ggml_fp32_to_fp16(d);
++            const ggml_fp16_t dmin16 = ggml_fp32_to_fp16(-mn);
++            const uint32_t dm = (uint32_t) d16 | ((uint32_t) dmin16 << 16);
++            xd[(ig*nu + u)*16 + r] = dm;
++            xm[(ig*nu + u)*16 + r] = 1;
++            for (int j = 0; j < 4; ++j) {
++                for (int k = 0; k < 32; ++k) {
++                    const int q0 = std::clamp((int) lrintf((vals[64*j + k]      - mn) * id), 0, 15);
++                    const int q1 = std::clamp((int) lrintf((vals[64*j + 32 + k] - mn) * id), 0, 15);
++                    qbytes[32*j + k] = (uint8_t) (q0 | (q1 << 4));
++                }
++                uint32_t q[8];
++                memcpy(q, qbytes + 32*j, 32);
++                for (int t = 0; t < 4; ++t) {
++                    uint32_t * x = xq + ((ig*nu + u)*128 + j*32 + (r%8)*4 + t)*4 + r/8;
++                    x[0] = q[t]     ^ 0x88888888u;
++                    x[2] = q[t + 4] ^ 0x88888888u;
++                }
++            }
++        }
++    });
++}
+diff --git a/src/models/dflash2.cpp b/src/models/dflash2.cpp
+index aa2daf699..785dcdb01 100644
+--- a/src/models/dflash2.cpp
++++ b/src/models/dflash2.cpp
+@@ -287,9 +287,13 @@ llama_model_dflash::graph_dflash2::graph_dflash2(const llm_graph_params & params
+ 
+     build_logits(cur);
+ 
+-    // only for the type and width this was measured with, one block, and if nobody else reads the logits
++    // only for the type and width this was measured with, and if nobody else reads the logits
++    static const int64_t partial_max_tokens = [] {
++        const char * e = getenv("GLIMMER_DFLASH_PARTIAL_MAX");
++        return (e && e[0]) ? (int64_t) atoi(e) : 64;
++    }();
+     const ggml_tensor * w = get_lm_head(*this, model);
+-    const bool partial = (ggml_draftopt() & 256) && w->type == GGML_TYPE_Q4_U && w->ne[0] == 6656 && n_tokens <= 16 && n_outputs == 0 &&
++    const bool partial = (ggml_draftopt() & 256) && w->type == GGML_TYPE_Q4_U && w->ne[0] == 6656 && n_tokens <= partial_max_tokens && n_outputs == 0 &&
+         res->t_logits->op == GGML_OP_MUL_MAT && res->t_logits->src[0] == w;
+ 
+     build_dflash2_selector(*this, model, inp_tokens, partial);
