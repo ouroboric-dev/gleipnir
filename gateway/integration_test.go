@@ -135,19 +135,21 @@ func (r *rig) remove(args ...string) {
 	}
 }
 
-// image builds the gateway's image from base and link and removes it at the end, unless it was there before.
+// image builds the gateway's image from base and link and removes it at the end, unless it was there
+// before. The tag is a hash of every input, so an image that is there is the image of these inputs:
+// building over it would give its tag to a new copy, so it is left alone.
 func (r *rig) image(link string) string {
 	r.t.Helper()
 	in := built()
 	in.link = link
-	_, missing := r.engine.run(r.ctx, "image", "exists", in.tag())
+	if _, err := r.engine.run(r.ctx, "image", "exists", in.tag()); err == nil {
+		return in.tag()
+	}
 	tag, err := build(r.ctx, r.engine, in)
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	if missing != nil {
-		r.t.Cleanup(func() { r.remove("rmi", tag) })
-	}
+	r.t.Cleanup(func() { r.remove("rmi", tag) })
 	return tag
 }
 
