@@ -133,7 +133,8 @@ func (g *gateway) begin(v any) string {
 	name, ok2 := m["name"].(string)
 	program, _ := m["program"].(string)
 	models, ok3 := texts(m["models"], isName)
-	if !ok1 || !ok2 || !ok3 || !slices.Contains(programs[g.endpoint.kind], program) || !isPlaceholder(placeholder) || !isName(name) {
+	if !ok1 || !ok2 || !ok3 || !slices.Contains(programs[g.endpoint.kind], program) ||
+		g.endpoint.kind != kindClaude && len(models) != 1 || !isPlaceholder(placeholder) || !isName(name) {
 		return badLine
 	}
 	return g.beginSession(name, placeholder, program, models)

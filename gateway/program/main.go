@@ -3,7 +3,9 @@
 // checks what a session sends. It uses the standard library only: its source is what
 // the image is built from.
 //
-//	ygg-gateway -network <the run's internal network, such as 10.89.3.0/24> -port <port> -lists <the lists file>
+//	ygg-gateway -network <the run's internal network, such as 10.89.3.0/24> -port <port> -lists <a file of lists>...
+//
+// There is one file of lists for Claude Code, and one for each other program at each kind of endpoint.
 //
 // It is fed over standard input and answers over standard output, one JSON object a line (feed.go). The first
 // line names the endpoint and holds its credential (endpoint.go), which comes there and nowhere else. A request of a
@@ -17,6 +19,7 @@ import (
 	"log"
 	"net/netip"
 	"os"
+	"slices"
 	"sync"
 	"time"
 )
@@ -94,35 +97,40 @@ func main() {
 		end(1, openMemory)
 	}
 	log.SetOutput(io.Discard) // what Go's libraries would log can hold the provider's bytes; standard error is for the reason
-	network, port, file, ok := arguments(os.Args[1:])
+	network, port, files, ok := arguments(os.Args[1:])
 	if !ok {
 		end(2, badArguments)
 	}
-	b, err := os.ReadFile(file)
-	if err != nil {
-		end(1, badLists)
-	}
-	lists, err := Load(b)
-	if err != nil {
-		end(1, badLists)
+	var lists []*Lists
+	for _, file := range files {
+		b, err := os.ReadFile(file)
+		if err != nil {
+			end(1, badLists)
+		}
+		l, err := Load(b)
+		if err != nil || slices.ContainsFunc(lists, func(o *Lists) bool { return o.kind == l.kind && o.program == l.program }) {
+			end(1, badLists)
+		}
+		lists = append(lists, l)
 	}
 	g := newGateway(network, port, lists, os.Stdout)
 	code, reason := g.feed(os.Stdin, silenceFor(silenceOverride))
 	end(code, reason)
 }
 
-func arguments(args []string) (netip.Prefix, uint16, string, bool) {
+func arguments(args []string) (netip.Prefix, uint16, []string, bool) {
 	flags := flag.NewFlagSet("ygg-gateway", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	cidr := flags.String("network", "", "")
 	port := flags.Uint("port", 0, "")
-	lists := flags.String("lists", "", "")
-	if flags.Parse(args) != nil || flags.NArg() != 0 || *port < 1 || *port > 65535 || *lists == "" {
-		return netip.Prefix{}, 0, "", false
+	var lists []string
+	flags.Func("lists", "", func(file string) error { lists = append(lists, file); return nil })
+	if flags.Parse(args) != nil || flags.NArg() != 0 || *port < 1 || *port > 65535 || len(lists) == 0 {
+		return netip.Prefix{}, 0, nil, false
 	}
 	network, err := netip.ParsePrefix(*cidr)
 	if err != nil || !network.Addr().Is4() {
-		return netip.Prefix{}, 0, "", false
+		return netip.Prefix{}, 0, nil, false
 	}
-	return network.Masked(), uint16(*port), *lists, true
+	return network.Masked(), uint16(*port), lists, true
 }

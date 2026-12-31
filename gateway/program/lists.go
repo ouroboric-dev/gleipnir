@@ -16,10 +16,21 @@ const (
 	pathCount    = "/v1/messages/count_tokens"
 )
 
-// Lists is what a session may send, by path.
+// Lists is what a session of one program may send to one kind of endpoint, by path.
 type Lists struct {
-	version string
-	paths   map[string]*pathLists
+	program, kind string
+	version       string
+	signed        bool            // the program sends signed reasoning back there; of openai alone
+	roles         map[string]bool // of a message
+	paths         map[string]*pathLists
+}
+
+// title says which lists these are.
+func (l *Lists) title() string {
+	if l.kind == kindClaude {
+		return "Claude Code " + l.version
+	}
+	return l.program + " " + l.version + " at " + l.kind
 }
 
 // pathLists are the lists of one path. A place is written as the recorder writes it, such as
@@ -36,7 +47,11 @@ type pathLists struct {
 func Load(b []byte) (*Lists, error) {
 	l, err := parse(b)
 	if err == nil {
-		err = l.closed()
+		if l.kind == kindClaude {
+			err = l.closed()
+		} else {
+			err = l.closedChat()
+		}
 	}
 	if err != nil {
 		return nil, fmt.Errorf("the lists: %w", err)
@@ -94,18 +109,16 @@ func parse(b []byte) (*Lists, error) {
 	if err != nil {
 		return nil, err
 	}
+	if m, _ := v.(map[string]any); m["program"] != nil {
+		return parseChat(m)
+	}
 	file, err := keyed(v, "the file", "version", "parts", "aliases", "models", "paths")
 	if err != nil {
 		return nil, err
 	}
-	l := &Lists{paths: map[string]*pathLists{}}
-	l.version, _ = file["version"].(string)
-	parts, err := keyed(file["parts"], "parts", "provider", "stand-in")
-	if err != nil {
+	l := &Lists{program: "claude-code", kind: kindClaude, roles: map[string]bool{"user": true, "assistant": true, "system": true}, paths: map[string]*pathLists{}}
+	if err := l.versions(file); err != nil {
 		return nil, err
-	}
-	if l.version == "" || parts["provider"] != l.version || parts["stand-in"] != l.version {
-		return nil, errors.New("both parts of the recording must be made with its version")
 	}
 	aliases, err := keyed(file["aliases"], "aliases")
 	if err != nil {
@@ -138,27 +151,48 @@ func parse(b []byte) (*Lists, error) {
 		if err != nil {
 			return nil, err
 		}
-		sets := map[string]map[string]bool{}
-		for _, kind := range []string{"query", "headers", "beta", "fields", "free"} {
-			if sets[kind], err = entries(kinds[kind], path+" "+kind); err != nil {
-				return nil, err
-			}
-		}
-		p := &pathLists{headers: sets["headers"], beta: sets["beta"], fields: sets["fields"], free: sets["free"],
-			types: map[string]map[string]bool{}, list: map[string]bool{}, object: map[string]bool{}}
-		types, err := keyed(kinds["types"], path+" types")
-		if err != nil {
+		if l.paths[path], err = readPath(kinds, path, "query", "headers", "beta", "fields", "free"); err != nil {
 			return nil, err
 		}
-		for place, v := range types {
-			if p.types[place], err = entries(v, path+" "+place); err != nil {
-				return nil, err
-			}
-		}
-		p.shape()
-		l.paths[path] = p
 	}
 	return l, nil
+}
+
+// versions reads the version of the program, and refuses a file whose two parts were not both made with it.
+func (l *Lists) versions(file map[string]any) error {
+	l.version, _ = file["version"].(string)
+	parts, err := keyed(file["parts"], "parts", "provider", "stand-in")
+	if err != nil {
+		return err
+	}
+	if l.version == "" || parts["provider"] != l.version || parts["stand-in"] != l.version {
+		return errors.New("both parts of the recording must be made with its version")
+	}
+	return nil
+}
+
+// readPath reads the lists of one path: the kinds, and the types.
+func readPath(from map[string]any, path string, kinds ...string) (*pathLists, error) {
+	sets := map[string]map[string]bool{}
+	var err error
+	for _, kind := range kinds {
+		if sets[kind], err = entries(from[kind], path+" "+kind); err != nil {
+			return nil, err
+		}
+	}
+	p := &pathLists{headers: sets["headers"], beta: sets["beta"], fields: sets["fields"], free: sets["free"],
+		types: map[string]map[string]bool{}, list: map[string]bool{}, object: map[string]bool{}}
+	types, err := keyed(from["types"], path+" types")
+	if err != nil {
+		return nil, err
+	}
+	for place, v := range types {
+		if p.types[place], err = entries(v, path+" "+place); err != nil {
+			return nil, err
+		}
+	}
+	p.shape()
+	return p, nil
 }
 
 // shape works out which places hold a list or an object.
@@ -184,7 +218,7 @@ func (p *pathLists) shape() {
 	for place, values := range p.types {
 		under(place)
 		for value := range values {
-			if value != aString {
+			if value != aString && value != aNull {
 				p.object[place] = true
 			}
 		}

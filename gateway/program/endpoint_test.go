@@ -257,46 +257,15 @@ func TestAKnownAddressCannotBeGiven(t *testing.T) {
 	}
 }
 
-// No request of a session passes to openrouter or to an own endpoint before its path and lists are there.
-func TestNothingPassesToAnotherEndpointYet(t *testing.T) {
-	provider := standAt(t, "127.0.0.1", testAuthority.leaf("openrouter.ai"), okay)
-	made := `"made-up-` + rand.Text() + `"`
-	for name, first := range map[string]string{
-		"openrouter": `{"endpoint":{"kind":"openrouter","credential":` + made + `,"strict":false}}`,
-		"own":        own(made, "address", atPort("https", &net.TCPAddr{Port: standPort})),
-	} {
-		g := takes(t, first, `{"addresses":["127.0.0.1"]}`)
-		p := rand.Text()
-		g.send("begin", map[string]any{"placeholder": p, "name": "a", "program": "pi", "models": []string{sonnet}})
-		g.begun("a")
-		for _, target := range []string{toMessages, toCount, "/chat/completions", "/v1/chat/completions"} {
-			if r := g.post(p, target, good); r.status != 403 {
-				t.Errorf("%s, %s: %d %v, want 403", name, target, r.status, r.err)
-			}
-			if e := g.next("refused"); e["kind"] != aRequest {
-				t.Errorf("%s, %s: refused %v", name, target, e)
-			}
-		}
-	}
-	if n := len(provider.took()); n != 0 {
-		t.Errorf("the stand-in took %d requests", n)
-	}
-}
-
-// here is a gateway in the test's own process, fed with a first line and the address of the stand-ins. The program
-// passes no request of a session to these endpoints yet, so a test sends one from where it passes.
+// here is a gateway in the test's own process, fed with a first line and the address of the stand-ins.
 func here(t *testing.T, first string) (*gateway, *buffer) {
 	t.Helper()
-	b, err := os.ReadFile(listsFile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	lists, err := Load(b)
+	lists, err := Load(body(t, chatLists("pi", kindOwn)))
 	if err != nil {
 		t.Fatal(err)
 	}
 	out := &buffer{}
-	g := newGateway(netip.Prefix{}, 0, lists, out)
+	g := newGateway(netip.Prefix{}, 0, []*Lists{lists}, out)
 	if reason := g.line([]byte(first)); reason != "" {
 		t.Fatalf("the first line: %s", reason)
 	}
@@ -330,10 +299,10 @@ func passed(t *testing.T, g *gateway, placeholder string) (res *httptest.Respons
 			ok = false
 		}
 	}()
-	r := httptest.NewRequest("POST", toMessages, nil)
+	r := httptest.NewRequest("POST", "/base"+pathChat, nil)
 	r.Header.Set("Authorization", "Bearer "+placeholder)
 	r.Header.Set("X-Api-Key", placeholder)
-	g.pass(ctx, res, r, &session{name: "a", counts: map[tally]int{}}, pathMessages, []byte(good))
+	g.pass(ctx, res, r, &session{name: "a", program: "pi", counts: map[tally]int{}}, pathChat, []byte(aChat))
 	return res, true
 }
 
@@ -410,7 +379,7 @@ func TestNoCredentialNoHeader(t *testing.T) {
 			if there != (tc.want != "") || strings.Join(values, "|") != tc.want {
 				t.Errorf("authorization %q, want %q", values, tc.want)
 			}
-			if q.uri != "/base"+toMessages || q.host != tc.host {
+			if q.uri != "/base"+pathChat || q.host != tc.host {
 				t.Errorf("it got %s for the host %s", q.uri, q.host)
 			}
 			if strings.Contains(headerText(q.header), placeholder) {
