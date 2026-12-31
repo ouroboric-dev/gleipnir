@@ -364,6 +364,10 @@ func TestSignsOfLifePassAtOnce(t *testing.T) {
 		"a text under that name":  {"event: ping\n" + text, false},
 		"a comment before a text": {": wait\n" + text, false},
 		"an id":                   {"id: made\n\n", false},
+		"a name alone":            {"event: made\n\n", false},
+		"an empty line":           {"\n", false},
+		"a comment with no end":   {": wait", false},
+		"a ping with no end":      {"event: ping\n", false},
 		"the usage":               {usageChunk(`{}`), false},
 		"DONE":                    {allDone, false},
 	} {
@@ -399,6 +403,59 @@ func TestSignsOfLifePassAtOnce(t *testing.T) {
 	defer res.Body.Close()
 	if line, err := bufio.NewReader(res.Body).ReadString('\n'); err != nil || line != ": wait\n" {
 		t.Errorf("the session read %q %v", line, err)
+	}
+}
+
+// A stream comes through byte for byte, however its lines end and wherever a read cuts it. A comment may come before a
+// text that waits, and whole.
+func TestAStreamKeepsItsBytes(t *testing.T) {
+	const name, comment = "event: x", ": wait"
+	object := func(delta, reason string) string {
+		return `data: {"choices":[{"index":0,"delta":` + delta + `,"finish_reason":` + reason + `}]}`
+	}
+	events := []string{object(`{"role":"assistant"}`, "null"), name + "|" + object(`{"content":"a"}`, "null"), object(`{"content":"b"}`, "null"), object(`{}`, `"stop"`)}
+	for ends, end := range map[string][]string{"CR LF": {"\r\n"}, "LF": {"\n"}, "CR": {"\r"}, "a mix": {"\r\n", "\r\n", "\n", "\r\n", "\n", "\n"}, "another mix": {"\n", "\r", "\r\n"}} {
+		for _, credential := range []string{"", "made-up-" + rand.Text()} {
+			g := &gateway{endpoint: &endpoint{credential: credential}}
+			for _, done := range []bool{false, true} {
+				for at := -1; at <= len(events); at++ { // where a comment comes, or none
+					var in, want strings.Builder // want lacks the comment
+					n := 0
+					write := func(event string, to ...*strings.Builder) string {
+						text := ""
+						for _, line := range append(strings.Split(event, "|"), "") {
+							text += line + end[n%len(end)]
+							n++
+						}
+						for _, b := range to {
+							b.WriteString(text)
+						}
+						return text
+					}
+					said := ""
+					for i := range len(events) + 1 {
+						if i == at {
+							said = write(comment, &in)
+						}
+						if i < len(events) {
+							write(events[i], &in, &want)
+						}
+					}
+					if done {
+						write("data: "+isDone, &in, &want)
+					}
+					for cut := range in.Len() {
+						res := &http.Response{Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(io.MultiReader(
+							strings.NewReader(in.String()[:cut]), strings.NewReader(in.String()[cut:])))}
+						out := ""
+						why, ended := g.relay(res, &account{signed: func() {}}, true, func(b []byte) error { out += string(b); return nil })
+						if why != "" || !ended || !strings.Contains(out, said) || strings.Replace(out, said, "", 1) != want.String() {
+							t.Fatalf("%s, a credential %t, DONE %t, a comment at %d, cut at %d: %q\n got %q\nfrom %q", ends, credential != "", done, at, cut, why, out, in.String())
+						}
+					}
+				}
+			}
+		}
 	}
 }
 
@@ -613,7 +670,7 @@ func TestAnAnswerIsText(t *testing.T) {
 		t.Helper()
 		said := `{"error":{"message":` + quoted(g.token) + `}}`
 		wide := strings.Join(strings.Split(said, ""), "\x00") + "\x00"
-		for what, answer := range map[string]string{"compressed": gzipped(said), "UTF-16": wide, "UTF-16 with its mark": "\xff\xfe" + wide} {
+		for what, answer := range map[string]string{"compressed": gzipped(said), "UTF-16": wide, "UTF-16 with its mark": "\xff\xfe" + wide, "one byte that is no UTF-8": "<p>f\xfcr</p>"} {
 			for _, kind := range []string{"application/json", "text/event-stream"} {
 				for _, status := range statuses {
 					s.set(func(w http.ResponseWriter, _ *http.Request, _ []byte) {
@@ -638,6 +695,15 @@ func TestAnAnswerIsText(t *testing.T) {
 		stand(t, s.say)
 		g := fed(t, "")
 		check(t, g, g.begin("a"), toMessages, good, 200, 500)
+	})
+	t.Run("no credential", func(t *testing.T) { // nothing to search for
+		g, _, p := gate(t, "", s.say)
+		const odd = "<p>f\xfcr\x00</p>"
+		s.set(says(500, odd))
+		if r := g.post(p, toChat, aChat); r.status != 500 || r.body != odd {
+			t.Errorf("got %+v", r)
+		}
+		g.next("answered")
 	})
 	t.Run("openrouter", func(t *testing.T) {
 		g, _, p := routed(t, s.say)

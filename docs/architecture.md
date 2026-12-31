@@ -447,10 +447,11 @@ nothing else.
   holds the whole of it, and only a server that does this on purpose sends it so, and that server has it anyway. So an
   event waits until its text went on for as long as the credential is, until another text began, or until the end. It
   waits whatever it holds: a wait for the credential's beginning alone would tell a session whether a guess is right.
-  Comments and pings pass at once, after the search for the credential, so that a session sees a silent model live. At
-  `openai` an answer with a 2xx is whole when a stream had `[DONE]`, or a `finish_reason` and then its end, or when a
-  body is one JSON object. Any other end is a `cut`. A session reads one of a few fixed texts, with the status 502, when
-  nothing of the answer passed yet; else its connection breaks.
+  Comments and pings pass at once, after the search for the credential, so that a session sees a silent model live. All
+  else keeps its order, and a stream its bytes, however its lines end. At `openai` an answer with a 2xx is whole when a
+  stream had `[DONE]`, or a `finish_reason` and then its end, or when a body is one JSON object. Any other end is a
+  `cut`. A session reads one of a few fixed texts, with the status 502, when nothing of the answer passed yet; else its
+  connection breaks.
 - **Refusals** have the form of an error that the endpoint's protocol has, and a text that begins with `ygg-gateway
   refused`: 401 for the placeholder, 403 for a method, path, query, upgrade, encoding or what the check finds, 400 for a
   body that is not such JSON, 408 for a body that takes more than 60 seconds, 413 for a body over 32 MiB or a check over
