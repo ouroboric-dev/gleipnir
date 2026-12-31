@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // What a session reads when the endpoint gave no answer that may pass. None of them says where the endpoint is.
@@ -16,12 +17,15 @@ const (
 	aBreak      = "the connection to the endpoint broke"
 	aCompressed = "the endpoint sent a compressed answer, for which nobody asked"
 	aLeak       = "the endpoint's answer held the credential"
+	noText      = "the endpoint's answer was no text"
 	notWhole    = "the endpoint's answer was not whole"
 	aLargeReply = "the endpoint's answer was too large"
 )
 
 const (
-	maxAnswer = 32 << 20 // of an answer that is no stream, and of what is held of a stream
+	// maxAnswer is the most of an answer that is no stream, and of what is held of a stream. JSON can take 35 times its
+	// size in memory, which the program has little of for each session.
+	maxAnswer = 4 << 20
 	afterDone = time.Second
 )
 
@@ -69,6 +73,11 @@ func seek(secret, text string) (found bool, from int) {
 		}
 	}
 	return false, from
+}
+
+// searchable says whether b is a text in which seek finds the secret. One that is compressed or in UTF-16 is none.
+func searchable(secret string, b []byte) bool {
+	return secret == "" || utf8.Valid(b) && !bytes.ContainsRune(b, 0)
 }
 
 // maxEscapes is how many backslashes may stand before one sign: JSON inside JSON inside JSON has seven.
@@ -325,6 +334,9 @@ func (g *gateway) relay(res *http.Response, a *account, strictly bool, send func
 		if len(b) > maxAnswer {
 			return aLargeReply, false
 		}
+		if !searchable(secret, b) {
+			return noText, false
+		}
 		if found, _ := seek(secret, string(b)); found {
 			return aLeak, false
 		}
@@ -355,6 +367,9 @@ func (g *gateway) relay(res *http.Response, a *account, strictly bool, send func
 		var pass []byte
 		done := false
 		for _, raw := range ready {
+			if !searchable(secret, raw) {
+				return noText, false
+			}
 			now, ok := stream.take(raw)
 			if !ok {
 				return aLeak, false

@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -601,6 +602,87 @@ func TestNoCompressedAnswer(t *testing.T) {
 				}
 				tc.g.toCut()
 			}
+		}
+	}
+}
+
+// The credential is searched in text alone, so an answer that is none does not pass, whatever its headers say.
+func TestAnAnswerIsText(t *testing.T) {
+	var s sayer
+	check := func(t *testing.T, g *program, p, target, body string, statuses ...int) {
+		t.Helper()
+		said := `{"error":{"message":` + quoted(g.token) + `}}`
+		wide := strings.Join(strings.Split(said, ""), "\x00") + "\x00"
+		for what, answer := range map[string]string{"compressed": gzipped(said), "UTF-16": wide, "UTF-16 with its mark": "\xff\xfe" + wide} {
+			for _, kind := range []string{"application/json", "text/event-stream"} {
+				for _, status := range statuses {
+					s.set(func(w http.ResponseWriter, _ *http.Request, _ []byte) {
+						w.Header().Set("Content-Type", kind)
+						w.WriteHeader(status)
+						io.WriteString(w, answer)
+					})
+					if r := g.post(p, target, body); r.status != 502 || !strings.Contains(r.body, "was no text") {
+						t.Errorf("%s, %s, %d: got %d and %d bytes", what, kind, status, r.status, len(r.body))
+					}
+					g.toCut()
+				}
+			}
+		}
+		s.set(says(500, "é \u00e9 \ufeff"))
+		if r := g.post(p, target, body); r.status != 500 {
+			t.Errorf("a text with other letters: %+v", r)
+		}
+		g.next("answered")
+	}
+	t.Run("claude", func(t *testing.T) {
+		stand(t, s.say)
+		g := fed(t, "")
+		check(t, g, g.begin("a"), toMessages, good, 200, 500)
+	})
+	t.Run("openrouter", func(t *testing.T) {
+		g, _, p := routed(t, s.say)
+		check(t, g, p, toRouter, aChat, 400, 500)
+	})
+}
+
+// An object takes many times its size in memory, and all sessions share the program's.
+func TestALargeAnswerIsCut(t *testing.T) {
+	var s sayer
+	g, _, p := routed(t, s.say)
+	const most = 4 << 20
+	object := func(size int) string {
+		const head, end = `{"choices":[],"x":"`, `"}`
+		return head + strings.Repeat("y", size-len(head)-len(end)) + end
+	}
+	text := chunk(`{"content":"a"}`)
+	usage := usageChunk(`{"x":"` + strings.Repeat("y", 64<<10) + `"}`)
+	for what, tc := range map[string]struct {
+		pieces []string // of a stream, or one object
+		whole  bool
+	}{
+		"the largest object":         {[]string{object(most)}, true},
+		"a larger one":               {[]string{object(most + 1)}, false},
+		"the largest event":          {[]string{"data: " + object(most-100) + "\n\n", allDone}, true},
+		"an event with no end":       {[]string{"data: " + strings.Repeat("y", most+1)}, false},
+		"much that waits":            {append([]string{text}, slices.Repeat([]string{usage}, most/len(usage)+1)...), false},
+		"as much that does not wait": {append(slices.Repeat([]string{usage}, most/len(usage)+1), allDone), true},
+	} {
+		s.set(func(w http.ResponseWriter, r *http.Request, _ []byte) {
+			if len(tc.pieces) == 1 && tc.pieces[0][0] == '{' {
+				io.WriteString(w, tc.pieces[0])
+				return
+			}
+			streamed(w, tc.pieces...)
+			if !tc.whole {
+				<-r.Context().Done()
+			}
+		})
+		r := g.post(p, toRouter, aChat)
+		if tc.whole && (r.status != 200 || r.body != strings.Join(tc.pieces, "")) || !tc.whole && (r.status != 502 || !strings.Contains(r.body, aLargeReply)) {
+			t.Errorf("%s: got %d and %d bytes %v", what, r.status, len(r.body), r.err)
+		}
+		if _, kinds := g.finishAndBegin(&p); (kinds[len(kinds)-1] == "answered") != tc.whole {
+			t.Errorf("%s: the lines %v", what, kinds)
 		}
 	}
 }
