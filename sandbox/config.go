@@ -48,14 +48,10 @@ const (
 // (review C-1).
 const ServicesNetwork = "services"
 
-// ModelsNetwork is the compose network through which a sandbox reaches the shared model server
-// (local-models spec §3.7). It is external: the server's own internal network, which the operator
-// created; Up checks that it is internal before the sandbox starts. Only the firewall joins it.
-const ModelsNetwork = "models"
-
-// GatewayNetwork is the compose network through which a sandbox reaches its run's gateway (change
-// credential-gateway-claude-code). It is external: the run's own internal network, which the caller created; Up
-// checks that it is internal before the sandbox starts. Only the firewall joins it.
+// GatewayNetwork is the compose network through which a sandbox reaches its run's gateways, one for each endpoint
+// (changes credential-gateway-claude-code and model-endpoints). It is external: the run's own internal network, which
+// the caller created; Up checks that it is internal before the sandbox starts. Only the firewall joins it. No sandbox
+// joins the network of a model server.
 const GatewayNetwork = "gateway"
 
 // PathMap says that the engine sees the host path Host as Engine.
@@ -140,7 +136,7 @@ type composeFile struct {
 }
 
 // network is a compose network. Internal ones have no route out. An external one is a network the
-// factory does not make, joined by its Name: the model network and the gateway's alone (Validate refuses any other).
+// factory does not make, joined by its Name: the gateways' alone (Validate refuses any other).
 type network struct {
 	Internal bool   `yaml:"internal,omitempty"`
 	External bool   `yaml:"external,omitempty"`
@@ -218,15 +214,6 @@ func render(dir string, spec gungnir.SandboxSpec, c Config) (map[string][]byte, 
 	if err := spec.Validate(); err != nil {
 		return nil, Generated{}, err
 	}
-	if m := spec.Models; m != nil {
-		// The firewall opens every port of a name on every address the name has: a service that shared
-		// the server's name would open its ports on the server too, such as 8080, past the gate.
-		for _, v := range spec.Services {
-			if v.Name == m.Name {
-				return nil, Generated{}, fmt.Errorf("the service %s has the name of the model server", v.Name)
-			}
-		}
-	}
 	images := c.ImagesOf(spec)
 	if images.Work == "" || images.Firewall == "" || c.UID <= 0 || c.GID <= 0 {
 		return nil, Generated{}, errors.New("the driver needs both images and a non-root uid and gid")
@@ -285,12 +272,10 @@ func render(dir string, spec gungnir.SandboxSpec, c Config) (map[string][]byte, 
 	slices.Sort(names)
 	fwSvc, workSvc := cf.Services["fw"], cf.Services["work"]
 	fwSvc.DependsOn, workSvc.DependsOn = names, append([]string{"fw"}, names...)
-	// The model server's network (local-models spec §3.7) is joined by the firewall alone, so the work
-	// container reaches the server through the firewall's rules, which open the server's name on its one
-	// port. Neither the work container nor a service joins it.
-	// The gateway's network (change credential-gateway-claude-code) is joined by the firewall alone too, and the
-	// firewall opens the gateway's name on its one port.
-	if len(names) > 0 || spec.Models != nil || spec.Gateway != nil {
+	// The gateways' network is joined by the firewall alone, so the work container reaches the gateways through the
+	// firewall's rules, which open each gateway's name on its one port. Neither the work container nor a service joins
+	// it.
+	if len(names) > 0 || len(spec.Gateways) > 0 {
 		// default is declared too: a compose file that declares one network makes it the default one
 		// for podman-compose, so the firewall's default would otherwise be missing.
 		cf.Networks = map[string]network{"default": {}}
@@ -299,12 +284,8 @@ func render(dir string, spec gungnir.SandboxSpec, c Config) (map[string][]byte, 
 			cf.Networks[ServicesNetwork] = network{Internal: true}
 			fwSvc.Networks = append(fwSvc.Networks, ServicesNetwork)
 		}
-		if m := spec.Models; m != nil {
-			cf.Networks[ModelsNetwork] = network{External: true, Name: m.Network}
-			fwSvc.Networks = append(fwSvc.Networks, ModelsNetwork)
-		}
-		if gw := spec.Gateway; gw != nil {
-			cf.Networks[GatewayNetwork] = network{External: true, Name: gw.Network}
+		if len(spec.Gateways) > 0 {
+			cf.Networks[GatewayNetwork] = network{External: true, Name: spec.Gateways[0].Network} // one for all: spec.Validate
 			fwSvc.Networks = append(fwSvc.Networks, GatewayNetwork)
 		}
 	}
@@ -332,10 +313,7 @@ func render(dir string, spec gungnir.SandboxSpec, c Config) (map[string][]byte, 
 			fmt.Fprintf(&ports, "%s %d\n", v.Name, p)
 		}
 	}
-	if m := spec.Models; m != nil {
-		fmt.Fprintf(&ports, "%s %d\n", m.Name, m.Port) // the gate's port: the one port of the server the work container reaches
-	}
-	if gw := spec.Gateway; gw != nil {
+	for _, gw := range spec.Gateways {
 		fmt.Fprintf(&ports, "%s %d\n", gw.Name, gw.Port) // the one port of the gateway the work container reaches
 	}
 	return map[string][]byte{

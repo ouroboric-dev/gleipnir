@@ -181,7 +181,6 @@ linters:
           sandbox/firewall_test|\
           sandbox/grade|\
           sandbox/grade_test|\
-          sandbox/models_test|\
           sandbox/scenarios_test|\
           sandbox/services_test|\
           sandbox/stackbuild|\
