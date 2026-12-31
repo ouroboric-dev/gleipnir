@@ -63,7 +63,7 @@ func (a *account) read(v map[string]any) {
 	if usage, ok := v["usage"].(map[string]any); ok {
 		a.usage(usage)
 	}
-	if v["error"] != nil {
+	if isError(v["error"]) {
 		a.fail(v["error"])
 	}
 	choices, _ := v["choices"].([]any)
@@ -72,7 +72,7 @@ func (a *account) read(v map[string]any) {
 		a.answers = a.answers || ok
 		reason, _ := m["finish_reason"].(string)
 		a.reason = a.reason || reason != ""
-		if m["error"] != nil || reason == "error" {
+		if isError(m["error"]) || reason == "error" {
 			a.fail(m["error"])
 		}
 	}
@@ -80,6 +80,9 @@ func (a *account) read(v map[string]any) {
 		a.signed()
 	}
 }
+
+// isError says whether v, the value of a field error, is one: some servers write an empty one into each good piece.
+func isError(v any) bool { return v != nil && v != "" && v != false }
 
 // usage takes a usage. Some servers send one with each piece, which counts all so far: the largest is the answer's.
 func (a *account) usage(u map[string]any) {
@@ -98,11 +101,13 @@ func (a *account) usage(u map[string]any) {
 		return
 	}
 	cost, ok := amount(u["cost"])
+	details, _ := u["cost_details"].(map[string]any)
+	upstream, there := amount(details["upstream_inference_cost"])
 	switch own := u["is_byok"]; own {
-	case nil, false:
+	case false:
+	case nil: // a cost of 0 may then be the fee alone
+		ok = ok && (cost > 0 || upstream == 0)
 	case true: // with a key of the operator's own there, cost is the fee alone
-		details, _ := u["cost_details"].(map[string]any)
-		upstream, there := amount(details["upstream_inference_cost"])
 		cost, ok = cost+upstream, ok && there
 	default:
 		ok = false
@@ -160,7 +165,8 @@ func tokenCount(v any) (n int64, ok bool) {
 	return n, ok
 }
 
-// isSigned says whether v holds signed reasoning: an entry of reasoning_details with a signature, or an encrypted one.
+// isSigned says whether v holds signed reasoning: an entry of reasoning_details with a signature or with data,
+// which is encrypted.
 func isSigned(v any) bool {
 	switch v := v.(type) {
 	case []any:
@@ -178,7 +184,8 @@ func isSigned(v any) bool {
 				}
 				for _, e := range entries {
 					m, _ := e.(map[string]any)
-					if s := m["signature"]; s != nil && s != "" || m["type"] == "reasoning.encrypted" {
+					s, d := m["signature"], m["data"]
+					if s != nil && s != "" || d != nil && d != "" || m["type"] == "reasoning.encrypted" {
 						return true
 					}
 				}

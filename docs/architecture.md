@@ -468,13 +468,15 @@ nothing else.
   did. Both hold the status, when one came, the `size` of the request in bytes, and `spent`: the `tokens` (`input`, of
   which `cached` and `cache_write` are parts, and `output`) and the `cost` in dollars that the endpoint reported. Each
   is null when it reported none, or something that is no number from 0 up, and when the answer was not whole. With a key
-  of the operator's own at the provider the cost is the fee and the upstream part, and null without that part. Of a
-  usage that comes more than once the largest counts. An error inside an answer with a 2xx is `error`, with its `code`
-  from 400 to 599 or null. `ended` holds the sum in `spent`. A request for which no connection was made gives a `cut`
+  of the operator's own at the provider the cost is the fee and the upstream part, and null without that part, or when a
+  cost of 0 stands beside an upstream part and nothing says whose key it was. Of a usage that comes more than once the
+  largest counts. An error inside an answer with a 2xx is `error`, with its `code` from 400 to 599 or null; an empty
+  text or `false` is none. `ended` holds the sum in `spent`. A request for which no connection was made gives a `cut`
   with none of these. No line holds a word of an answer.
 - **Signed reasoning.** Where the lists say that the program does not send it back, the first answer that holds an entry
-  of `reasoning_details` with a `signature`, or of the type `reasoning.encrypted`, gives `signed-reasoning` with the
-  session's name, once and before the answer passes. Each further request of that session gets a 403.
+  of `reasoning_details` with a `signature` or `data`, or of the type `reasoning.encrypted`, gives `signed-reasoning`
+  with the session's name, once and before the answer passes. No other field is looked at, such as a `thought_signature`
+  in a call. Each further request of that session gets a 403.
 - **The small request** is the gateway's own. The line `small` (`model`, `program`, and `effort`, which is `""` for none
   and else the word that the server gets) asks for one, once the endpoint has its addresses. At `claude` it counts the
   tokens of one word. At `openai` it is one word and one tool, with an answer of at most one token, or of 16 at

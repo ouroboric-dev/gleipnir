@@ -37,6 +37,12 @@ func TestSignedReasoningIsReportedOnce(t *testing.T) {
 		"encrypted": func(w http.ResponseWriter, _ *http.Request, _ []byte) {
 			streamed(w, reasoned(encrypted), finished, allDone)
 		},
+		"data with no type": func(w http.ResponseWriter, _ *http.Request, _ []byte) {
+			streamed(w, reasoned(`{"data":"madeupdata","index":0}`), finished, allDone)
+		},
+		"an object for the list": func(w http.ResponseWriter, _ *http.Request, _ []byte) {
+			streamed(w, chunk(`{"reasoning_details":`+aSignature+`}`), finished, allDone)
+		},
 		"after plain text": func(w http.ResponseWriter, _ *http.Request, _ []byte) {
 			streamed(w, reasoned(`{"type":"reasoning.text","text":"madeupthought","index":0}`), reasoned(`{"type":"reasoning.text","signature":"madeupsign","index":0}`), finished, allDone)
 		},
@@ -86,6 +92,7 @@ func TestPlainReasoningIsNot(t *testing.T) {
 			reasoned(`{"type":"reasoning.text","text":"r","format":"unknown","index":0}`),
 			reasoned(`{"type":"reasoning.text","text":"r","signature":"","index":0}`),
 			reasoned(`{"type":"reasoning.text","text":"r","signature":null,"index":0}`),
+			reasoned(`{"type":"reasoning.text","text":"r","data":"","index":0}`),
 			reasoned(`{"type":"reasoning.summary","summary":"signature","index":0}`),
 			chunk(`{"tool_calls":[{"index":0,"function":{"arguments":"{\"reasoning_details\":[{\"signature\":\"x\"}]}"}}]}`), finished, allDone)
 	})
