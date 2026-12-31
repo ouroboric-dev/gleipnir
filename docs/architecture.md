@@ -541,7 +541,8 @@ nothing else.
 - **With a socket** (`Spec.Socket`, for a server on the operator's machine) the container joins the run's internal
   network alone, and has one mount, that socket, read-only, at `/endpoint.sock`. All else is the same. `Start` refuses a
   path that is not absolute and clean, or holds a comma, a quote or a control character, which could make a second mount
-  of it; anything there but a socket, a link too; a folder of the socket that is not the caller's with mode 0700; and a
+  of it; any name but `ygg-relay-<run>-<8 hex digits>/socket`, which Odin's `internal/relay` gives the sockets of this
+  run; anything there but a socket, a link too; a folder of the socket that is not the caller's with mode 0700; and a
   path with a link in it, or that another user can change. So nobody else can put another file there between the check
   and the mount. The mount asks for a private SELinux label, as a leaf's does; no machine that enforces SELinux was
   tried. No message of this check holds the path.

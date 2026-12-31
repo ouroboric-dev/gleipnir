@@ -791,7 +791,7 @@ func TestAGatewayWithASocket(t *testing.T) {
 		}))
 	}()
 	// What Odin's relay does, in short.
-	path := socketIn(t)
+	path := socketIn(t, r.run)
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}

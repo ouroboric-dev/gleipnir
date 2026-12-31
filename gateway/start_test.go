@@ -143,9 +143,9 @@ func TestTheArgumentsOfTheStart(t *testing.T) {
 	}
 	// With a socket the way out goes and one mount comes. Everything else is the same.
 	withSocket := spec
-	withSocket.Socket = "/run/user/1000/a b/socket"
+	withSocket.Socket = "/run/user/1000/ygg-relay-20261225-100000-abc123-0a1b2c3d/socket"
 	i := slices.Index(want, "podman")
-	want = slices.Concat(want[:i-1], []string{"--mount", "type=bind,src=/run/user/1000/a b/socket,dst=/endpoint.sock,ro=true,relabel=private"}, want[i+1:])
+	want = slices.Concat(want[:i-1], []string{"--mount", "type=bind,src=/run/user/1000/ygg-relay-20261225-100000-abc123-0a1b2c3d/socket,dst=/endpoint.sock,ro=true,relabel=private"}, want[i+1:])
 	if got := arguments("NAME", Image(), "10.89.7.0/24", withSocket); !slices.Equal(got, want) {
 		t.Errorf("with a socket the arguments are\n%q\nwant\n%q", got, want)
 	}
@@ -204,16 +204,16 @@ cat >/dev/null`)
 	}
 }
 
-// socketIn makes a socket in a folder of its own, as Odin does, and returns its path.
-func socketIn(t *testing.T) string {
+// socketIn makes a socket as Odin's relay does for the run, two folders below one of its own, and returns its path.
+func socketIn(t *testing.T, run string) string {
 	t.Helper()
 	dir, err := os.MkdirTemp("", "gw") // t.TempDir is too long for a socket
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	path := filepath.Join(dir, "own", "s")
-	if err := os.Mkdir(filepath.Dir(path), 0o700); err != nil {
+	path := filepath.Join(dir, "run", "ygg-relay-"+run+"-0a1b2c3d", "socket")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	ln, err := net.Listen("unix", path)
@@ -238,41 +238,62 @@ func TestWhatIsMounted(t *testing.T) {
 		g.Wait()
 		return ran(), nil
 	}
-	good := socketIn(t)
+	good := socketIn(t, spec.Run)
 	if ran, err := start(good); err != nil || strings.Count(ran, "--mount\n") != 1 || !strings.Contains(ran, "src="+good+",dst=/endpoint.sock,") {
 		t.Errorf("a socket: %v, ran %q", err, ran)
 	}
-	for what, change := range map[string]func(path, dir string) (string, error){
-		"a folder":         func(_, dir string) (string, error) { return dir, nil },
-		"nothing there":    func(path, _ string) (string, error) { return path + "x", nil },
-		"a file":           func(path, _ string) (string, error) { return path + "f", os.WriteFile(path+"f", nil, 0o666) },
-		"a pipe":           func(path, _ string) (string, error) { return path + "p", syscall.Mkfifo(path+"p", 0o666) },
-		"a link to it":     func(path, _ string) (string, error) { return path + "l", os.Symlink(path, path+"l") },
-		"a relative path":  func(_, dir string) (string, error) { t.Chdir(dir); return "s", nil },
-		"a path not clean": func(path, dir string) (string, error) { return dir + "/../own/s", nil },
-		"a folder that is a link": func(_, dir string) (string, error) {
-			return filepath.Join(dir+"l", "s"), os.Symlink(dir, dir+"l")
+	// Each case is wrong in one thing alone: what is in the socket's place, or a part of its path with another name.
+	instead := func(put func(path string) error) func(string) (string, error) {
+		return func(path string) (string, error) { return path, errors.Join(os.Rename(path, path+"2"), put(path)) }
+	}
+	named := func(up int, name func(old string) string) func(string) (string, error) {
+		return func(path string) (string, error) {
+			old, rest := path, ""
+			for range up {
+				old, rest = filepath.Dir(old), filepath.Join(filepath.Base(old), rest)
+			}
+			to := filepath.Join(filepath.Dir(old), name(filepath.Base(old)))
+			return filepath.Join(to, rest), os.Rename(old, to)
+		}
+	}
+	above := func(mode os.FileMode) func(string) (string, error) {
+		return func(path string) (string, error) { return path, os.Chmod(filepath.Dir(filepath.Dir(path)), mode) }
+	}
+	for what, change := range map[string]func(path string) (string, error){
+		"a folder":      instead(func(path string) error { return os.Mkdir(path, 0o700) }),
+		"nothing there": instead(func(string) error { return nil }),
+		"a file":        instead(func(path string) error { return os.WriteFile(path, nil, 0o666) }),
+		"a pipe":        instead(func(path string) error { return syscall.Mkfifo(path, 0o666) }),
+		"a link to it":  instead(func(path string) error { return os.Symlink(path+"2", path) }),
+		"a relative path": func(path string) (string, error) {
+			t.Chdir(filepath.Dir(filepath.Dir(path)))
+			return filepath.Join(filepath.Base(filepath.Dir(path)), "socket"), nil
 		},
-		"a second mount": func(path, dir string) (string, error) {
-			to := path + ",src=" + filepath.Dir(dir) // it is there, so its form alone refuses it
-			return to, errors.Join(os.MkdirAll(filepath.Dir(to), 0o700), os.Rename(path, to))
+		"a path not clean": func(path string) (string, error) { return filepath.Dir(path) + "//socket", nil },
+		"a folder that is a link": func(path string) (string, error) {
+			dir := filepath.Dir(path)
+			return path, errors.Join(os.Rename(dir, dir+"2"), os.Symlink(dir+"2", dir))
 		},
-		"a quote":                       func(path, _ string) (string, error) { return path + `"`, os.Rename(path, path+`"`) },
-		"a line feed":                   func(path, _ string) (string, error) { return path + "\n", os.Rename(path, path+"\n") },
-		"a folder that others may read": func(path, dir string) (string, error) { return path, os.Chmod(dir, 0o755) },
-		"a folder above that others may write in": func(path, dir string) (string, error) {
-			return path, os.Chmod(filepath.Dir(dir), 0o777)
-		},
+		"a second mount":                named(2, func(old string) string { return old + ",src=x" }),
+		"a quote":                       named(2, func(old string) string { return old + `"` }),
+		"a line feed":                   named(2, func(old string) string { return old + "\n" }),
+		"a folder that others may read": func(path string) (string, error) { return path, os.Chmod(filepath.Dir(path), 0o755) },
+		"a folder above that others may write in":    above(0o777),
+		"a folder above that its group may write in": above(0o770),
+		"a socket of another name":                   named(0, func(string) string { return "bus" }),
+		"a folder of another name":                   named(1, func(string) string { return "podman" }),
+		"a name before the relay's":                  named(1, func(old string) string { return "x" + old }),
+		"a name after the relay's":                   named(1, func(old string) string { return old + "0" }),
+		"the relay of another run":                   func(string) (string, error) { return socketIn(t, "20261225-100000-abc124"), nil },
 	} {
-		path := socketIn(t)
-		path, err := change(path, filepath.Dir(path))
+		path, err := change(socketIn(t, spec.Run))
 		if err != nil {
 			t.Fatalf("%s: %v", what, err)
 		}
 		ran, err := start(path)
 		if err == nil || ran != "" {
 			t.Errorf("%s: %v, and it ran %q", what, err, ran)
-		} else if path != "s" && strings.Contains(err.Error(), path) {
+		} else if strings.Contains(err.Error(), path) {
 			t.Errorf("%s: the message holds the path: %v", what, err)
 		}
 	}
