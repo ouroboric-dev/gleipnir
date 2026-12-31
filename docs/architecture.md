@@ -46,6 +46,11 @@ The harness: agent adapters, the devcontainer sandbox driver, policies and the c
   deepseek-v4-flash took its prompt for an empty message in that state (v0-H17). Another value is an error from
   `New` and `ConfigJSON`. The `claude-code` and `scripted` adapters ignore the setting. Whether OpenRouter rejects
   `low` or `medium` for a model that does not support them is unverified.
+- Keeps in `modelfacts` the two tables that go by the endpoint's own name for a model (change model-endpoints). No
+  adapter reads them yet. `ByMaker` gives what a program's own catalogue would know: DeepSeek wants reasoning in every
+  earlier answer, and Claude wants marks for its cache. It also says when a name shows no maker. `AddedEffort` gives the
+  field in which the pinned OpenCode puts an effort that nobody chose, for each of its two packages. Its rows are read
+  again when the pin of OpenCode moves.
 - The `opencode` adapter runs a local model (`local/<name>`, local-models spec §3.8) when `Config.Local` names
   the model server (`BaseURL`, `Context`, `Output`) and `Config.Price` is above 0 for input and output. The
   session names one provider, `LocalProvider` (`local`), speaking the OpenAI-compatible protocol to the server,
