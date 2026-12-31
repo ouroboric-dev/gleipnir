@@ -12,7 +12,6 @@
       "cost_estimated": true
     },
     "transcript_file": "review-1.jsonl",
-    "provider": "openrouter",
     "cli_version": "1.18.32",
     "failure": "",
     "output": "All 12 files done. Counts of lines containing \"sierra\":\n\n| File | Count |\n|------|-------|\n| f1.txt | 101 |\n| f2.txt | 97 |\n| f3.txt | 99 |\n| f4.txt | 95 |\n| f5.txt | 101 |\n| f6.txt | 91 |\n| f7.txt | 95 |\n| f8.txt | 96 |\n| f9.txt | 90 |\n| f10.txt | 99 |\n| f11.txt | 100 |\n| f12.txt | 92 |\n\n**Total: 1156** across all 12 files (120 lines each).",

@@ -8,7 +8,6 @@ import (
 
 	"github.com/ouroboric-dev/gungnir"
 	gagent "github.com/ouroboric-dev/gungnir/agent"
-	"github.com/ouroboric-dev/gungnir/schema"
 	"github.com/santhosh-tekuri/jsonschema/v6"
 )
 
@@ -37,8 +36,8 @@ var optionsSchema = sync.OnceValue(func() *jsonschema.Schema {
 func Spec() gagent.Spec {
 	return gagent.Spec{
 		Name: "scripted",
-		New: func(role schema.Role, env gagent.Env) (gungnir.Agent, error) {
-			p, ok := role.Options["script"].(string)
+		New: func(set gagent.Settings, _ gagent.Place, env gagent.Env) (gungnir.Agent, error) {
+			p, ok := set.Options["script"].(string)
 			if !ok || p == "" {
 				return nil, fmt.Errorf("scripted: options.script: a scripted role needs the path of its script")
 			}
@@ -47,7 +46,6 @@ func Spec() gagent.Spec {
 			}
 			return Load(p)
 		},
-		ReadsImages: func(schema.Role) bool { return false },
-		Options:     optionsSchema(),
+		Options: optionsSchema(),
 	}
 }

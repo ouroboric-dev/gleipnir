@@ -556,8 +556,8 @@ func TestASessionThatCallsToolsPastItsTurnCapIsEnded(t *testing.T) {
 	if err != nil || l.asked != 2 || r.Status != gungnir.StatusFailed || r.Failure != gungnir.FailureTurnLimit || r.Summary != want {
 		t.Errorf("Run = %+v, %v after %d turns; want a turn limit after 2", r, err, l.asked)
 	}
-	if r.Usage.Turns != 2 || r.Usage.InTok != 200 || r.Usage.OutTok != 14 || r.Provider != "local" || r.TranscriptPath == "" {
-		t.Errorf("Usage = %+v, Provider = %q; want the 2 turns used", r.Usage, r.Provider)
+	if r.Usage.Turns != 2 || r.Usage.InTok != 200 || r.Usage.OutTok != 14 || r.TranscriptPath == "" {
+		t.Errorf("Usage = %+v; want the 2 turns used", r.Usage)
 	}
 	// Without a contract the same session is reported as it ended: ok.
 	l = &live{turn: stubborn}

@@ -108,7 +108,6 @@ func (d *driver) Finish(ctx context.Context, t gungnir.Task, stream []byte, exit
 		return gungnir.Result{}, &gungnir.SessionError{Kind: unfinished(seen, exit, stderr), Usage: used,
 			Err: fmt.Errorf("claude-code: %w (exit %d; stderr: %s)", err, exit, tail(stderr))}
 	}
-	r.Provider = "anthropic"
 	if t.Output != "" {
 		// A read failure is an error, not a nil Submitted: Result has no field to say why, and Odin would repair
 		// blind. The session's usage goes with it.

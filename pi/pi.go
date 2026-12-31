@@ -19,7 +19,6 @@ import (
 
 	runner "github.com/ouroboric-dev/gleipnir/session" // as runner: the tests of this package have a session of their own
 	"github.com/ouroboric-dev/gungnir"
-	"github.com/ouroboric-dev/gungnir/schema"
 )
 
 // KeyVar is the one credential the adapter passes, for an OpenRouter model: a dedicated key with a hard credit limit.
@@ -89,7 +88,7 @@ func New(model string, cfg Config) (*Agent, error) {
 	if cfg.Inactivity != nil && *cfg.Inactivity < 0 {
 		return nil, fmt.Errorf("pi: inactivity %v is negative; use 0 to turn the guard off", *cfg.Inactivity)
 	}
-	if name, ok := schema.LocalModel(model); ok {
+	if name, ok := localModelName(model); ok {
 		return newLocal(name, cfg)
 	}
 	if strings.HasPrefix(model, "local/") {

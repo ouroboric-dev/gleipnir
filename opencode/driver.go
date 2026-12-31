@@ -124,7 +124,7 @@ func (d *driver) Finish(ctx context.Context, t gungnir.Task, stream []byte, exit
 		return gungnir.Result{}, &gungnir.SessionError{Kind: kind, Usage: used,
 			Err: fmt.Errorf("opencode: %w (exit %d; stderr: %s)", err, exit, tail(stderr))}
 	}
-	r.Provider, r.CLIVersion = d.a.provider(), d.version
+	r.CLIVersion = d.version
 	if t.Output != "" {
 		// A read failure is an error, not a nil Submitted: Result has no field to say why, and Odin would repair
 		// blind. The session's usage goes with it.

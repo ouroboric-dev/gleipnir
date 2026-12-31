@@ -1,6 +1,8 @@
 package opencode
 
 import (
+	"errors"
+	"regexp"
 	"strings"
 
 	sess "github.com/ouroboric-dev/gleipnir/session"
@@ -13,44 +15,34 @@ import (
 func Spec() gagent.Spec {
 	return gagent.Spec{
 		Name:        "opencode",
-		New:         newFromRole,
-		ReadsImages: func(role schema.Role) bool { return role.Images },
-		Paid:        func(schema.Role) bool { return true },
-		RunsLocal:   true,
+		API:         schema.APIOpenAI,
+		Program:     "opencode",
+		New:         newForPlace,
+		ReadsImages: func(p gagent.Place) bool { return p.Images },
 		SandboxOnly: true,
-		Hosts:       func(schema.Role) []string { return Hosts },
-		// Doctor's warnings are "<what>: <message>"; odin prints each at the step that owns <what>. Doctor is not given
-		// the role's name, so the message holds {role} where the name goes, and odin puts it in.
-		Doctor: func(role schema.Role, _ gagent.Env) []string {
-			if role.Price == nil && strings.HasPrefix(role.Model, "openrouter/anthropic/") {
-				return []string{"price: role {role} uses " + role.Model + ", which OpenRouter reports at cost 0; set roles.{role}.price in factory.yaml or its sessions are refused and the dollar caps cannot count them"}
-			}
-			return nil
-		},
 	}
 }
 
-func newFromRole(role schema.Role, env gagent.Env) (gungnir.Agent, error) {
-	// The schema checks Reasoning when factory.yaml loads and New checks it again, so a bad value does not pass here
-	// unseen.
-	cfg := Config{Privacy: env.Privacy, Reasoning: role.Reasoning, Images: role.Images, Getenv: env.Getenv}
-	if role.Inactivity != "" {
-		d, err := sess.ParseInactivity(role.Inactivity)
+// newForPlace serves openrouter alone, as before, until the adapter has one path for every place (ou-0mo.16.8).
+func newForPlace(s gagent.Settings, p gagent.Place, env gagent.Env) (gungnir.Agent, error) {
+	if p.Kind != schema.EndpointOpenRouter {
+		return nil, errors.New("opencode: only openrouter is served yet")
+	}
+	cfg := Config{Privacy: env.Privacy, Reasoning: p.Effort, Images: p.Images, Getenv: env.Getenv}
+	if s.Inactivity != "" {
+		d, err := sess.ParseInactivity(s.Inactivity)
 		if err != nil {
 			return nil, err
 		}
 		cfg.Inactivity = &d
 	}
-	if p := role.Price; p != nil {
-		cfg.Price = &Price{Input: p.Input, Output: p.Output, CacheRead: p.CacheRead, CacheWrite: p.CacheWrite}
-	}
-	if _, local := schema.LocalModel(role.Model); local {
-		l, err := gagent.ResolveLocal(role, env.Models)
-		if err != nil {
-			return nil, err
-		}
-		cfg.Local = &Local{BaseURL: l.BaseURL, Context: l.Context, Output: l.Output}
-		cfg.Price = &Price{Input: l.Price.Input, Output: l.Price.Output, CacheRead: l.Price.CacheRead, CacheWrite: l.Price.CacheWrite}
-	}
-	return New(role.Model, cfg)
+	return New("openrouter/"+p.Model, cfg)
+}
+
+var localName = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
+
+// localModelName returns the name of a local/<name> model. It goes with the path to the model server.
+func localModelName(model string) (string, bool) {
+	name, ok := strings.CutPrefix(model, "local/")
+	return name, ok && localName.MatchString(name)
 }
