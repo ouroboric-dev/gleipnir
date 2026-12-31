@@ -18,6 +18,8 @@ const (
 	againAfter = 5 * time.Second // between two tries
 )
 
+const aRouter = "a model's name that lets the provider choose"
+
 // small is what a small request came to, and the line that says it.
 type small struct {
 	Model   string   `json:"model"`
@@ -31,6 +33,7 @@ type small struct {
 	Spent    *spent `json:"spent,omitempty"`
 	Signed   bool   `json:"signed_reasoning,omitempty"` // which the program would not send back
 	Confirms bool   `json:"confirms,omitempty"`         // a 401 to a session, and no line asked for it
+	Refused  string `json:"refused,omitempty"`          // why nothing was sent
 }
 
 // askSmall takes the line that asks for a small request. They go one after the other, beside the reader of the input.
@@ -81,6 +84,10 @@ func (g *gateway) askSmall(v any) string {
 // word and one tool, since every session has tools, and the least answer that the endpoint gives.
 func (g *gateway) small(ctx context.Context, model, program, effort string) small {
 	a := small{Model: model, Program: program, Effort: effort}
+	if g.endpoint.kind != kindClaude && choosesModel(g.endpoint.kind, model) { // as the check of each session's requests
+		a.Refused = aRouter
+		return a
+	}
 	claude, lists, target := g.endpoint.kind == kindClaude, g.listsOf(program), pathChat
 	body := map[string]any{"model": model, "messages": []map[string]string{{"role": "user", "content": "hi"}}}
 	if claude {

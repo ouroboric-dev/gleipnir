@@ -243,6 +243,38 @@ func TestAServerThatLoads(t *testing.T) {
 	}
 }
 
+// A name that no session may ask for fails at once, with a reason of its own, and nothing is sent.
+func TestNoSmallRequestToARouter(t *testing.T) {
+	var s sayer
+	s.set(says(200, smallAnswerOf))
+	g, server, _ := gate(t, "", s.say)
+	r, router, _ := routed(t, s.say)
+	for _, tc := range []struct {
+		g      *program
+		server *standIn
+		names  []string
+	}{
+		{g, server, []string{"openrouter/auto", "maker/model:online", "maker/model:Online:free", "@preset/mine", "maker/model@preset/mine"}},
+		{r, router, []string{"openrouter/auto", "~openrouter/any", "OpenRouter/free", "maker/model:online", "@preset/mine"}},
+	} {
+		for _, name := range tc.names {
+			a := tc.g.small(name, "pi", "")
+			if a["passed"] != false || a["refused"] != "a model's name that lets the provider choose" || a["status"] != nil || a["size"] != nil || a["spent"] != nil {
+				t.Errorf("%s: small %v", name, a)
+			}
+		}
+		if n := len(tc.server.took()); n != 0 {
+			t.Errorf("the server took %d requests", n)
+		}
+		if a := tc.g.small("maker/online", "pi", ""); a["passed"] != true || a["refused"] != nil {
+			t.Errorf("an ordinary name: small %v", a)
+		}
+	}
+	if a := g.small("openrouter/other", "pi", ""); a["passed"] != true { // is an ordinary name at an own endpoint
+		t.Errorf("small %v", a)
+	}
+}
+
 func TestNoSessionCanCauseIt(t *testing.T) {
 	var s sayer
 	s.set(says(200, smallAnswerOf))
