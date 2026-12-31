@@ -432,7 +432,8 @@ nothing else.
   check takes the body. The request to the provider has the endpoint's credential, or no `authorization` when there is
   none, the body's bytes, the headers of the list, `content-type: application/json` of the gateway's own and the
   `oauth-` value of `anthropic-beta`. The answer's status, headers and body go back as they come; no redirect is
-  followed. It dials only the socket, or the addresses that were given on the endpoint's port. Over https it takes a
+  followed. It dials only the socket, or the addresses that were given on the endpoint's port. Once the addresses
+  change, no new request uses a connection to an old one; an answer that is open comes whole. Over https it takes a
   certificate of the endpoint's name alone, which nothing switches off. It looks up no name and uses no proxy.
 - **Refusals** have the form of an error that the endpoint's protocol has, and a text that begins with `ygg-gateway
   refused`: 401 for the placeholder, 403 for a method, path, query, upgrade, encoding or what the check finds, 400 for a

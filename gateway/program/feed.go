@@ -54,7 +54,7 @@ func (g *gateway) line(line []byte) string {
 		}
 		e, reason := readEndpoint(value)
 		if reason == "" {
-			g.endpoint, g.transport = e, e.transport(g)
+			g.endpoint, g.transport = e, e.transport(nil)
 		}
 		return reason
 	}
@@ -120,7 +120,7 @@ func (g *gateway) setAddresses(v any) string {
 	for i, s := range list {
 		addresses[i] = netip.MustParseAddr(s)
 	}
-	g.setProvider(addresses) // a request reads them while this line is taken
+	g.setProvider(addresses)
 	return ""
 }
 

@@ -1,7 +1,6 @@
 // Command ygg-gateway is the gateway of one endpoint, where a run's models are served (changes
 // credential-gateway-claude-code and model-endpoints). It runs outside the sandbox, holds the endpoint's credential and
-// checks what a session sends. It uses the standard library only: its source is what
-// the image is built from.
+// checks what a session sends. It uses the standard library only: its source is what the image is built from.
 //
 //	ygg-gateway -network <the run's internal network, such as 10.89.3.0/24> -port <port> -lists <a file of lists>...
 //

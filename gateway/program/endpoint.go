@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"net"
 	"net/netip"
 	"regexp"
@@ -117,11 +118,12 @@ func readEndpoint(v any) (*endpoint, string) {
 	e.scheme, _ = at["scheme"].(string)
 	e.name, okName = at["name"].(string)
 	e.path, okPath = at["path"].(string)
-	port, _ := at["port"].(float64)
-	e.port = strconv.Itoa(int(port))
+	number, _ := at["port"].(json.Number)
+	e.port = number.String()
+	port, _ := strconv.Atoi(e.port)
 	switch {
 	case e.scheme != "https" && e.scheme != "http", !okName || !isHost(e.name), !okPath || !isPath(e.path),
-		port < 1 || port > 65535 || port != float64(int(port)):
+		port < 1 || port > 65535 || strconv.Itoa(port) != e.port:
 		return nil, badAddress
 	case e.name == known[kindClaude].name || e.name == known[kindOpenRouter].name:
 		return nil, knownAddress // also at another port

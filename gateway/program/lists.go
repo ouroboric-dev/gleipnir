@@ -296,6 +296,7 @@ func strict(b []byte) (any, error) {
 		return nil, errors.New("not one JSON value")
 	}
 	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.UseNumber() // a number stays as it was written
 	var value func() (any, error)
 	value = func() (any, error) {
 		t, err := dec.Token()
