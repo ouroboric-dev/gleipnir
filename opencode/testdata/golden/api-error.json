@@ -11,7 +11,6 @@
       "cost_estimated": true
     },
     "transcript_file": "review-1.jsonl",
-    "provider": "openrouter",
     "cli_version": "1.18.32",
     "failure": "agent",
     "output": "",

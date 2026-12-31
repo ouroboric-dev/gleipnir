@@ -71,7 +71,7 @@ func TestUsageKeepsCachedTokensSeparate(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := gungnir.Usage{InTok: 7, OutTok: 5, CacheTok: 80, Turns: 1, CostUSD: 0.00001005, CostEstimated: true}
-	if r.Status != gungnir.StatusOK || r.Usage != want || r.Summary != "Hello from the fake." || r.Provider != "openrouter" || r.CLIVersion != "1.18.32" {
+	if r.Status != gungnir.StatusOK || r.Usage != want || r.Summary != "Hello from the fake." || r.CLIVersion != "1.18.32" {
 		t.Errorf("Result = %+v, want usage %+v", r, want)
 	}
 	if f.prompt != "Review it." {

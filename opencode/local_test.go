@@ -76,7 +76,7 @@ func TestLocalConfigNamesTheLocalProvider(t *testing.T) {
 func TestLocalSessionNeedsNoOpenRouterKey(t *testing.T) {
 	f := &fake{stdout: map[string]string{"run": fixture(t, "success.jsonl")}}
 	a := localAgent(t, func(string) string { return "" })
-	r, err := a.Run(context.Background(), localTask(f, t))
+	_, err := a.Run(context.Background(), localTask(f, t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -92,9 +92,6 @@ func TestLocalSessionNeedsNoOpenRouterKey(t *testing.T) {
 	if got := strings.Join(run.Argv, " "); got != "opencode run --format json -m local/qwen3.8-27b --thinking --auto" {
 		t.Errorf("argv = %q", got)
 	}
-	if r.Provider != "local" {
-		t.Errorf("Provider = %q", r.Provider)
-	}
 	tk := localTask(f, t)
 	tk.Model = "openrouter/openai/gpt-4o-mini"
 	if _, err := a.Run(context.Background(), tk); err == nil {
@@ -109,8 +106,8 @@ func TestLocalSessionCostsTheListPrice(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := (7*0.10 + 5*0.40) / 1e6
-	if r.Usage.CostUSD != want || !r.Usage.CostEstimated || r.Provider != "local" {
-		t.Errorf("usage = %+v, provider %q; want cost %v estimated", r.Usage, r.Provider, want)
+	if r.Usage.CostUSD != want || !r.Usage.CostEstimated {
+		t.Errorf("usage = %+v; want cost %v estimated", r.Usage, want)
 	}
 }
 

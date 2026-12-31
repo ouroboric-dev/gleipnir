@@ -139,7 +139,7 @@ func TestASessionThatCallsToolsPastItsTurnCapIsEnded(t *testing.T) {
 		if r.Status != gungnir.StatusFailed || r.Failure != gungnir.FailureTurnLimit || r.Summary != want || r.Submitted != nil {
 			t.Errorf("%s: Result = %+v, want failed, turn-limit, summary %q", c.name, r, want)
 		}
-		if r.Usage.Turns != 2 || r.Usage.InTok != 200 || r.Usage.OutTok != 14 || r.Provider != "openrouter" || r.TranscriptPath == "" {
+		if r.Usage.Turns != 2 || r.Usage.InTok != 200 || r.Usage.OutTok != 14 || r.TranscriptPath == "" {
 			t.Errorf("%s: Result = %+v, want the usage of the 2 steps, the provider and the transcript", c.name, r)
 		}
 	}

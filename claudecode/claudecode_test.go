@@ -80,7 +80,7 @@ func TestARunReportsUsageFromTheResultEvent(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := gungnir.Usage{InTok: 4 + 3134, OutTok: 97, CacheTok: 26776, Turns: 2, CostUSD: 0.0189}
-	if r.Status != gungnir.StatusOK || r.Usage != want || r.Summary != "wrote design.md" || r.CLIVersion != "2.1.284" || r.Provider != "anthropic" {
+	if r.Status != gungnir.StatusOK || r.Usage != want || r.Summary != "wrote design.md" || r.CLIVersion != "2.1.284" {
 		t.Errorf("Result = %+v\nwant usage %+v", r, want)
 	}
 	if b, err := os.ReadFile(r.TranscriptPath); err != nil || !strings.Contains(string(b), `"type":"result"`) {

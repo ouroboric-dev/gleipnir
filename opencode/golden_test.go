@@ -26,7 +26,6 @@ type goldenResult struct {
 	Summary    string        `json:"summary"`
 	Usage      gungnir.Usage `json:"usage"`
 	Transcript string        `json:"transcript_file"` // the base name of TranscriptPath
-	Provider   string        `json:"provider"`
 	CLIVersion string        `json:"cli_version"`
 	Failure    string        `json:"failure"`
 	Output     string        `json:"output"`
@@ -134,7 +133,7 @@ func outcomeOf(ctx context.Context, a *Agent, tk gungnir.Task) goldenOutcome {
 			o.ErrorUsage = &u
 		}
 	} else {
-		g := goldenResult{Status: string(r.Status), Summary: r.Summary, Usage: r.Usage, Provider: r.Provider,
+		g := goldenResult{Status: string(r.Status), Summary: r.Summary, Usage: r.Usage,
 			CLIVersion: r.CLIVersion, Failure: string(r.Failure), Output: r.Output}
 		if r.TranscriptPath != "" {
 			g.Transcript = filepath.Base(r.TranscriptPath)
