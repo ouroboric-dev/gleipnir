@@ -15,10 +15,13 @@ type Facts struct {
 }
 
 // makers is the first table. maker is the part of a name before its "/", start is how a name without one starts.
-// Both facts are in the catalogue of pi 1.10.0, dist/providers/data/openrouter.json of @earendil-works/pi-ai, as
-// requiresReasoningContentOnAssistantMessages and cacheControlFormat. There the first stands at DeepSeek's V4 models
-// alone. Here it goes by the maker, as in OpenCode 1.18.32 (packages/opencode/src/provider/transform.ts, function
-// normalizeMessages): an older model then gets an empty field more.
+// The facts come from the source of the two pinned programs. Here the maker alone decides, as the delta says (R12), also
+// where a program goes by something else.
+//   - DeepSeek: OpenCode 1.18.32, packages/opencode/src/provider/transform.ts, function normalizeMessages, for every name
+//     that holds "deepseek". pi 1.10.0 has it in its catalogue, dist/providers/data/openrouter.json of
+//     @earendil-works/pi-ai, as requiresReasoningContentOnAssistantMessages, for DeepSeek's V4 models and one of Moonshot.
+//   - Claude: pi's dist/api/openai-completions.js, cacheControlFormat, for every name at OpenRouter that starts with
+//     "anthropic/".
 var makers = []struct {
 	maker, start string
 	facts        Facts
@@ -30,7 +33,7 @@ var makers = []struct {
 // ByMaker gives the facts of the model that the endpoint calls name. shown says whether the name shows a maker: false
 // means that no fact is known, which is not the same as a maker that needs none.
 func ByMaker(name string) (facts Facts, shown bool) {
-	name = strings.ToLower(name)
+	name = strings.TrimPrefix(strings.ToLower(name), "~") // OpenRouter's mark of a name that moves, such as ~anthropic/claude-haiku-latest
 	maker, _, slash := strings.Cut(name, "/")
 	for _, m := range makers {
 		if slash && maker == m.maker || !slash && strings.HasPrefix(name, m.start) {
