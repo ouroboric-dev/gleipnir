@@ -86,6 +86,12 @@ func chatLists(program, kind string) object {
 // chatAt starts a gateway with the first line and the lists of both programs, and gives it its beats.
 func chatAt(t *testing.T, ldflags, first string) *program {
 	t.Helper()
+	return chatOn(t, ldflags, first, true)
+}
+
+// chatOn does so for an endpoint with addresses, or with a socket.
+func chatOn(t *testing.T, ldflags, first string, addresses bool) *program {
+	t.Helper()
 	port := freePort(t)
 	cmd := command(build(t, ldflags), "127.0.0.1/32", port)
 	folder := t.TempDir()
@@ -105,7 +111,9 @@ func chatAt(t *testing.T, ldflags, first string) *program {
 	g := run(t, cmd, port)
 	g.chat = true
 	g.raw(first)
-	g.send("addresses", []string{"127.0.0.1"})
+	if addresses {
+		g.send("addresses", []string{"127.0.0.1"})
+	}
 	g.send("beat", true)
 	if l := g.line(); l != `{"ready":{}}` {
 		t.Fatalf("got %s, want ready", l)

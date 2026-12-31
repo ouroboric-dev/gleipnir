@@ -8,7 +8,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -560,5 +563,86 @@ func TestALongStreamGoesOn(t *testing.T) {
 	}
 	if rest, err := io.ReadAll(lines); err != nil || !strings.HasSuffix(string(rest), finished+allDone) {
 		t.Errorf("the rest: %q %v", rest, err)
+	}
+}
+
+// Go names the path that a socket was bound to in the error of a write or a read, and that is a path of the host. None
+// of it comes to a session or into a report, wherever in a request the connection breaks.
+func TestABrokenSocketNamesNoPath(t *testing.T) {
+	folder, err := os.MkdirTemp("", "gw") // the path of a socket is short
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(folder)
+	bound, reached := filepath.Join(folder, "madeuprelay", "new"), filepath.Join(folder, "s")
+	if err := os.Mkdir(filepath.Dir(bound), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	l := listen(t, "unix", bound)
+	defer l.Close()
+	if err := os.Symlink(bound, reached); err != nil {
+		t.Fatal(err)
+	}
+	const head = "HTTP/1.1 200 OK\r\nContent-Type: "
+	ways := map[string]struct {
+		read   int    // of the request, before the server goes; -1 for the whole of it
+		answer string // what it says before
+	}{
+		"in the body of the request": {4096, ""},
+		"before an answer":           {-1, ""},
+		"in a head":                  {-1, head},
+		"in an object":               {-1, head + "application/json\r\nContent-Length: 100\r\n\r\n{"},
+		"in a stream":                {-1, head + "text/event-stream\r\nContent-Length: 1000\r\n\r\n" + chunk(`{"content":"hi"}`)},
+	}
+	next := make(chan string, 1)
+	large := strings.Replace(aChat, "Say OK.", strings.Repeat("a", 8<<20), 1)
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			way := ways[<-next]
+			if way.read > 0 {
+				io.CopyN(io.Discard, c, int64(way.read))
+			} else if req, err := http.ReadRequest(bufio.NewReader(c)); err == nil {
+				io.Copy(io.Discard, req.Body)
+			}
+			io.WriteString(c, way.answer)
+			c.Close()
+		}
+	}()
+
+	// Control: such an error does name the path.
+	next <- "in the body of the request"
+	c, err := net.Dial("unix", reached)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for err == nil {
+		_, err = c.Write(make([]byte, 64<<10))
+	}
+	c.Close()
+	if !strings.Contains(err.Error(), "madeuprelay") {
+		t.Fatalf("control: the error of a write is %q, and does not name the path", err)
+	}
+
+	g := chatOn(t, " -X main.socketOverride="+reached, own("null", "socket", `{"path":"/v1"}`), false)
+	p := g.beginChat("a", chatModel)
+	for what := range ways {
+		next <- what
+		r := g.post(p, toChat, large)
+		if stream := what == "in a stream"; stream != (r.err != nil) || !stream && (r.status != 502 || !strings.Contains(r.body, "ygg-gateway: "+aBreak)) {
+			t.Errorf("%s: got %d %q %v", what, r.status, r.body, r.err)
+		}
+		if e := g.next("cut"); e["size"] != float64(len(large)) {
+			t.Errorf("%s: cut %v", what, e)
+		}
+	}
+	os.Remove(reached) // and a dial that fails
+	g.post(p, toChat, aChat)
+	g.next("cut")
+	if all := g.stdout.String() + g.stderr.String() + g.answers.String(); strings.Contains(all, "madeuprelay") || strings.Contains(all, folder) {
+		t.Errorf("the path of the host is in an output or an answer: %q", all)
 	}
 }
