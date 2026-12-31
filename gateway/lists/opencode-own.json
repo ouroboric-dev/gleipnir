@@ -1,0 +1,117 @@
+{
+  "endpoint": "own",
+  "fields": {
+    "max_tokens": "both",
+    "messages": "both",
+    "messages[].cache_control": "stand-in",
+    "messages[].cache_control<ephemeral>.type": "stand-in",
+    "messages[].content": "both",
+    "messages[].content[]<image_url>.cache_control": "stand-in",
+    "messages[].content[]<image_url>.cache_control<ephemeral>.type": "stand-in",
+    "messages[].content[]<image_url>.image_url": "stand-in",
+    "messages[].content[]<image_url>.image_url.url": "stand-in",
+    "messages[].content[]<image_url>.type": "stand-in",
+    "messages[].content[]<text>.cache_control": "stand-in",
+    "messages[].content[]<text>.cache_control<ephemeral>.type": "stand-in",
+    "messages[].content[]<text>.text": "stand-in",
+    "messages[].content[]<text>.type": "stand-in",
+    "messages[].reasoning_content": "both",
+    "messages[].role": "both",
+    "messages[].tool_call_id": "both",
+    "messages[].tool_calls": "both",
+    "messages[].tool_calls[]<function>.cache_control": "stand-in",
+    "messages[].tool_calls[]<function>.cache_control<ephemeral>.type": "stand-in",
+    "messages[].tool_calls[]<function>.function": "both",
+    "messages[].tool_calls[]<function>.function.arguments": "both",
+    "messages[].tool_calls[]<function>.function.name": "both",
+    "messages[].tool_calls[]<function>.id": "both",
+    "messages[].tool_calls[]<function>.type": "both",
+    "model": "both",
+    "reasoning_effort": "both",
+    "stream": "both",
+    "stream_options": "both",
+    "stream_options.include_usage": "both",
+    "tool_choice": "both",
+    "tools": "both",
+    "tools[]<function>.function": "both",
+    "tools[]<function>.function.description": "both",
+    "tools[]<function>.function.name": "both",
+    "tools[]<function>.function.parameters": "both",
+    "tools[]<function>.type": "both",
+    "top_p": "stand-in"
+  },
+  "free": {
+    "messages[].tool_calls[]<function>.function.arguments": "both",
+    "tools[]<function>.function.parameters": "both"
+  },
+  "headers": {
+    "accept": "both",
+    "accept-encoding": "both",
+    "authorization": "both",
+    "connection": "both",
+    "content-length": "both",
+    "content-type": "both",
+    "host": "both",
+    "user-agent": "both",
+    "x-session-affinity": "both",
+    "x-session-id": "both"
+  },
+  "parts": {
+    "provider": "1.18.32",
+    "stand-in": "1.18.32"
+  },
+  "program": "opencode",
+  "roles": {
+    "assistant": "both",
+    "system": "both",
+    "tool": "both",
+    "user": "both"
+  },
+  "signed_reasoning": false,
+  "types": {
+    "messages[]": {
+      "(no type)": "both"
+    },
+    "messages[].cache_control": {
+      "ephemeral": "stand-in"
+    },
+    "messages[].content": {
+      "(a string)": "both"
+    },
+    "messages[].content[]": {
+      "image_url": "stand-in",
+      "text": "stand-in"
+    },
+    "messages[].content[]<image_url>.cache_control": {
+      "ephemeral": "stand-in"
+    },
+    "messages[].content[]<image_url>.image_url": {
+      "(no type)": "stand-in"
+    },
+    "messages[].content[]<text>.cache_control": {
+      "ephemeral": "stand-in"
+    },
+    "messages[].tool_calls[]": {
+      "function": "both"
+    },
+    "messages[].tool_calls[]<function>.cache_control": {
+      "ephemeral": "stand-in"
+    },
+    "messages[].tool_calls[]<function>.function": {
+      "(no type)": "both"
+    },
+    "stream_options": {
+      "(no type)": "both"
+    },
+    "tool_choice": {
+      "(a string)": "both"
+    },
+    "tools[]": {
+      "function": "both"
+    },
+    "tools[]<function>.function": {
+      "(no type)": "both"
+    }
+  },
+  "version": "1.18.32"
+}

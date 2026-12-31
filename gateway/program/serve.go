@@ -290,6 +290,16 @@ func (g *gateway) server() *http.Server {
 	}
 }
 
+// hasLists says whether some program has lists at a kind of endpoint.
+func (g *gateway) hasLists(kind string) bool {
+	for _, l := range g.lists {
+		if l.kind == kind {
+			return true
+		}
+	}
+	return false
+}
+
 // listsOf returns the lists of a program at the gateway's endpoint, or nil when there are none.
 func (g *gateway) listsOf(program string) *Lists { return g.lists[g.endpoint.kind+" "+program] }
 

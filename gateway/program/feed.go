@@ -53,6 +53,9 @@ func (g *gateway) line(line []byte) string {
 			return badFirst
 		}
 		e, reason := readEndpoint(value)
+		if reason == "" && !g.hasLists(e.kind) {
+			reason = noKind
+		}
 		if reason == "" {
 			g.endpoint, g.transport = e, e.transport(nil)
 		}

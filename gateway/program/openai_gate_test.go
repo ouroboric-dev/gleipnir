@@ -83,6 +83,34 @@ func chatLists(program, kind string) object {
 		"free": set("tools[]<function>.function.parameters", call+".function.arguments")}
 }
 
+// everyChatList are made-up lists of both programs at both kinds of endpoint.
+func everyChatList(t *testing.T) []*Lists {
+	t.Helper()
+	var out []*Lists
+	for _, k := range chatKinds {
+		l, err := Load(body(t, chatLists(k.program, k.kind)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, l)
+	}
+	return out
+}
+
+// chatFiles writes the same lists, and returns the arguments that give them to the program.
+func chatFiles(t *testing.T) []string {
+	t.Helper()
+	folder, args := t.TempDir(), []string(nil)
+	for _, k := range chatKinds {
+		file := filepath.Join(folder, k.String()+".json")
+		if err := os.WriteFile(file, body(t, chatLists(k.program, k.kind)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		args = append(args, "-lists", file)
+	}
+	return args
+}
+
 // chatAt starts a gateway with the first line and the lists of both programs, and gives it its beats.
 func chatAt(t *testing.T, ldflags, first string) *program {
 	t.Helper()
@@ -94,20 +122,7 @@ func chatOn(t *testing.T, ldflags, first string, addresses bool) *program {
 	t.Helper()
 	port := freePort(t)
 	cmd := command(build(t, ldflags), "127.0.0.1/32", port)
-	folder := t.TempDir()
-	for _, program := range []string{"opencode", "pi"} {
-		for _, kind := range []string{kindOpenRouter, kindOwn} {
-			b, err := json.Marshal(chatLists(program, kind))
-			if err != nil {
-				t.Fatal(err)
-			}
-			file := filepath.Join(folder, program+"-"+kind+".json")
-			if err := os.WriteFile(file, b, 0o600); err != nil {
-				t.Fatal(err)
-			}
-			cmd.Args = append(cmd.Args, "-lists", file)
-		}
-	}
+	cmd.Args = append(cmd.Args, chatFiles(t)...)
 	g := run(t, cmd, port)
 	g.chat = true
 	g.raw(first)
@@ -490,7 +505,9 @@ func TestAProgramWithoutLists(t *testing.T) {
 	l := listen(t, "tcp", "127.0.0.1:0")
 	server := plain(t, l, aReply)
 	port := freePort(t)
-	g := run(t, command(build(t, ""), "127.0.0.1/32", port), port) // with the lists of Claude Code alone
+	cmd := command(build(t, ""), "127.0.0.1/32", port)
+	cmd.Args = append(cmd.Args, chatFiles(t)[:2]...) // those of opencode at an own endpoint, and none of pi
+	g := run(t, cmd, port)
 	g.chat = true
 	g.raw(own("null", "address", atPort("http", l.Addr())))
 	g.send("addresses", []string{"127.0.0.1"})

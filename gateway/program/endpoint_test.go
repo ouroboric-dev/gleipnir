@@ -194,7 +194,7 @@ func TestTheFirstLineSaysStrict(t *testing.T) {
 	}
 	// What it says is kept: the check of a request asks for it.
 	for _, strict := range []bool{true, false} {
-		g := newGateway(netip.Prefix{}, 0, nil, io.Discard)
+		g := newGateway(netip.Prefix{}, 0, append(everyChatList(t), lists(t)), io.Discard)
 		line := `{"endpoint":{"kind":"openrouter","credential":` + made + `,"strict":` + strconv.FormatBool(strict) + `}}`
 		if reason := g.line([]byte(line)); reason != "" || g.endpoint.strict != strict {
 			t.Errorf("strict %t: %q, %t", strict, reason, g.endpoint.strict)
@@ -207,7 +207,7 @@ func TestTheFirstLineSaysStrict(t *testing.T) {
 		own("null", "address", atHome):                                      "",
 		own("null", "socket", aSocket):                                      "",
 	} {
-		if got := newGateway(netip.Prefix{}, 0, nil, io.Discard).line(strict(line)); got != want {
+		if got := newGateway(netip.Prefix{}, 0, append(everyChatList(t), lists(t)), io.Discard).line(strict(line)); got != want {
 			t.Errorf("strict, %s: %q, want %q", line, got, want)
 		}
 	}
@@ -248,7 +248,7 @@ func TestAKnownAddressCannotBeGiven(t *testing.T) {
 	}
 	// The two known ones are where the program says, on port 443, whatever else a line says.
 	for kind, want := range map[string]string{"claude": "https://api.anthropic.com/x", "openrouter": "https://openrouter.ai/api/v1/x"} {
-		g := newGateway(netip.Prefix{}, 0, nil, io.Discard)
+		g := newGateway(netip.Prefix{}, 0, append(everyChatList(t), lists(t)), io.Discard)
 		if reason := g.line([]byte(`{"endpoint":{"kind":"` + kind + `","credential":` + made + `,"strict":false}}`)); reason != "" {
 			t.Fatal(reason)
 		}
