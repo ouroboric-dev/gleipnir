@@ -138,6 +138,7 @@ type events struct {
 	part   []byte // of an event that has not ended
 	inLine bool
 	cr     bool // the last byte was a CR, so an LF after it ends no other line
+	ahead  bool // the last event passed before those that wait
 	held   []waiting
 	size   int               // of what is held
 	tails  map[string]string // by the place of a text, its end that may be the beginning of the secret
@@ -148,13 +149,17 @@ type waiting struct {
 	open map[string]int // the texts that may go on, and how much of each came since
 }
 
-// split takes the next bytes of the stream, and returns the events that they end.
+// split takes the next bytes of the stream, and returns the events that they end. An event ends at the CR of its empty
+// line, since no LF may follow: one that does comes alone, as any further empty line does.
 func (e *events) split(b []byte) [][]byte {
 	var out [][]byte
 	for _, c := range b {
 		e.part = append(e.part, c)
 		if c == '\n' && e.cr {
-			e.cr = false
+			if e.cr = false; len(e.part) == 1 {
+				out = append(out, e.part)
+				e.part = nil
+			}
 			continue
 		}
 		e.cr = c == '\r'
@@ -179,7 +184,15 @@ func (e *events) take(raw []byte) ([]byte, bool) {
 	if found, _ := seek(e.secret, string(raw)); found {
 		return nil, false
 	}
-	if isSignOfLife(raw) {
+	if last := len(e.held) - 1; string(raw) == "\n" || string(raw) == "\r" { // it stays behind the event before it
+		if e.ahead || last < 0 {
+			return raw, true
+		}
+		e.held[last].raw = append(e.held[last].raw, raw...)
+		e.size += len(raw)
+		return nil, true
+	}
+	if e.ahead = isSignOfLife(raw); e.ahead {
 		return raw, true // it says nothing of a guess, and a silent model may leave a text waiting for long
 	}
 	said := map[string]string{}
@@ -226,11 +239,15 @@ func (e *events) take(raw []byte) ([]byte, bool) {
 	return pass, true
 }
 
-// isSignOfLife says whether an event holds nothing but comments, or is a ping of claude with nothing else in it.
+// isSignOfLife says whether a whole event holds nothing but comments, or is a ping of claude with nothing else in it.
 func isSignOfLife(raw []byte) bool {
-	for _, line := range strings.Split(lineEnds.Replace(string(raw)), "\n") {
+	text, whole := strings.CutSuffix(lineEnds.Replace(string(raw)), "\n\n")
+	if !whole {
+		return false
+	}
+	for _, line := range strings.Split(text, "\n") {
 		switch name, value, _ := strings.Cut(line, ":"); name {
-		case "": // a comment, or the empty line at the end
+		case "": // a comment
 		case "event":
 			if strings.TrimSpace(value) != "ping" {
 				return false
@@ -365,8 +382,8 @@ func (g *gateway) relay(res *http.Response, a *account, strictly bool, send func
 			stream.part = nil
 		}
 		var pass []byte
-		done := false
-		for _, raw := range ready {
+		done, open := false, false // open says that the next byte tells whether the last event has ended
+		for i, raw := range ready {
 			if !searchable(secret, raw) {
 				return noText, false
 			}
@@ -380,6 +397,12 @@ func (g *gateway) relay(res *http.Response, a *account, strictly bool, send func
 			}
 			text := data(raw)
 			if done = strings.TrimSpace(text) == isDone; done {
+				if next := append(ready[i+1:], stream.part); raw[len(raw)-1] == '\r' { // an LF may belong to it
+					if string(next[0]) == "\n" {
+						pass = append(append(pass, stream.rest()...), '\n')
+					}
+					open = len(next[0]) == 0
+				}
 				break
 			}
 			v, _ := readObject([]byte(text))
@@ -392,6 +415,11 @@ func (g *gateway) relay(res *http.Response, a *account, strictly bool, send func
 			if send(append(pass, stream.rest()...)) == nil && done {
 				// The end of the body is close, and the connection then serves the next request. Nobody waits for it for long.
 				defer time.AfterFunc(afterDone, func() { res.Body.Close() }).Stop()
+				if one := make([]byte, 1); open {
+					if n, _ := io.ReadFull(res.Body, one); n == 1 && one[0] == '\n' {
+						send(one)
+					}
+				}
 				io.CopyN(io.Discard, res.Body, errorBytes)
 			}
 			return "", true
