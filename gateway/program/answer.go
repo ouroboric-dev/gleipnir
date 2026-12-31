@@ -170,6 +170,9 @@ func (e *events) take(raw []byte) ([]byte, bool) {
 	if found, _ := seek(e.secret, string(raw)); found {
 		return nil, false
 	}
+	if isSignOfLife(raw) {
+		return raw, true // it says nothing of a guess, and a silent model may leave a text waiting for long
+	}
 	said := map[string]string{}
 	if v, ok := readObject([]byte(data(raw))); ok {
 		textsOf(v, "", said)
@@ -212,6 +215,26 @@ func (e *events) take(raw []byte) ([]byte, bool) {
 		e.held = e.held[1:]
 	}
 	return pass, true
+}
+
+// isSignOfLife says whether an event holds nothing but comments, or is a ping of claude with nothing else in it.
+func isSignOfLife(raw []byte) bool {
+	for _, line := range strings.Split(lineEnds.Replace(string(raw)), "\n") {
+		switch name, value, _ := strings.Cut(line, ":"); name {
+		case "": // a comment, or the empty line at the end
+		case "event":
+			if strings.TrimSpace(value) != "ping" {
+				return false
+			}
+		case "data":
+			if v, _ := readObject([]byte(value)); len(v) != 1 || v["type"] != "ping" {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // rest returns what still waits, once the stream has ended.
