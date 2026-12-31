@@ -37,14 +37,13 @@ RESOLV="${YGG_FW_RESOLV:-/etc/resolv.conf}"
 ROUTE="${YGG_FW_ROUTE:-/proc/net/route}"
 mkdir -p "$STATE"
 
-# default_resolver ROUTE RESOLV prints the first IPv4 nameserver of RESOLV that lies in a subnet connected to the
-# interface of the default route in ROUTE, or fails and says why. ROUTE is /proc/net/route's text: each address is
-# the hex of its 32 bits in memory, so its last byte is the first octet. The default route has destination and mask
-# 00000000 (a split route such as 0.0.0.0/1 is not one); of several, the lowest metric wins, then the first listed.
-# A connected route has gateway 00000000: a route through a gateway is not the interface's subnet. POSIX awk: no
-# bit operations, no hex.
-default_resolver() {
-  awk -v resolv="$2" '
+# NET is awk that reads /proc/net/route's text: each address is the hex of its 32 bits in memory, so its last byte is
+# the first octet. The default route has destination and mask 00000000 (a split route such as 0.0.0.0/1 is not one).
+# A connected route has gateway 00000000: a route through a gateway is not the interface's subnet. isdef holds the
+# interfaces with a default route. dev is that of the one with the lowest metric, then the first listed. holds says
+# whether connected route i holds the address. POSIX awk: no bit operations, no hex.
+# shellcheck disable=SC2016 # the dollars are awk's
+NET='
     function hex(s,   i, n) {
       n = 0
       for (i = 1; i <= length(s); i++) n = n * 16 + index("0123456789ABCDEF", toupper(substr(s, i, 1))) - 1
@@ -56,23 +55,45 @@ default_resolver() {
       for (b = 1; b < 256; b *= 2) { if (x % 2 == 1 && y % 2 == 1) r += b; x = int(x / 2); y = int(y / 2) }
       return r
     }
-    function fail(msg) { print "egress: " msg | "cat 1>&2"; close("cat 1>&2"); exit 1 }
-    NR > 1 && $2 == "00000000" && $8 == "00000000" && (dev == "" || $7 + 0 < metric) { dev = $1; metric = $7 + 0 }
+    function holds(i, address,   ip, k) {
+      if (address !~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) return 0
+      split(address, ip, ".")
+      for (k = 1; k <= 4; k++) if (band(ip[k] + 0, octet(msk[i], k)) != octet(dst[i], k)) return 0
+      return 1
+    }
+    function say(msg) { print "egress: " msg | "cat 1>&2"; close("cat 1>&2") }
+    NR > 1 && $2 == "00000000" && $8 == "00000000" { isdef[$1] = 1; if (dev == "" || $7 + 0 < metric) { dev = $1; metric = $7 + 0 } }
     NR > 1 && $8 != "00000000" && $3 == "00000000" { n++; ifc[n] = $1; dst[n] = $2; msk[n] = $8 }
+'
+
+# default_resolver ROUTE RESOLV prints the first IPv4 nameserver of RESOLV that lies in a subnet connected to the
+# interface of the default route in ROUTE, or fails and says why.
+default_resolver() {
+  awk -v resolv="$2" "$NET"'
     END {
-      if (dev == "") fail("no default route in " FILENAME)
+      if (dev == "") { say("no default route in " FILENAME); exit 1 }
       while ((getline line < resolv) > 0) {
         split(line, f)
-        if (f[1] != "nameserver" || f[2] !~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) continue
-        split(f[2], ip, ".")
-        for (i = 1; i <= n; i++) {
-          if (ifc[i] != dev) continue
-          inside = 1
-          for (k = 1; k <= 4; k++) if (band(ip[k] + 0, octet(msk[i], k)) != octet(dst[i], k)) inside = 0
-          if (inside) { print f[2]; exit 0 }
-        }
+        if (f[1] != "nameserver") continue
+        for (i = 1; i <= n; i++) if (ifc[i] == dev && holds(i, f[2])) { print f[2]; exit 0 }
       }
-      fail("no nameserver of " resolv " lies in the network of the default route (" dev ")")
+      say("no nameserver of " resolv " lies in the network of the default route (" dev ")")
+      exit 1
+    }' "$1"
+}
+
+# internal ROUTE NAME ADDRESSES prints those of ADDRESSES that a service or a gateway can have: in a subnet connected to
+# an interface with no default route, and in none of an interface with one. It says which others were found for NAME.
+internal() {
+  awk -v name="$2" -v found="$3" "$NET"'
+    END {
+      m = split(found, a, " ")
+      for (j = 1; j <= m; j++) {
+        inside = 0; outside = 0
+        for (i = 1; i <= n; i++) if (holds(i, a[j])) { if (ifc[i] in isdef) outside = 1; else inside = 1 }
+        if (inside && !outside) print a[j]
+        else say(a[j] " is no address for " name ": it is on no internal network of this sandbox")
+      }
     }' "$1"
 }
 
@@ -95,14 +116,15 @@ resolve() {
 }
 
 # resolve_services prints "address port name" for every port of every service, or fails on a service that
-# has no address after WAIT tries.
+# has no address on an internal network after WAIT tries. The name is looked up in the engine's own domain.
 resolve_services() {
   [ -n "$SERVICES" ] && [ -s "$SERVICES" ] || return 0
   while read -r name port; do
     [ -n "$name" ] || continue
     tries=0
     while :; do
-      found="$(getent ahostsv4 "$name" | awk '{ print $1 }' | sort -u)"
+      found="$(getent ahostsv4 "$name.dns.podman." | awk '{ print $1 }' | sort -u | tr '\n' ' ')"
+      found="$(internal "$ROUTE" "$name" "$found")"
       [ -n "$found" ] && break
       tries=$((tries + 1))
       if [ "$tries" -ge "$WAIT" ]; then echo "egress: service $name does not resolve" >&2; return 1; fi
