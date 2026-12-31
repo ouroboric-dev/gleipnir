@@ -10,10 +10,6 @@ require (
 require (
 	github.com/ouroboric-dev/havamal v0.0.0-20261016183637-e7b4e47b4785
 	github.com/santhosh-tekuri/jsonschema/v6 v6.0.3
-	golang.org/x/image v0.48.0
 )
 
-require (
-	golang.org/x/sys v0.50.0 // indirect
-	golang.org/x/text v0.44.0 // indirect
-)
+require golang.org/x/text v0.44.0 // indirect
