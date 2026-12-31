@@ -325,6 +325,30 @@ func TestEgressFollowsAServiceAtARefresh(t *testing.T) {
 	}
 }
 
+// Two gateways: one is still starting, and the other one has another address at the refresh. Each is open on its own port
+// alone, and its name leads to its own address alone.
+func TestEgressFollowsSeveralGateways(t *testing.T) {
+	calls, state, err := runEgressWithServices(t, "api.anthropic.com\n", "late 8443\nrotating.example.com 8444\n", "YGG_SERVICE_WAIT=5", "YGG_ONCE=0", "YGG_MAX_REFRESH=1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, line := range strings.Split(calls, "\n") {
+		if strings.HasPrefix(line, "iptables -A YGG_HOSTS_") && !strings.Contains(line, "--dport 443 ") {
+			got = append(got, strings.TrimPrefix(line, "iptables -A YGG_HOSTS_"))
+		}
+	}
+	want := []string{"A -p tcp -d 10.89.0.7 --dport 8443 -j ACCEPT", "A -p tcp -d 10.0.0.1 --dport 8444 -j ACCEPT",
+		"B -p tcp -d 10.89.0.7 --dport 8443 -j ACCEPT", "B -p tcp -d 10.0.0.2 --dport 8444 -j ACCEPT"}
+	if !slices.Equal(got, want) {
+		t.Errorf("the rules of the gateways are %q, want %q", got, want)
+	}
+	hosts, _ := os.ReadFile(filepath.Join(state, "hosts"))
+	if want := "160.79.104.10 api.anthropic.com\n10.0.0.2 rotating.example.com\n10.89.0.7 late\n"; string(hosts) != want {
+		t.Errorf("after the refresh the answers are %q, want %q", hosts, want)
+	}
+}
+
 func TestEgressRefusesToOpenWhenItCannotAnswerDNS(t *testing.T) {
 	_, state, err := runEgress(t, "api.anthropic.com\n", "STUB_DNSMASQ_FAIL=1")
 	if err == nil {

@@ -205,13 +205,8 @@ func (d *Driver) Up(ctx context.Context, spec gungnir.SandboxSpec) (gungnir.Env,
 			return gungnir.Env{}, fmt.Errorf("%w: %s (run ygg sandbox build)", ErrNoImage, img)
 		}
 	}
-	if m := spec.Models; m != nil {
-		if err := d.checkInternal(ctx, "the model network", m.Network); err != nil {
-			return gungnir.Env{}, err
-		}
-	}
-	if gw := spec.Gateway; gw != nil {
-		if err := d.checkInternal(ctx, "the gateway's network", gw.Network); err != nil {
+	if len(spec.Gateways) > 0 {
+		if err := d.checkInternal(ctx, spec.Gateways[0].Network); err != nil {
 			return gungnir.Env{}, err
 		}
 	}
@@ -255,17 +250,17 @@ func (d *Driver) Up(ctx context.Context, spec gungnir.SandboxSpec) (gungnir.Env,
 	return env, nil
 }
 
-// checkInternal refuses a network that the sandbox does not make, the model server's or the gateway's, unless the
-// engine says it is internal: the firewall joins it beside its other networks, so a network with a route out would
-// be a way past the firewall's rules for the name the spec opens, and for any container on it (local-models spec
-// §3.7, §6; change credential-gateway-claude-code). An answer that is not exactly true, or no answer, is a refusal.
-func (d *Driver) checkInternal(ctx context.Context, what, name string) error {
+// checkInternal refuses the gateways' network, which the sandbox does not make, unless the engine says it is internal:
+// the firewall joins it beside its other networks, so a network with a route out would be a way past the firewall's
+// rules for the names the spec opens, and for any container on it (change credential-gateway-claude-code). An answer
+// that is not exactly true, or no answer, is a refusal.
+func (d *Driver) checkInternal(ctx context.Context, name string) error {
 	out, err := d.run(ctx, d.Podman, "network", "inspect", "--format", "{{.Internal}}", name)
 	if err != nil {
-		return fmt.Errorf("%s %s can't be inspected: %w", what, name, err)
+		return fmt.Errorf("the gateways' network %s can't be inspected: %w", name, err)
 	}
 	if got := strings.TrimSpace(string(out)); got != "true" {
-		return fmt.Errorf("%s %s is not internal (podman network inspect says %q): it must have no route out", what, name, got)
+		return fmt.Errorf("the gateways' network %s is not internal (podman network inspect says %q): it must have no route out", name, got)
 	}
 	return nil
 }

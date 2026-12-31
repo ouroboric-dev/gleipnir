@@ -13,48 +13,54 @@ import (
 	"github.com/ouroboric-dev/gungnir"
 )
 
-// The tests of the gateway's network (change credential-gateway-claude-code, R15): a sandbox whose spec names a
-// gateway joins the gateway's internal network through the firewall, which opens the gateway's name on its one port.
+// The tests of the gateways' network (changes credential-gateway-claude-code, R15, and model-endpoints, R26): a sandbox
+// whose spec names gateways joins their internal network through the firewall, which opens each gateway's name on its
+// one port.
 
-var gateway = &gungnir.Gateway{Network: "ygg-gw-run", Name: "ygg-gateway", Port: 8443}
+var gateways = []gungnir.Gateway{{Network: "ygg-gw-run", Name: "ygg-gateway", Port: 8443}, {Network: "ygg-gw-run", Name: "ygg-gateway-2", Port: 8444}}
 
-func TestTheFirewallJoinsTheGateway(t *testing.T) {
+// generateIn writes the configuration of sp in a fresh folder the engine sees as /mnt/wsl/cfg.
+func generateIn(t *testing.T, sp gungnir.SandboxSpec) (Generated, Config) {
+	t.Helper()
+	tmp := t.TempDir()
+	c := cfg()
+	c.Mounts = append(c.Mounts, PathMap{Host: tmp, Engine: "/mnt/wsl/cfg"})
+	g, err := Generate(filepath.Join(tmp, "sandbox"), sp, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return g, c
+}
+
+func TestTheFirewallJoinsTheGateways(t *testing.T) {
 	for name, tc := range map[string]struct {
-		base   gungnir.SandboxSpec
-		models *gungnir.ModelServer
-		wantFw []string
-		ports  string // the lines after those of the base spec
+		base     gungnir.SandboxSpec
+		gateways []gungnir.Gateway
+		wantFw   []string
+		ports    string // the lines after those of the base spec
 	}{
-		"alone":             {spec("/home/ana/ygg/proj"), nil, []string{"default", GatewayNetwork}, "ygg-gateway 8443\n"},
-		"with services":     {withServices(), nil, []string{"default", ServicesNetwork, GatewayNetwork}, "ygg-gateway 8443\n"},
-		"with models":       {spec("/home/ana/ygg/proj"), models, []string{"default", ModelsNetwork, GatewayNetwork}, "ygg-models-server 8090\nygg-gateway 8443\n"},
-		"with all the rest": {withServices(), models, []string{"default", ServicesNetwork, ModelsNetwork, GatewayNetwork}, "ygg-models-server 8090\nygg-gateway 8443\n"},
+		"one":               {spec("/home/ana/ygg/proj"), gateways[:1], []string{"default", GatewayNetwork}, "ygg-gateway 8443\n"},
+		"two":               {spec("/home/ana/ygg/proj"), gateways, []string{"default", GatewayNetwork}, "ygg-gateway 8443\nygg-gateway-2 8444\n"},
+		"two with services": {withServices(), gateways, []string{"default", ServicesNetwork, GatewayNetwork}, "ygg-gateway 8443\nygg-gateway-2 8444\n"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			sp := tc.base
-			sp.Models, sp.Gateway = tc.models, gateway
+			sp.Gateways = tc.gateways
 			g, c := generateIn(t, sp)
 			m := composeMap(t, g.Compose)
-			declared, _ := m["networks"].(map[string]any)
-			want := map[string]any{"external": true, "name": "ygg-gw-run"}
-			if got, _ := declared[GatewayNetwork].(map[string]any); !reflect.DeepEqual(got, want) {
-				t.Errorf("networks.%s = %v, want %v", GatewayNetwork, declared[GatewayNetwork], want)
+			want := map[string]any{"default": map[string]any{}, GatewayNetwork: map[string]any{"external": true, "name": "ygg-gw-run"}}
+			if len(tc.base.Services) > 0 {
+				want[ServicesNetwork] = map[string]any{"internal": true}
 			}
-			if tc.models != nil {
-				want = map[string]any{"external": true, "name": "ygg-models"}
-				if got, _ := declared[ModelsNetwork].(map[string]any); !reflect.DeepEqual(got, want) {
-					t.Errorf("networks.%s = %v, want %v", ModelsNetwork, declared[ModelsNetwork], want)
-				}
-			}
-			if d, ok := declared["default"].(map[string]any); !ok || len(d) != 0 {
-				t.Errorf("networks.default = %v; it is declared, plain", declared["default"])
+			if got := m["networks"]; !reflect.DeepEqual(got, want) {
+				t.Errorf("networks = %v, want %v and no other", got, want)
 			}
 			if got := networksOf(m, "fw"); !slices.Equal(got, tc.wantFw) {
 				t.Errorf("fw is on networks %v, want %v", got, tc.wantFw)
 			}
 			for _, v := range tc.base.Services {
 				if got := networksOf(m, v.Name); !slices.Equal(got, []string{ServicesNetwork}) {
-					t.Errorf("service %s is on %v; only the firewall joins the gateway's network", v.Name, got)
+					t.Errorf("service %s is on %v; only the firewall joins the gateways' network", v.Name, got)
 				}
 			}
 
@@ -62,13 +68,11 @@ func TestTheFirewallJoinsTheGateway(t *testing.T) {
 			if got, was := svc(m, "work"), svc(composeMap(t, plain.Compose), "work"); !reflect.DeepEqual(got, was) {
 				t.Errorf("work = %v\nwithout a gateway it is %v", got, was)
 			}
-			ports, _ := os.ReadFile(g.Services)
-			was, _ := os.ReadFile(plain.Services)
-			if want := string(was) + tc.ports; string(ports) != want {
-				t.Errorf("fw/services = %q, want %q", ports, want)
+			if got, want := read(t, g.Services), read(t, plain.Services)+tc.ports; got != want {
+				t.Errorf("fw/services = %q, want %q", got, want)
 			}
 			if got, was := read(t, g.Hosts), read(t, plain.Hosts); got != was {
-				t.Errorf("fw/hosts = %q, without a gateway %q; the gateway is no host of the open internet", got, was)
+				t.Errorf("fw/hosts = %q, without a gateway %q; a gateway is no host of the open internet", got, was)
 			}
 			if err := Validate(g, sp, c); err != nil {
 				t.Errorf("Validate() = %v on what Generate wrote", err)
@@ -88,9 +92,7 @@ func read(t *testing.T, path string) string {
 
 func TestOnlyTheFirewallJoins(t *testing.T) {
 	with := withServices()
-	with.Gateway = gateway
-	both := with
-	both.Models = models
+	with.Gateways = gateways
 	networks := func(m map[string]any) map[string]any { return m["networks"].(map[string]any) }
 	join := func(service string) func(m map[string]any) {
 		return func(m map[string]any) {
@@ -105,19 +107,25 @@ func TestOnlyTheFirewallJoins(t *testing.T) {
 		change func(m map[string]any)
 		say    string
 	}{
-		"the network on work": {with, join("work"), "service work joins the gateway's network"},
+		"the network on work": {with, join("work"), "service work joins the gateways' network"},
 		"the network on work, under its long form": {with, func(m map[string]any) {
 			svc(m, "work")["networks"] = map[string]any{GatewayNetwork: map[string]any{}}
-		}, "service work joins the gateway's network"},
-		"the network on a service": {with, join("postgres"), "service postgres joins the gateway's network"},
+		}, "service work joins the gateways' network"},
+		"the network on a service": {with, join("postgres"), "service postgres joins the gateways' network"},
 		"another external network": {with, func(m map[string]any) {
 			networks(m)["outside"] = map[string]any{"external": true, "name": "podman"}
 		}, notMade},
 		"another name for it": {with, func(m map[string]any) {
 			networks(m)[GatewayNetwork] = map[string]any{"external": true, "name": "podman"}
 		}, notMade},
-		"the model server's name for it": {both, func(m map[string]any) {
-			networks(m)[GatewayNetwork] = map[string]any{"external": true, "name": "ygg-models"}
+		"external written the way YAML 1.1 reads it": {spec("/home/ana/ygg/proj"), func(m map[string]any) {
+			m["networks"] = map[string]any{"default": map[string]any{"external": "yes"}}
+		}, notMade},
+		"external as a map that names the network": {with, func(m map[string]any) {
+			networks(m)[ServicesNetwork] = map[string]any{"external": map[string]any{"name": "podman"}}
+		}, notMade},
+		"a plain network that names an existing one": {with, func(m map[string]any) {
+			networks(m)["default"] = map[string]any{"name": "podman"}
 		}, notMade},
 		"the network under another key": {with, func(m map[string]any) {
 			networks(m)["out"] = networks(m)[GatewayNetwork]
@@ -129,8 +137,8 @@ func TestOnlyTheFirewallJoins(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			g, c := generateIn(t, tc.sp)
-			if tc.sp.Gateway != nil && !slices.Contains(networksOf(composeMap(t, g.Compose), "fw"), GatewayNetwork) {
-				t.Fatal("control: the firewall does not join the gateway's network")
+			if tc.sp.Gateways != nil && !slices.Contains(networksOf(composeMap(t, g.Compose), "fw"), GatewayNetwork) {
+				t.Fatal("control: the firewall does not join the gateways' network")
 			}
 			if err := Validate(g, tc.sp, c); err != nil {
 				t.Fatalf("control: Validate() = %v before the change", err)
@@ -147,12 +155,12 @@ func TestOnlyTheFirewallJoins(t *testing.T) {
 
 func TestTheNetworkIsInternal(t *testing.T) {
 	d, log, sp := fakeEngine(t)
-	sp.Gateway = gateway
+	sp.Gateways = gateways
 	refused := func(why string) {
 		t.Helper()
 		_, err := d.Up(context.Background(), sp)
-		if err == nil || !strings.Contains(err.Error(), "the gateway's network ygg-gw-run") {
-			t.Errorf("%s: Up() = %v; want a refusal that names the gateway's network", why, err)
+		if err == nil || !strings.Contains(err.Error(), "the gateways' network ygg-gw-run") {
+			t.Errorf("%s: Up() = %v; want a refusal that names the gateways' network", why, err)
 		}
 	}
 	for answer, why := range map[string]string{"false": "an open network", "": "no answer", "True": "anything but true"} {
@@ -185,27 +193,24 @@ func TestTheNetworkIsInternal(t *testing.T) {
 	}
 	for _, line := range strings.Split(logOf(t, log), "\n") {
 		if strings.HasPrefix(line, "podman network") && strings.Contains(line, " rm") && strings.Contains(line, "ygg-gw-run") {
-			t.Errorf("Down removed the gateway's network: %s", line)
+			t.Errorf("Down removed the gateways' network: %s", line)
 		}
 	}
 
-	// With a model server too, both networks are inspected.
-	d2, log2, both := fakeEngine(t)
-	both.Models, both.Gateway = models, gateway
-	if _, err := d2.Up(context.Background(), both); err != nil {
+	// A spec without a gateway inspects no network.
+	d2, log2, plain := fakeEngine(t)
+	if _, err := d2.Up(context.Background(), plain); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"ygg-models", "ygg-gw-run"} {
-		if !strings.Contains(logOf(t, log2), "podman network inspect --format {{.Internal}} "+name+"\n") {
-			t.Errorf("%s was not inspected:\n%s", name, logOf(t, log2))
-		}
+	if strings.Contains(logOf(t, log2), "network inspect") {
+		t.Error("a sandbox without a gateway inspected a network")
 	}
 }
 
-// The firewall's script is the same with a gateway: the gateway is one more line of its services file.
+// The firewall's script is the same with gateways: each is one more line of its services file.
 func TestAGatewayChangesNoScript(t *testing.T) {
 	sp := spec("/home/ana/ygg/proj")
-	sp.Gateway = gateway
+	sp.Gateways = gateways
 	g, _ := generateIn(t, sp)
 	if got := read(t, filepath.Join(filepath.Dir(g.Hosts), "egress.sh")); got != EgressScript {
 		t.Error("fw/egress.sh differs with a gateway")
