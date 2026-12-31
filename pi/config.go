@@ -27,8 +27,9 @@ type providerEntry struct {
 	Models  []modelEntry `json:"models"`
 }
 
-// compatEntry says what the server takes. The first six are written out for every place, since pi 1.10.0 guesses each
-// one that is missing (detectCompat in dist/api/openai-completions.js of @earendil-works/pi-ai).
+// compatEntry says what the server takes. pi 1.10.0 guesses each field that is missing (detectCompat in
+// dist/api/openai-completions.js of @earendil-works/pi-ai). The first six are the ones that matter here, so they are
+// written out for every place.
 type compatEntry struct {
 	SupportsDeveloperRole      bool   `json:"supportsDeveloperRole"`
 	SupportsStore              bool   `json:"supportsStore"`

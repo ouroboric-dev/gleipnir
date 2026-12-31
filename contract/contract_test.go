@@ -204,9 +204,6 @@ func TestEveryAdapterSendsAllTheImagesOrRefusesTheSession(t *testing.T) {
 			tk := gungnir.Task{Node: "review", Attempt: 1, Prompt: "Review it.", Model: "sonnet",
 				Gateway: &gungnir.SessionGateway{URL: "http://ygg-gateway:8443", Placeholder: "made-up"},
 				Output:  "ygg.review/v1", Workdir: dir, TranscriptDir: t.TempDir(), Sandbox: rec, Images: []string{"one.png", "two.png"}}
-			if a.name == "claude-code" {
-				tk.Model, tk.Gateway = "sonnet", &gungnir.SessionGateway{URL: "http://ygg-gateway:8443", Placeholder: "made-up"}
-			}
 			_, err := ag.Run(context.Background(), tk)
 			if !reads {
 				if err == nil || rec.ran {
