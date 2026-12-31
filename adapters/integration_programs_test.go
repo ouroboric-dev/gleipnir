@@ -47,20 +47,23 @@ func random(n int) string {
 }
 
 // box is the container with the stand-in, as the sandbox of a session.
-type box struct{ engine, name string }
+type box struct {
+	engine, name string
+	sessions     []string // the placeholders of the sessions that ran here
+}
 
-func (b box) podman(ctx context.Context, args ...string) *exec.Cmd {
+func (b *box) podman(ctx context.Context, args ...string) *exec.Cmd {
 	return exec.CommandContext(ctx, "podman", append([]string{"--url", b.engine}, args...)...) //nolint:gosec // the test's own arguments
 }
 
-func newBox(t *testing.T) box {
+func newBox(t *testing.T) *box {
 	t.Helper()
 	engine := os.Getenv("YGG_SANDBOX_ENGINE")
 	if engine == "" {
 		t.Skip("set YGG_SANDBOX_ENGINE to run the integration tests")
 	}
 	image := cmp.Or(os.Getenv("YGG_SANDBOX_IMAGE"), sandbox.FactoryImages().Work)
-	b := box{engine, "ygg-programs-it-" + random(4)}
+	b := &box{engine: engine, name: "ygg-programs-it-" + random(4)}
 	if out, err := b.podman(t.Context(), "image", "exists", image).CombinedOutput(); err != nil {
 		t.Fatalf("the work image %s is not there (%v %s); build it with `ygg sandbox build`, or name one in YGG_SANDBOX_IMAGE", image, err, out)
 	}
@@ -81,16 +84,25 @@ func newBox(t *testing.T) box {
 	for i := 0; ; i++ {
 		out, err := b.podman(t.Context(), "logs", b.name).CombinedOutput()
 		if strings.Contains(string(out), "ready") {
-			return b
+			break
 		}
 		if i == 100 {
 			t.Fatalf("the stand-in did not start: %v %s", err, out)
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
+	// A request with another key than its session's is in a file of its own.
+	t.Cleanup(func() {
+		out, err := b.podman(context.Background(), "exec", b.name, "ls", "/tmp/requests").Output()
+		slices.Sort(b.sessions)
+		if got := strings.Fields(string(out)); err != nil || !slices.Equal(got, b.sessions) {
+			t.Errorf("the stand-in has requests of %v, %v; want those of the sessions alone, %v", got, err, b.sessions)
+		}
+	})
+	return b
 }
 
-func (b box) Run(ctx context.Context, c gungnir.Cmd) (gungnir.ExecResult, error) {
+func (b *box) Run(ctx context.Context, c gungnir.Cmd) (gungnir.ExecResult, error) {
 	args := []string{"exec", "-i", "-w", "/tmp/w"}
 	for k, v := range c.Env {
 		args = append(args, "-e", k+"="+v)
@@ -117,14 +129,25 @@ func place(kind, model, effort string) agent.Place {
 	return p
 }
 
-// requests runs one session of the adapter, with these images, and returns the bodies of all its requests.
-func (b box) requests(t *testing.T, adapter string, p agent.Place, images ...string) []map[string]any {
+// fields are the names at the top of a request that these tests know. Another one may say something of the effort, or of
+// where the request goes: look at it before it comes here.
+var fields = []string{"model", "messages", "tools", "tool_choice", "max_tokens", "stream", "stream_options", "usage", "provider",
+	"reasoning", "reasoningEffort", "reasoning_effort",
+	"top_p", "top_k"} // how opencode samples a Gemini model, by its name
+
+// strict is what a strict run asks of OpenRouter.
+var strict = map[string]any{"data_collection": "deny", "zdr": true, "allow_fallbacks": false}
+
+// requests runs one session of the adapter in a strict run, with these images, and returns the bodies of all its
+// requests.
+func (b *box) requests(t *testing.T, adapter string, p agent.Place, images ...string) []map[string]any {
 	t.Helper()
 	a, err := spec(t, adapter).Make(agent.Settings{}, p, agent.Env{Privacy: "strict", Getenv: func(string) string { return "" }})
 	if err != nil {
 		t.Fatal(err)
 	}
 	placeholder := "made-up-" + random(8)
+	b.sessions = append(b.sessions, placeholder)
 	r, err := a.Run(t.Context(), gungnir.Task{Node: "n", Attempt: 1, Model: p.Model, Prompt: "Read a.txt.", Images: images, MaxTurns: 10, Timeout: 3 * time.Minute,
 		Sandbox: b, TranscriptDir: t.TempDir(), Gateway: &gungnir.SessionGateway{URL: "http://127.0.0.1:8080", Placeholder: placeholder}})
 	if err != nil || r.Status != gungnir.StatusOK || r.Output != "ok" {
@@ -148,6 +171,15 @@ func (b box) requests(t *testing.T, adapter string, p agent.Place, images ...str
 		}
 		if r.Path != "/chat/completions" || r.Body["model"] != p.Model {
 			t.Errorf("a request to %s for the model %v", r.Path, r.Body["model"])
+		}
+		for name := range r.Body {
+			if !slices.Contains(fields, name) {
+				t.Errorf("a request has the field %s, which the test does not know: %v", name, r.Body[name])
+			}
+		}
+		provider, has := r.Body["provider"]
+		if p.Kind == schema.EndpointOpenRouter && !reflect.DeepEqual(provider, any(strict)) || p.Kind != schema.EndpointOpenRouter && has {
+			t.Errorf("a request to %s has the provider settings %v; want %v at openrouter, and none elsewhere", p.Kind, provider, strict)
 		}
 		bodies = append(bodies, r.Body)
 	}
@@ -193,28 +225,36 @@ func TestBothPackagesAreInTheImage(t *testing.T) {
 }
 
 func TestTheEffortOfEveryRequest(t *testing.T) {
+	const gpt, gemini, claude = "openai/gpt-5.4", "google/gemini-3-flash", "anthropic/claude-sonnet-5"
+	// With no effort opencode would choose one by itself here, so the adapter refuses the place.
+	refused := []string{"opencode/openrouter/" + gpt, "opencode/openrouter/" + gemini, "opencode/own/" + gpt}
 	b := newBox(t)
 	for adapter := range pins {
 		for _, kind := range kinds {
-			for _, model := range []string{"openai/gpt-5.4", "google/gemini-3-flash", "anthropic/claude-sonnet-5"} {
+			for _, model := range []string{gpt, gemini, claude} {
 				for effort, word := range map[string]string{"low": "low", "off": "none", "": ""} {
-					t.Run(fmt.Sprintf("%s/%s/%s/%s", adapter, kind, model, cmp.Or(effort, "no effort")), func(t *testing.T) {
+					at := adapter + "/" + kind + "/" + model
+					t.Run(at+"/"+cmp.Or(effort, "no effort"), func(t *testing.T) {
 						p := place(kind, model, effort)
-						if _, err := spec(t, adapter).Make(agent.Settings{}, p, agent.Env{}); err != nil {
-							if adapter != "opencode" || effort != "" || !strings.Contains(err.Error(), "efforts") {
-								t.Fatal(err)
+						if effort == "" && slices.Contains(refused, at) {
+							if _, err := spec(t, adapter).Make(agent.Settings{}, p, agent.Env{}); err == nil || !strings.Contains(err.Error(), "efforts") {
+								t.Errorf("Make() = %v, want a refusal that asks for the efforts", err)
 							}
-							t.Log("opencode would choose an effort by itself, so the adapter refuses the place")
 							return
 						}
+						var want []string
+						switch {
+						case word == "":
+						case kind == agent.OwnEndpoint:
+							want = []string{"reasoning_effort=" + word}
+						case adapter == "opencode" && model == gpt: // opencode fills a second field, which holds the same word
+							want = []string{"reasoning.effort=" + word, "reasoningEffort=" + word}
+						default:
+							want = []string{"reasoning.effort=" + word}
+						}
 						for i, body := range b.requests(t, adapter, p) {
-							found := efforts(body)
-							if i == 0 {
-								t.Log(found)
-							}
-							if word == "" && len(found) > 0 || word != "" && len(found) == 0 ||
-								slices.ContainsFunc(found, func(s string) bool { return !strings.HasSuffix(s, "="+word) }) {
-								t.Errorf("request %d says %v, want %q alone", i, found, word)
+							if got := efforts(body); !slices.Equal(got, want) {
+								t.Errorf("request %d says %v, want %v", i, got, want)
 							}
 						}
 					})
