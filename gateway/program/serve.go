@@ -45,6 +45,7 @@ type gateway struct {
 	used      map[[sha256.Size]byte]bool
 	given     []string // every placeholder, to take out of the names that are shown
 	confirm   *confirmation
+	asking    sync.Mutex // held by the small request that ygg asked for
 }
 
 // session is one try of one session.

@@ -288,6 +288,9 @@ func (g *gateway) pass(ctx context.Context, w http.ResponseWriter, r *http.Reque
 		a.Cut = kind == "cut"
 		g.note(s, a, true)
 		g.report(kind, a)
+		if a.Status == http.StatusUnauthorized {
+			g.ask(s, a.Model)
+		}
 	}
 	// broken reports an answer that did not come whole or may not pass. The session gets fixed words, or its connection
 	// breaks when a part of the answer is with it.

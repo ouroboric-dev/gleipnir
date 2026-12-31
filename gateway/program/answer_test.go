@@ -136,7 +136,7 @@ func TestTheCredentialInAnAnswer(t *testing.T) {
 			"an object":                   object(200, `{"choices":[{"message":{"content":`+quoted(made)+`}}]}`),
 			"an object, all escaped":      object(200, `{"choices":[{"message":{"content":"`+escapedAll(made)+`"}}]}`),
 			"an object, as a key":         object(200, `{`+quoted(made)+`:1,"choices":[]}`),
-			"an error's body":             object(401, `{"error":{"message":`+quoted("no key "+made)+`}}`),
+			"an error's body":             object(400, `{"error":{"message":`+quoted("no key "+made)+`}}`),
 			"an error's body, no JSON":    object(500, "<p>"+made+"</p>"),
 			"an event":                    events(content("a"), whole, end),
 			"an event, all escaped":       events(chunk(`{"content":"`+escapedAll(made)+`"}`), end),
@@ -309,7 +309,7 @@ func TestTheCredentialInAHeader(t *testing.T) {
 			}
 			for what, way := range map[string]behaviour{
 				"a header":              answers(200, "X-Echo", "Bearer "+made),
-				"a header of an error":  answers(401, "X-Echo", made),
+				"a header of an error":  answers(400, "X-Echo", made),
 				"a header, escaped":     answers(200, "X-Echo", escapedAll(made)),
 				"the kind of a content": answers(200, "Content-Type", made),
 			} {
