@@ -38,8 +38,7 @@ func (s *silent) Run(ctx context.Context, c gungnir.Cmd) (gungnir.ExecResult, er
 
 func agentWith(t *testing.T, inactivity *time.Duration) *Agent {
 	t.Helper()
-	a, err := New("openrouter/openai/gpt-4o-mini", Config{Privacy: "standard", Inactivity: inactivity,
-		Getenv: func(k string) string { return map[string]string{KeyVar: "or-key-secret"}[k] }})
+	a, err := New(gpt, Config{Privacy: "standard", Inactivity: inactivity})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -50,7 +49,7 @@ func dur(d time.Duration) *time.Duration { return &d }
 
 func runSilent(t *testing.T, a *Agent, s *silent, timeout time.Duration) (gungnir.Result, error) {
 	t.Helper()
-	tk := gungnir.Task{Node: "design", Attempt: 1, Prompt: "Design it.", Model: "openrouter/openai/gpt-4o-mini",
+	tk := gungnir.Task{Node: "design", Attempt: 1, Prompt: "Design it.", Model: gpt.Model, Gateway: madeUpGateway,
 		Sandbox: s, TranscriptDir: t.TempDir(), Timeout: timeout}
 	return a.Run(context.Background(), tk)
 }
@@ -113,7 +112,7 @@ func TestInactivityDefaultsToFiveMinutes(t *testing.T) {
 }
 
 func TestANegativeInactivityIsRefused(t *testing.T) {
-	_, err := New("openrouter/openai/gpt-4o-mini", Config{Privacy: "standard", Inactivity: dur(-time.Second)})
+	_, err := New(gpt, Config{Privacy: "standard", Inactivity: dur(-time.Second)})
 	if err == nil {
 		t.Fatal("a negative inactivity time was accepted")
 	}

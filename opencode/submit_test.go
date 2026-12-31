@@ -50,12 +50,12 @@ func (s *session) Run(_ context.Context, c gungnir.Cmd) (gungnir.ExecResult, err
 
 func runSession(t *testing.T, s *session, mod func(*gungnir.Task)) (gungnir.Result, error) {
 	t.Helper()
-	tk := gungnir.Task{Node: "review", Attempt: 1, Prompt: "Review it.", Model: "openrouter/openai/gpt-4o-mini", Output: "ygg.review/v1",
+	tk := gungnir.Task{Node: "review", Attempt: 1, Prompt: "Review it.", Model: gpt.Model, Gateway: madeUpGateway, Output: "ygg.review/v1",
 		Sandbox: s, TranscriptDir: t.TempDir()}
 	if mod != nil {
 		mod(&tk)
 	}
-	return newAgent(t, "standard", &Price{Input: 1, Output: 1}).Run(context.Background(), tk)
+	return newAgent(t, "standard").Run(context.Background(), tk)
 }
 
 func TestTheLastAcceptedSubmitWins(t *testing.T) {
@@ -138,8 +138,8 @@ func mcpOf(t *testing.T, conf string) map[string]map[string]any {
 }
 
 func TestOnlyOdinsServerIsConfigured(t *testing.T) {
-	a := newAgent(t, "standard", nil)
-	tk := gungnir.Task{Output: "ygg.review/v1"}
+	a := newAgent(t, "standard")
+	tk := gungnir.Task{Gateway: madeUpGateway, Output: "ygg.review/v1"}
 	conf, err := a.ConfigJSON(tk)
 	if err != nil {
 		t.Fatal(err)
@@ -168,8 +168,8 @@ func TestOnlyOdinsServerIsConfigured(t *testing.T) {
 		t.Errorf("read-only mcp = %v", got)
 	}
 	// With no Output no server is named.
-	conf, err = a.ConfigJSON(gungnir.Task{})
-	if err != nil || mcpOf(t, conf) != nil || strings.Contains(conf, "ygg") {
+	conf, err = a.ConfigJSON(gungnir.Task{Gateway: madeUpGateway})
+	if err != nil || mcpOf(t, conf) != nil || strings.Contains(conf, "ygg-submit") {
 		t.Errorf("a session with no Output: %s, %v", conf, err)
 	}
 }
@@ -199,7 +199,7 @@ func TestALeafCannotAddAServer(t *testing.T) {
 }
 
 func TestTheAdapterSubmits(t *testing.T) {
-	var a gungnir.Agent = newAgent(t, "standard", nil)
+	var a gungnir.Agent = newAgent(t, "standard")
 	if s, ok := a.(gungnir.Submitter); !ok || !s.Submits() {
 		t.Error("the opencode adapter does not say it submits")
 	}
@@ -240,7 +240,7 @@ func TestASessionAtItsTurnCapWithoutAValidSubmitIsATurnLimit(t *testing.T) {
 		if r.Status != gungnir.StatusFailed || r.Failure != gungnir.FailureTurnLimit || r.Summary != want || r.Output != cappedNotes || r.Submitted != nil {
 			t.Errorf("cap %d: Result = %+v\nwant failed, turn-limit, summary %q and the last text as its notes", limit, r, want)
 		}
-		if r.Usage.Turns != 20 || r.Usage.InTok != 20*7 || !r.Usage.CostEstimated {
+		if r.Usage.Turns != 20 || r.Usage.InTok != 20*7 {
 			t.Errorf("cap %d: usage = %+v, want the 20 steps as counted", limit, r.Usage)
 		}
 	}
