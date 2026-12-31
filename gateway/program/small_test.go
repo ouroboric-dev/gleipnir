@@ -185,8 +185,40 @@ func TestAServerThatLoads(t *testing.T) {
 			t.Errorf("a %d that stays: small %v after %s and %d requests", status, a, took, len(server.took())-before)
 		}
 	}
+	// The last answer that had a status is the one that counts, also when a try after it got none.
+	hangs := func(_ http.ResponseWriter, r *http.Request, _ []byte) { <-r.Context().Done() }
+	gone := func(w http.ResponseWriter, r *http.Request, b []byte) {
+		g.send("addresses", []string{"127.0.0.9"}) // where nothing listens
+		says(429, `{"usage":{"cost":0.5}}`)(w, r, b)
+	}
+	for what, tc := range map[string]struct {
+		third behaviour
+		sent  int
+		spent string
+	}{
+		"the time cuts the last try":       {hangs, 3, noFigures}, // which may have cost something
+		"the last try finds no connection": {nil, 2, `{"cost":1,"tokens":null}`},
+	} {
+		tries := make(chan int, 9)
+		s.set(func(w http.ResponseWriter, r *http.Request, b []byte) {
+			switch tries <- 1; {
+			case len(tries) == 3:
+				tc.third(w, r, b)
+			case len(tries) == 2 && tc.third == nil:
+				gone(w, r, b)
+			default:
+				says(429, `{"usage":{"cost":0.5}}`)(w, r, b)
+			}
+		})
+		before := len(server.took())
+		a := g.small(chatModel, "pi", "")
+		if n := len(server.took()) - before; a["passed"] != false || a["status"] != 429.0 || a["size"] == nil || spentOf(a) != tc.spent || n != tc.sent {
+			t.Errorf("%s: small %v after %d requests", what, a, n)
+		}
+		g.send("addresses", []string{"127.0.0.1"})
+	}
 	// No answer: the wait has an end, and the program takes its lines meanwhile.
-	s.set(func(_ http.ResponseWriter, r *http.Request, _ []byte) { <-r.Context().Done() })
+	s.set(hangs)
 	g.send("small", map[string]any{"model": chatModel, "program": "pi", "effort": ""})
 	g.beginChat("beside", chatModel)
 	if a := g.next("small"); a["passed"] != false || a["status"] != nil || a["size"] == nil || spentOf(a) != noFigures {
