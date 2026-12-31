@@ -162,7 +162,7 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if claude {
 		refusal = lists.Check(checking, path, r.Header.Values("Anthropic-Beta"), s.models, body)
 	} else {
-		refusal = lists.CheckChat(checking, s.models[0], body)
+		refusal = lists.CheckChat(checking, g.endpoint.strict, s.models[0], body)
 	}
 	done()
 	switch {
