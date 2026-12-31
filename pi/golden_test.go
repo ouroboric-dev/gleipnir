@@ -160,6 +160,13 @@ func outcomeOf(ctx context.Context, a *Agent, tk gungnir.Task) goldenOutcome {
 	return o
 }
 
+// goldenAt is one plain session at the place.
+func goldenAt(t *testing.T, p agent.Place) (context.Context, *Agent, gungnir.Task) {
+	tk := task(&fake{stdout: fixture(t, "stream-text.jsonl")}, t)
+	tk.Model = p.Model
+	return context.Background(), agentAt(t, p, agent.Env{}), tk
+}
+
 func TestGoldenOutcomes(t *testing.T) {
 	withOutput := func(tk gungnir.Task) gungnir.Task { tk.Output = "ygg.review/v1"; return tk }
 	cases := []struct {
@@ -237,6 +244,14 @@ func TestGoldenOutcomes(t *testing.T) {
 			tk.Model = atOpenRouter.Model
 			return context.Background(), agentAt(t, atOpenRouter, agent.Env{Privacy: "strict"}), tk
 		}},
+		// These two hold the names of the fields that pi reads for a maker's facts and for off: pi ignores a name that it
+		// does not know, without a word.
+		{"claude-off", func(t *testing.T) (context.Context, *Agent, gungnir.Task) {
+			return goldenAt(t, agent.Place{Kind: agent.OwnEndpoint, Model: "anthropic/claude-sonnet-5", Context: 100000, Output: 8000, Efforts: []string{"off"}, Effort: "off"})
+		}},
+		{"deepseek", func(t *testing.T) (context.Context, *Agent, gungnir.Task) {
+			return goldenAt(t, agent.Place{Kind: agent.OwnEndpoint, Model: "deepseek/deepseek-v4-flash", Context: 100000, Output: 8000})
+		}},
 		{"inactivity", func(t *testing.T) (context.Context, *Agent, gungnir.Task) {
 			p := &paced{steps: []pace{{0, header}}, hold: 10 * time.Second}
 			tk := gungnir.Task{Node: "design", Attempt: 1, Prompt: "Design it.", Model: own.Model, Gateway: madeUpGateway, Sandbox: p, TranscriptDir: t.TempDir(), Timeout: time.Minute}
@@ -270,7 +285,7 @@ func TestEveryGoldenFileHasACase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(entries) != 19 {
-		t.Errorf("%d golden files, want 19: one for each case of TestGoldenOutcomes", len(entries))
+	if len(entries) != 21 {
+		t.Errorf("%d golden files, want 21: one for each case of TestGoldenOutcomes", len(entries))
 	}
 }

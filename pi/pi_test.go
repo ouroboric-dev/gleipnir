@@ -192,16 +192,16 @@ func TestTheScriptHoldsNoDataOfTheSession(t *testing.T) {
 }
 
 func TestTheAllowlistReachesPiExceptWhatTheAdapterOwns(t *testing.T) {
-	host := map[string]string{"GOFLAGS": "-mod=readonly", "EMPTY": ""}
+	host := map[string]string{"A_MADE_UP_NAME": "of-the-host", "EMPTY": ""}
 	a := agentAt(t, own, agent.Env{Getenv: func(k string) string { return host[k] }})
 	tk := task(&fake{}, t)
-	tk.EnvAllowlist = []string{"GOFLAGS", "EMPTY", "NOT_SET"}
+	tk.EnvAllowlist = []string{"A_MADE_UP_NAME", "EMPTY", "NOT_SET"}
 	cmd, err := newDriver(a, tk).Command(tk)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cmd.Env["GOFLAGS"] != "-mod=readonly" {
-		t.Errorf("GOFLAGS = %q, want the host's value", cmd.Env["GOFLAGS"])
+	if cmd.Env["A_MADE_UP_NAME"] != "of-the-host" {
+		t.Errorf("A_MADE_UP_NAME = %q, want the host's value", cmd.Env["A_MADE_UP_NAME"])
 	}
 	for _, k := range []string{"EMPTY", "NOT_SET"} {
 		if _, has := cmd.Env[k]; has {
@@ -309,5 +309,15 @@ func TestSettingsCarryTheIdleTimeoutOfTheRole(t *testing.T) {
 				t.Errorf("settings.json = %s, want %s", got, c.want)
 			}
 		})
+	}
+}
+
+func TestTheInactivityOfTheSettingsReachesTheSession(t *testing.T) {
+	a, err := Spec().Make(agent.Settings{Inactivity: "90s"}, own, agent.Env{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := a.(*Agent).inactivity(); got != 90*time.Second {
+		t.Errorf("inactivity = %v, want 90s", got)
 	}
 }
