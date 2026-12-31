@@ -3,7 +3,6 @@ package pi
 import (
 	"bytes"
 	"encoding/json"
-	"time"
 
 	"github.com/ouroboric-dev/gleipnir/modelfacts"
 	"github.com/ouroboric-dev/gungnir"
@@ -65,8 +64,9 @@ type modelEntry struct {
 
 // settingsFile is settings.json. Compaction is off: it runs a model call of its own that a small model does badly, and
 // the adapter bounds the session by its turn and token caps instead (research §5). Retries stay on, three at most, so a
-// server that is briefly down is not a failed attempt. HTTPIdleTimeoutMs is there because pi gives up on a silent model
-// request after 300000 ms whatever the role's inactivity says: a role that waits longer must say so to pi too.
+// server that is briefly down is not a failed attempt. HTTPIdleTimeoutMs is 0, no limit: by itself pi gives up on
+// a silent request after 300000 ms and sends it again, so a slow server would do its work twice. The adapter's guard
+// alone ends a silent session (Config.Inactivity).
 type settingsFile struct {
 	Compaction struct {
 		Enabled bool `json:"enabled"`
@@ -75,7 +75,7 @@ type settingsFile struct {
 		Enabled    bool `json:"enabled"`
 		MaxRetries int  `json:"maxRetries"`
 	} `json:"retry"`
-	HTTPIdleTimeoutMs int `json:"httpIdleTimeoutMs,omitempty"`
+	HTTPIdleTimeoutMs int `json:"httpIdleTimeoutMs"`
 }
 
 // compat is what the server of the place takes, with the facts that the maker's name gives.
@@ -115,14 +115,10 @@ func (a *Agent) modelsJSON(g gungnir.SessionGateway) (string, error) {
 	}}})
 }
 
-// settingsJSON is the settings.json of every session. A role's inactivity above 0 sets pi's idle timeout to the same
-// time, never below DefaultInactivity; 0 leaves pi's own default.
-func settingsJSON(inactivity time.Duration) (string, error) {
+// settingsJSON is the settings.json of every session.
+func settingsJSON() (string, error) {
 	var s settingsFile
 	s.Retry.Enabled, s.Retry.MaxRetries = true, 3
-	if inactivity > 0 {
-		s.HTTPIdleTimeoutMs = int(max(inactivity, DefaultInactivity).Milliseconds())
-	}
 	return marshal(s)
 }
 

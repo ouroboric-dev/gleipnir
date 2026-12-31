@@ -111,7 +111,9 @@
               "npm": "@openrouter/ai-sdk-provider",
               "options": {
                 "apiKey": "made-up-placeholder",
-                "baseURL": "http://ygg-gateway:8443"
+                "baseURL": "http://ygg-gateway:8443",
+                "chunkTimeout": false,
+                "headerTimeout": false
               }
             }
           },

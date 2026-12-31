@@ -88,7 +88,8 @@
           "retry": {
             "enabled": true,
             "maxRetries": 3
-          }
+          },
+          "httpIdleTimeoutMs": 0
         }
       },
       "stdin": "Review it.",

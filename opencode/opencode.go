@@ -169,8 +169,11 @@ func (a *Agent) ConfigJSON(t gungnir.Task) (string, error) {
 	c := map[string]any{
 		"$schema": "https://opencode.ai/config.json", "autoupdate": false, "share": "disabled",
 		"provider": map[string]any{provider: map[string]any{
-			"npm":     a.pkg,
-			"options": map[string]any{"baseURL": t.Gateway.URL, "apiKey": t.Gateway.Placeholder},
+			"npm": a.pkg,
+			// By itself opencode waits 300000 ms for the first byte and between two pieces of an answer, and then sends the
+			// request again, so a slow server would do its work twice. The adapter's guard alone ends a silent session
+			// (Config.Inactivity). opencode takes both options out before it makes the client: no request has them.
+			"options": map[string]any{"baseURL": t.Gateway.URL, "apiKey": t.Gateway.Placeholder, "headerTimeout": false, "chunkTimeout": false},
 			"models":  map[string]any{a.place.Model: model},
 		}},
 		"small_model": a.ref(), "agent": agents,
