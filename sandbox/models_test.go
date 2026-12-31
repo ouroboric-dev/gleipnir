@@ -81,31 +81,6 @@ func TestModelsNetworkIsGenerated(t *testing.T) {
 	}
 }
 
-// The golden files in testdata/nomodels were written by Generate at gleipnir 97f2aba (main before the
-// model network): a spec without Models must still get them byte for byte.
-func TestNoModelsGeneratesWhatItDidBefore(t *testing.T) {
-	scratch := gungnir.SandboxSpec{Run: "20261016-101500-a1b2c3", Name: "scratch/design", Scratch: true, Parent: "/home/ana/ygg/proj",
-		Leaf: "/home/ana/ygg/proj/scratch/design", Egress: []string{"api.anthropic.com"}}
-	for name, sp := range map[string]gungnir.SandboxSpec{"plain": spec("/home/ana/ygg/proj"), "services": withServices(), "scratch": scratch} {
-		t.Run(name, func(t *testing.T) {
-			g, _ := generateIn(t, sp)
-			for base, path := range map[string]string{"compose.yaml": g.Compose, "devcontainer.json": g.Devcontainer, "hosts": g.Hosts, "services": g.Services} {
-				got, err := os.ReadFile(path)
-				if err != nil {
-					t.Fatal(err)
-				}
-				want, err := os.ReadFile(filepath.Join("testdata", "nomodels", name, base))
-				if err != nil {
-					t.Fatal(err)
-				}
-				if string(got) != string(want) {
-					t.Errorf("%s differs from what main generated:\ngot:\n%s\nwant:\n%s", base, got, want)
-				}
-			}
-		})
-	}
-}
-
 func TestValidateRefusesAnotherExternalNetwork(t *testing.T) {
 	withModels := spec("/home/ana/ygg/proj")
 	withModels.Models = models

@@ -211,3 +211,26 @@ func TestAGatewayChangesNoScript(t *testing.T) {
 		t.Error("fw/egress.sh differs with a gateway")
 	}
 }
+
+// The files in testdata/nogateway are what Generate wrote before a sandbox could join a network that the factory does
+// not make (main at 97f2aba), and for the read-only sandbox before it could name several gateways. A spec without a
+// gateway still gets them, byte for byte, and the script of the package.
+func TestASandboxWithoutAGatewayHasTheFilesOfBefore(t *testing.T) {
+	scratch := gungnir.SandboxSpec{Run: "20261016-101500-a1b2c3", Name: "scratch/design", Scratch: true, Parent: "/home/ana/ygg/proj",
+		Leaf: "/home/ana/ygg/proj/scratch/design", Egress: []string{"api.anthropic.com"}}
+	readOnly := withServices()
+	readOnly.ReadOnly = true
+	for name, sp := range map[string]gungnir.SandboxSpec{"plain": spec("/home/ana/ygg/proj"), "services": withServices(), "scratch": scratch, "readonly": readOnly} {
+		t.Run(name, func(t *testing.T) {
+			g, _ := generateIn(t, sp)
+			for base, path := range map[string]string{"compose.yaml": g.Compose, "devcontainer.json": g.Devcontainer, "hosts": g.Hosts, "services": g.Services} {
+				if got, want := read(t, path), read(t, filepath.Join("testdata", "nogateway", name, base)); got != want {
+					t.Errorf("%s differs from what it was:\ngot:\n%s\nwant:\n%s", base, got, want)
+				}
+			}
+			if read(t, filepath.Join(filepath.Dir(g.Hosts), "egress.sh")) != EgressScript {
+				t.Error("fw/egress.sh is not the script of the package")
+			}
+		})
+	}
+}
