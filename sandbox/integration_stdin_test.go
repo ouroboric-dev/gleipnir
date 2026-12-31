@@ -2,7 +2,7 @@
 
 package sandbox
 
-// The prompt of an OpenCode session goes on stdin, through the driver's exec (see opencode.Args). A real
+// The prompt of an OpenCode session goes on stdin, through the driver's exec. A real
 // reviewer session answered "Ready to help. What would you like to do?", which is what OpenCode says to an
 // empty message (the real-agent smoke, v0-H17). This test finds out whether the prompt reaches OpenCode
 // through the sandbox. It costs nothing: a stand-in provider runs inside the same command, on the loopback
@@ -13,7 +13,6 @@ package sandbox
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"os"
 	"strings"
 	"testing"
@@ -21,6 +20,8 @@ import (
 
 	"github.com/ouroboric-dev/gleipnir/opencode"
 	"github.com/ouroboric-dev/gungnir"
+	"github.com/ouroboric-dev/gungnir/agent"
+	"github.com/ouroboric-dev/gungnir/schema"
 )
 
 // A provider that records every request body in the file named by its first argument and answers 500.
@@ -33,6 +34,16 @@ class H(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a): pass
 http.server.HTTPServer(("127.0.0.1", int(sys.argv[2])), H).serve_forever()
 `
+
+// oneCommand is a sandbox that keeps the session's command and runs nothing.
+type oneCommand struct{ gungnir.Cmd }
+
+func (o *oneCommand) Run(_ context.Context, c gungnir.Cmd) (gungnir.ExecResult, error) {
+	if c.Stdin != nil {
+		o.Cmd = c
+	}
+	return gungnir.ExecResult{}, nil
+}
 
 func TestAnOpenCodePromptOnStdinReachesTheProvider(t *testing.T) {
 	socket, tree, engineTree := itEnv(t)
@@ -60,39 +71,28 @@ func TestAnOpenCodePromptOnStdinReachesTheProvider(t *testing.T) {
 	}
 	t.Cleanup(func() { d.Down(context.Background(), env) })
 
-	// The command line and the configuration are the adapter's, as a reviewer gets them (read only, strict
-	// privacy); the one change is the address of the provider, which is the stand-in.
-	const model = "openrouter/deepseek/deepseek-v4-flash"
-	agent, err := opencode.New(model, opencode.Config{Privacy: "strict"})
+	// The adapter makes the command, as a reviewer gets it (read only, strict privacy). Its gateway is the stand-in.
+	adapter, err := opencode.New(agent.Place{Kind: schema.EndpointOpenRouter, Model: "deepseek/deepseek-v4-flash", Context: 100000, Output: 8000},
+		opencode.Config{Privacy: "strict"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	task := gungnir.Task{ReadOnly: true, MaxTurns: 10}
-	raw, err := agent.ConfigJSON(task)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var conf map[string]any
-	if err := json.Unmarshal([]byte(raw), &conf); err != nil {
-		t.Fatal(err)
-	}
-	opts := conf["provider"].(map[string]any)["openrouter"].(map[string]any)["options"].(map[string]any)
-	opts["baseURL"], opts["apiKey"] = "http://127.0.0.1:18080/v1", "stand-in-key"
-	confJSON, err := json.Marshal(conf)
-	if err != nil {
-		t.Fatal(err)
-	}
-
 	const marker = "STDIN-MARKER-7f3a9c"
-	prompt := "Review the work in this repository against the brief.\n\n" + marker + "\n"
+	command := &oneCommand{}
+	adapter.Run(ctx, gungnir.Task{Node: "review", Attempt: 1, ReadOnly: true, MaxTurns: 10, Sandbox: command, TranscriptDir: t.TempDir(),
+		Prompt:  "Review the work in this repository against the brief.\n\n" + marker + "\n",
+		Gateway: &gungnir.SessionGateway{URL: "http://127.0.0.1:18080/v1", Placeholder: "stand-in-key"}})
+	if len(command.Argv) == 0 {
+		t.Fatal("the adapter ran no session")
+	}
 	script := `d=$(mktemp -d); printf '%s' "$PROVIDER" > "$d/provider.py"; ` +
 		`python3 "$d/provider.py" "$d/requests" 18080 & sleep 1; ` +
 		`timeout 90 "$@" >/dev/null 2>&1; ` +
 		`grep -c ` + marker + ` "$d/requests"`
-	argv := append([]string{"sh", "-c", script, "sh"}, opencode.Args(task, strings.TrimPrefix(model, "openrouter/"))...)
+	argv := append([]string{"sh", "-c", script, "sh"}, command.Argv...)
+	command.Env["PROVIDER"] = recordingProvider
 	var out bytes.Buffer
-	res, err := d.Exec(ctx, env, gungnir.Cmd{Argv: argv, Stdin: strings.NewReader(prompt), Stdout: &out, Stderr: &out,
-		Env: map[string]string{"PROVIDER": recordingProvider, "OPENCODE_CONFIG_CONTENT": string(confJSON), "OPENCODE_DISABLE_PROJECT_CONFIG": "1"}})
+	res, err := d.Exec(ctx, env, gungnir.Cmd{Argv: argv, Stdin: command.Stdin, Stdout: &out, Stderr: &out, Env: command.Env})
 	if err != nil {
 		t.Fatalf("Exec() = %v", err)
 	}

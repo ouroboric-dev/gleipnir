@@ -47,7 +47,7 @@ func recordedLines(t *testing.T) map[string]string {
 // counting the silence while a tool runs.
 func TestObserveNeverSignalsAToolStart(t *testing.T) {
 	lines := recordedLines(t)
-	d := newDriver(newAgent(t, "standard", nil), gungnir.Task{})
+	d := newDriver(newAgent(t, "standard"), gungnir.Task{})
 	for _, k := range []string{"step_start", "tool_use", "step_finish"} {
 		s := d.Observe([]byte(lines[k]))
 		if s.ToolStart || s.ToolEnd || s.Turn {
@@ -62,7 +62,7 @@ func TestObserveNeverSignalsAToolStart(t *testing.T) {
 // The turn cap is the driver's own reading of the steps (see turnCap): a step at the cap that called a tool.
 func TestObserveSaysTheTurnCapFromTheSteps(t *testing.T) {
 	lines := recordedLines(t)
-	d := newDriver(newAgent(t, "standard", nil), gungnir.Task{MaxTurns: 1})
+	d := newDriver(newAgent(t, "standard"), gungnir.Task{MaxTurns: 1})
 	var capped []bool
 	for _, k := range []string{"step_start", "tool_use", "step_finish"} {
 		capped = append(capped, d.Observe([]byte(lines[k])).TurnCap)
@@ -101,7 +101,7 @@ func (p *paired) Run(ctx context.Context, c gungnir.Cmd) (gungnir.ExecResult, er
 // Each Run has a driver of its own: two sessions of one Agent at once each get their own version and answer.
 func TestTwoSessionsOfOneAgentAtOnceShareNothing(t *testing.T) {
 	stream := fixture(t, "success.jsonl")
-	a := newAgent(t, "standard", nil)
+	a := newAgent(t, "standard")
 	var probed sync.WaitGroup
 	probed.Add(2)
 	answers := []string{"first", "second"}
@@ -116,7 +116,7 @@ func TestTwoSessionsOfOneAgentAtOnceShareNothing(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			tk := gungnir.Task{Node: "review", Attempt: i + 1, Prompt: "Review it.", Sandbox: b, TranscriptDir: t.TempDir(), MaxTurns: 5}
+			tk := gungnir.Task{Gateway: madeUpGateway, Node: "review", Attempt: i + 1, Prompt: "Review it.", Sandbox: b, TranscriptDir: t.TempDir(), MaxTurns: 5}
 			results[i], errs[i] = a.Run(context.Background(), tk)
 		}()
 	}
