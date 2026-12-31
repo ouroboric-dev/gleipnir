@@ -368,7 +368,7 @@ Two things are written for `pi` alone and a second adapter that needs them shoul
 
 The gateway (changes credential-gateway-claude-code and model-endpoints) holds the credential of one endpoint outside
 the sandbox and checks what a session sends. An endpoint is where models are served. It speaks the protocol of `claude`,
-or that of `openai` at every other endpoint. The folder `gateway/` is guarded. It holds `lists/claude-code.json`, the
+or that of `openai` at every other endpoint. The folder `gateway/` is guarded. It holds the lists in `lists/`, the
 program in `program/` (the standard library only, so that the image is built from its source) and the package that
 starts it, which shares no code with the program. The program passes the requests of a live session to its endpoint, and
 nothing else.
@@ -393,12 +393,29 @@ nothing else.
   than none or `custom`, the fields `container` and `mcp_servers`, and a `source` of the type `url` or `file`.
 - **The path of openai** is `POST` to `chat/completions` below the endpoint's path, with no query; so a session's
   address holds that path too. There is one file of lists for each program (`opencode`, `pi`) at each kind of endpoint
-  (`openrouter`, `own`), and `-lists` is given once for each file. None is recorded yet, and a program without lists
+  (`openrouter`, `own`), `lists/PROGRAM-KIND.json`, and `-lists` is given once for each file. A program without lists
   gets a 403. A file names the program, the kind, the versions, the roles, whether the program sends signed reasoning
   back (`signed_reasoning`), and by place the headers, fields, types and free data. A type `(a string)` or `(null)` says
   that a place with a list or an object may hold one, and `(a string)` at a place that ends in `[]` says that it is a
   list of strings. The check is that of the lists of Claude Code, with one model for a session. Free data is the
   `parameters` of a function and the `arguments` of a call.
+- **The lists of openai** are made from the records alone. Those at `own` come from a `llama-server` and a stand-in.
+  Those at `openrouter` are not there yet: they need the recording against OpenRouter itself, which costs. Until then a
+  gateway for `openrouter` ends at its first line with "it has no lists for this kind of endpoint". The records are in
+  `gateway/program/testdata/recording`, also those of the stand-in at `openrouter`, whose requests the tests run through
+  the check on lists of their own. `TestTheListsAreOfTheRecords` works the lists out of the records again, so an entry
+  that was changed by hand fails it, and so does a whole recording with no lists or lists with half a recording.
+  `TestTheChatRecordingPasses` passes each recorded request, and refuses it with one more field in any object. A move of
+  the pin of OpenCode or pi fails `TestTheListsNameThePinnedVersion` until the lists are new. To make them again, or
+  to add those at `openrouter`:
+  1. Record in yggdrasil as its `scripts/README.md` says ("When the pin of OpenCode or pi moves").
+  2. For each folder of the records, make one of the same name here in place of the old one, with `about.json`,
+     `recording.jsonl` and `sessions.jsonl` (`cat session-*.json >sessions.jsonl`). A program at a kind of endpoint
+     needs both parts: `provider` and `stand-in`.
+  3. For each program and kind, run `scripts/ygg-gateway-record.sh --lists FILE --program PROGRAM --endpoint KIND` of
+     yggdrasil. FILE is `gateway/lists/PROGRAM-KIND.json` here, removed first, so that nothing old stays in it.
+  4. Read the difference, since the lists are the guard, and run `go test ./gateway/...`. The build and the start take
+     each file in `lists/`, so a new one needs no other change but the names in their tests.
 - **What no list opens there:** a field for other models or a route to them, `plugins`, a search of the web,
   `extra_body` and the options of a provider; a tool that is not of the type `function`, under any name that ends in
   `tools`; a picture or a file that is not `data:`, by an address or a path; and a model's name that lets the provider

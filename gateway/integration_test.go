@@ -339,7 +339,7 @@ func TestGatewayHoldsTheTokenAlone(t *testing.T) {
 		archive := filepath.Join(r.engine.Work, "image.tar")
 		r.podman("save", "-o", archive, tag)
 		files := layers(t, archive, r.token)
-		if want := []string{"etc/ssl/certs/ca-certificates.crt", "lists.json", "ygg-gateway"}; !slices.Equal(files, want) {
+		if want := []string{"etc/ssl/certs/ca-certificates.crt", "lists/claude-code.json", "lists/opencode-own.json", "lists/pi-own.json", "ygg-gateway"}; !slices.Equal(files, want) {
 			t.Errorf("%s holds %q, want %q", tag, files, want)
 		}
 		os.Remove(archive)
@@ -702,7 +702,7 @@ func TestBadListsFailTheBuild(t *testing.T) {
 	}
 	for what, bad := range map[string]string{"no lists": "not lists", "a way out in them": string(wayOut)} {
 		in := built()
-		in.lists = bad
+		in.lists["claude-code.json"] = bad
 		if tag, err := build(r.ctx, r.engine, in); err == nil {
 			t.Errorf("%s: the build gives %s", what, tag)
 			r.remove("rmi", tag)

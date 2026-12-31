@@ -119,4 +119,25 @@ func TestTheListsNameThePinnedVersion(t *testing.T) {
 	if l.version != sandbox.ClaudeCode {
 		t.Errorf("the lists are for Claude Code %s and the sandbox pins %s: record again (scripts/ygg-gateway-record.sh of yggdrasil)", l.version, sandbox.ClaudeCode)
 	}
+	// The other two programs have a file for each kind of endpoint. TestTheListsAreOfTheRecords says which.
+	pins, seen := map[string]string{"opencode": sandbox.OpenCode, "pi": sandbox.Pi}, map[string]bool{}
+	for name, text := range listFiles() {
+		var f struct{ Version, Program, Endpoint string }
+		if err := json.Unmarshal([]byte(text), &f); err != nil {
+			t.Fatal(err)
+		}
+		if name == "claude-code.json" {
+			continue
+		}
+		if name != f.Program+"-"+f.Endpoint+".json" {
+			t.Errorf("%s is for %s at %s", name, f.Program, f.Endpoint)
+		}
+		if f.Version != pins[f.Program] {
+			t.Errorf("%s is for version %s and the sandbox pins %s: record again (scripts/ygg-gateway-record.sh of yggdrasil)", name, f.Version, pins[f.Program])
+		}
+		seen[f.Program] = true
+	}
+	if len(seen) != len(pins) {
+		t.Errorf("there are lists for %v, want some for each of %v", seen, pins)
+	}
 }

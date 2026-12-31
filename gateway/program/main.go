@@ -35,6 +35,7 @@ const (
 	knownAddress = "an address for an endpoint that the program knows"
 	plainAddress = "an address without https, for a credential or in a strict run"
 	secondFirst  = "a second endpoint"
+	noKind       = "it has no lists for this kind of endpoint, so no session could send anything"
 	badLine      = "a line that is not one of the protocol's"
 	usedAgain    = "a placeholder that was used"
 	liveAgain    = "a session that is there already"

@@ -1,0 +1,3 @@
+{"session":"effort-off","program":"opencode","model":"local-model","finished":true,"turns":2,"tool_calls":{"read":2},"tools_failed":{},"errors":0,"compactions":0,"submit_accepted":false,"version":"1.18.32","exit":0,"result":"success","seconds":24}
+{"session":"read","program":"opencode","model":"local-model","finished":true,"turns":2,"tool_calls":{"read":2},"tools_failed":{},"errors":0,"compactions":0,"submit_accepted":false,"version":"1.18.32","exit":0,"result":"success","seconds":175}
+{"session":"task","program":"opencode","model":"local-model","finished":true,"turns":2,"tool_calls":{"glob":1},"tools_failed":{},"errors":0,"compactions":0,"submit_accepted":false,"version":"1.18.32","exit":0,"result":"success","seconds":89}

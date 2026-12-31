@@ -567,10 +567,16 @@ type rebuilder struct {
 	fields       []string
 	types        map[string][]string
 	role, stream int
+	fixed        func(p, key string) ([]any, bool) // nil, or the values of fields that are no made-up text
 }
 
 // values returns the values that, between them, hold all that the record shows at and under the field p.
 func (b *rebuilder) values(p, key string) []any {
+	if b.fixed != nil {
+		if v, ok := b.fixed(p, key); ok {
+			return v
+		}
+	}
 	if slices.Contains(b.r.Body.Free, p) {
 		return []any{object{"model": "made-up", "container": 1, "source": object{"type": "url"}}}
 	}
@@ -578,14 +584,21 @@ func (b *rebuilder) values(p, key string) []any {
 	if slices.Contains(b.types[p], "(a string)") {
 		out = append(out, "made-up")
 	}
+	if slices.Contains(b.types[p], "(null)") {
+		out = append(out, nil)
+	}
 	if list := b.elements(p + "[]"); len(list) > 0 {
 		out = append(out, list)
 	}
 	typed := false
 	for _, typ := range b.types[p] {
-		if typ != "(a string)" {
+		if typ != "(a string)" && typ != "(null)" {
 			typed = true
-			for _, o := range b.objects(p+"<"+typ+">", typ) {
+			at := p + "<" + typ + ">"
+			if typ == "(no type)" {
+				at, typ = p, ""
+			}
+			for _, o := range b.objects(at, typ) {
 				out = append(out, o)
 			}
 		}
@@ -624,6 +637,10 @@ func (b *rebuilder) elements(p string) []any {
 	var out []any
 	typed := false
 	for _, typ := range b.types[p] {
+		if typ == "(a string)" {
+			out = append(out, "made-up")
+			continue
+		}
 		at := p + "<" + typ + ">"
 		if typ == "(no type)" {
 			at, typ = p, ""
@@ -673,7 +690,7 @@ func (b *rebuilder) objects(at, typ string) []object {
 
 func TestTheRecordingPasses(t *testing.T) {
 	l := lists(t)
-	files, err := filepath.Glob("testdata/recording/*/recording.jsonl")
+	files, err := filepath.Glob("testdata/recording/2026-12-25-*/recording.jsonl")
 	if err != nil || len(files) != 3 {
 		t.Fatalf("the records: %v, %v; want the three folders of the recording", files, err)
 	}
