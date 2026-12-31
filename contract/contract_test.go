@@ -17,6 +17,7 @@ import (
 	"github.com/ouroboric-dev/gleipnir/scripted"
 	"github.com/ouroboric-dev/gungnir"
 	"github.com/ouroboric-dev/gungnir/agent"
+	"github.com/ouroboric-dev/gungnir/schema"
 )
 
 // review is the output of the recorded session, as the fixtures hold it.
@@ -56,22 +57,29 @@ type adapter struct {
 	sandbox func(t *testing.T, which string) gungnir.Runner
 }
 
+// made makes an adapter as the engine does.
+func made(t *testing.T, s agent.Spec, set agent.Settings, p agent.Place, env agent.Env) gungnir.Agent {
+	t.Helper()
+	a, err := s.Make(set, p, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return a
+}
+
 func adapters() []adapter {
 	return []adapter{
 		{"claude-code",
-			func(*testing.T) gungnir.Agent {
-				return &claudecode.Agent{Getenv: func(k string) string { return map[string]string{claudecode.TokenVar: "tok"}[k] }}
+			func(t *testing.T) gungnir.Agent {
+				return made(t, claudecode.Spec(), agent.Settings{}, agent.Place{Kind: schema.EndpointClaude, Model: "sonnet"},
+					agent.Env{Getenv: func(k string) string { return map[string]string{claudecode.TokenVar: "tok"}[k] }})
 			},
 			func(t *testing.T, which string) gungnir.Runner {
 				return fixture(t, "claudecode", "stream-submit-"+which+".jsonl")
 			}},
 		{"opencode",
 			func(t *testing.T) gungnir.Agent {
-				a, err := opencode.New(agent.Place{Kind: agent.OwnEndpoint, Model: "sonnet", Context: 100000, Output: 8000}, opencode.Config{})
-				if err != nil {
-					t.Fatal(err)
-				}
-				return a
+				return made(t, opencode.Spec(), agent.Settings{}, agent.Place{Kind: agent.OwnEndpoint, Model: "sonnet", Context: 100000, Output: 8000}, agent.Env{})
 			},
 			func(t *testing.T, which string) gungnir.Runner {
 				return fixture(t, "opencode", "stream-submit-"+which+".jsonl")
@@ -87,11 +95,7 @@ func adapters() []adapter {
 				if err := os.WriteFile(p, []byte(script), 0o644); err != nil {
 					t.Fatal(err)
 				}
-				a, err := scripted.Load(p)
-				if err != nil {
-					t.Fatal(err)
-				}
-				return a
+				return made(t, scripted.Spec(), agent.Settings{Options: map[string]any{"script": p}}, agent.Place{}, agent.Env{})
 			},
 			// The scripted adapter runs no command: attempt 1 submits the review, attempt 2 only a refused call,
 			// attempt 3 reaches its cap without a valid submit, attempt 4 reaches it after one.

@@ -51,13 +51,13 @@ func (e *everything) Run(_ context.Context, c gungnir.Cmd) (gungnir.ExecResult, 
 // hostWithAToken is an adapter on a host that holds the token under every name that a session could be given it by,
 // and the names that the adapter asked for.
 func hostWithAToken(read *[]string) *Agent {
-	return &Agent{Getenv: func(k string) string {
+	return onHost(func(k string) string {
 		*read = append(*read, k)
 		if k == "LANG" {
 			return "C.UTF-8"
 		}
 		return madeUpToken
-	}}
+	})
 }
 
 // filesIn is the contents of every file under dir.

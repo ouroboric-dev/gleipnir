@@ -66,7 +66,7 @@ func TestCapabilityTable(t *testing.T) {
 	}
 }
 
-func TestNewBuildsEachAdapter(t *testing.T) {
+func TestMakeBuildsEachAdapter(t *testing.T) {
 	dir := t.TempDir()
 	script := filepath.Join(dir, "s.yaml")
 	if err := os.WriteFile(script, []byte("steps:\n  n:\n    - result: { status: ok, summary: done }\n"), 0o600); err != nil {
@@ -82,32 +82,32 @@ func TestNewBuildsEachAdapter(t *testing.T) {
 		{"scripted", agent.Settings{Options: map[string]any{"script": "s.yaml"}}},
 		{"scripted", agent.Settings{Options: map[string]any{"script": script}}},
 	} {
-		a, err := spec(t, c.name).New(c.set, placeOf(c.name), agent.Env{ConfigDir: dir})
+		a, err := spec(t, c.name).Make(c.set, placeOf(c.name), agent.Env{ConfigDir: dir})
 		if err != nil {
-			t.Fatalf("%s: New(%+v) = %v", c.name, c.set, err)
+			t.Fatalf("%s: Make(%+v) = %v", c.name, c.set, err)
 		}
 		if a.Name() != c.name {
 			t.Errorf("Name() = %q, want %q", a.Name(), c.name)
 		}
 	}
 	for _, options := range []map[string]any{nil, {"script": 3}, {"script": "missing.yaml"}} {
-		_, err := spec(t, "scripted").New(agent.Settings{Options: options}, agent.Place{}, agent.Env{ConfigDir: dir})
+		_, err := spec(t, "scripted").Make(agent.Settings{Options: options}, agent.Place{}, agent.Env{ConfigDir: dir})
 		if err == nil || options["script"] != "missing.yaml" && !strings.Contains(err.Error(), "options.script") {
-			t.Errorf("New with options %v = %v, want an error that names what is wrong", options, err)
+			t.Errorf("Make with options %v = %v, want an error that names what is wrong", options, err)
 		}
 	}
 }
 
 func TestClaudeCodeTakesTheInactivityOfItsSettings(t *testing.T) {
 	s := spec(t, "claude-code")
-	a, err := s.New(agent.Settings{Inactivity: "2m"}, placeOf("claude-code"), agent.Env{})
+	a, err := s.Make(agent.Settings{Inactivity: "2m"}, placeOf("claude-code"), agent.Env{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if in := a.(*claudecode.Agent).Inactivity; in == nil || *in != 2*time.Minute {
 		t.Errorf("Inactivity = %v, want 2m", in)
 	}
-	a, _ = s.New(agent.Settings{}, placeOf("claude-code"), agent.Env{})
+	a, _ = s.Make(agent.Settings{}, placeOf("claude-code"), agent.Env{})
 	if in := a.(*claudecode.Agent).Inactivity; in != nil {
 		t.Errorf("Inactivity = %v, want nil", in)
 	}
@@ -115,7 +115,7 @@ func TestClaudeCodeTakesTheInactivityOfItsSettings(t *testing.T) {
 
 func TestABadInactivityIsRefused(t *testing.T) {
 	for _, name := range []string{"claude-code", "opencode", "pi"} {
-		_, err := spec(t, name).New(agent.Settings{Inactivity: "1s"}, placeOf(name), agent.Env{})
+		_, err := spec(t, name).Make(agent.Settings{Inactivity: "1s"}, placeOf(name), agent.Env{})
 		if err == nil || err.Error() != `inactivity "1s" must be a duration from 30s to 1h0m0s, such as 5m` {
 			t.Errorf("%s: error = %v", name, err)
 		}

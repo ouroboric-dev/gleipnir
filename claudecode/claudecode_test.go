@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/ouroboric-dev/gungnir"
+	gagent "github.com/ouroboric-dev/gungnir/agent"
+	"github.com/ouroboric-dev/gungnir/schema"
 )
 
 const initLine = `{"type":"system","subtype":"init","session_id":"s1","claude_code_version":"2.1.284","model":"claude-sonnet-5-5","apiKeySource":"none","tools":["Read"]}`
@@ -55,9 +57,16 @@ func (f *fake) Run(_ context.Context, c gungnir.Cmd) (gungnir.ExecResult, error)
 }
 
 func agent() *Agent {
-	return &Agent{Getenv: func(k string) string {
-		return map[string]string{TokenVar: "tok-secret", "LANG": "C.UTF-8"}[k]
-	}}
+	return onHost(func(k string) string { return map[string]string{TokenVar: "tok-secret", "LANG": "C.UTF-8"}[k] })
+}
+
+// onHost makes the adapter as the engine does, on a host with these variables.
+func onHost(getenv func(string) string) *Agent {
+	a, err := Spec().Make(gagent.Settings{}, gagent.Place{Kind: schema.EndpointClaude, Model: "sonnet"}, gagent.Env{Getenv: getenv})
+	if err != nil {
+		panic(err)
+	}
+	return a.(*Agent)
 }
 
 // gw is a session's way to the made-up gateway of gateway_test.go.
@@ -165,11 +174,11 @@ func TestTheAdapterNeverRunsOnTheHostOrWithAPerTokenKey(t *testing.T) {
 	f := &fake{stdout: okResult + "\n"}
 	tk = task(f)
 	tk.TranscriptDir, tk.EnvAllowlist = t.TempDir(), []string{"ANTHROPIC_API_KEY"}
-	a := &Agent{Getenv: func(k string) string { return "x" }}
+	a := onHost(func(string) string { return "x" })
 	if _, err := a.Run(context.Background(), tk); err == nil || !strings.Contains(err.Error(), "ANTHROPIC_API_KEY") || f.got.Argv != nil {
 		t.Errorf("an allowlist with ANTHROPIC_API_KEY: %v; ran: %v", err, f.got.Argv)
 	}
-	noTok := &Agent{Getenv: func(string) string { return "" }}
+	noTok := onHost(func(string) string { return "" })
 	tk.EnvAllowlist = nil
 	if _, err := noTok.Run(context.Background(), tk); err != nil {
 		t.Errorf("a host with no token runs the session all the same: %v", err)

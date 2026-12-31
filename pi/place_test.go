@@ -27,7 +27,7 @@ func sessionAt(t *testing.T, place agent.Place, privacy string) started {
 	f := &fake{stdout: fixture(t, "stream-text.jsonl")}
 	tk := task(f, t)
 	tk.Model = place.Model
-	r, err := agentAt(t, place, Config{Privacy: privacy, Getenv: func(string) string { return "of-the-host" }}).Run(context.Background(), tk)
+	r, err := agentAt(t, place, agent.Env{Privacy: privacy, Getenv: func(string) string { return "of-the-host" }}).Run(context.Background(), tk)
 	if err != nil {
 		t.Fatal(err)
 	}

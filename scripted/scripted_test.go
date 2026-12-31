@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/ouroboric-dev/gungnir"
+	"github.com/ouroboric-dev/gungnir/agent"
 	"github.com/ouroboric-dev/gungnir/schema"
 )
 
@@ -20,11 +21,16 @@ func load(t *testing.T, script string) *Agent {
 	if err := os.WriteFile(p, []byte(script), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	a, err := Load(p)
+	a, err := made(p)
 	if err != nil {
-		t.Fatalf("Load() = %v", err)
+		t.Fatalf("Make() = %v", err)
 	}
-	return a
+	return a.(*Agent)
+}
+
+// made makes the adapter as the engine does, with the script at p.
+func made(p string) (gungnir.Agent, error) {
+	return Spec().Make(agent.Settings{Options: map[string]any{"script": p}}, agent.Place{}, agent.Env{})
 }
 
 func TestScriptedReplaysOneStepPerAttempt(t *testing.T) {
@@ -121,8 +127,8 @@ func TestLoadRefusesAmbiguousScripts(t *testing.T) {
 		if err := os.WriteFile(p, []byte(s), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := Load(p); err == nil {
-			t.Errorf("%s: Load() = nil error", name)
+		if _, err := made(p); err == nil {
+			t.Errorf("%s: Make() = nil error", name)
 		}
 	}
 }
@@ -171,8 +177,8 @@ steps:
 func TestScriptedRefusesAnActionThatSetsTwoThings(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "s.yaml")
 	os.WriteFile(p, []byte("steps:\n  d:\n    - actions: [ { remove: x, run: { argv: [true] } } ]\n      result: { status: ok, summary: x }\n"), 0o644)
-	if _, err := Load(p); err == nil {
-		t.Error("Load() = nil, want an error")
+	if _, err := made(p); err == nil {
+		t.Error("Make() = nil, want an error")
 	}
 }
 
@@ -295,8 +301,8 @@ func TestScriptedRefusesAScriptThatNamesNoSuchFailure(t *testing.T) {
 	} {
 		p := filepath.Join(t.TempDir(), "s.yaml")
 		os.WriteFile(p, []byte(script), 0o644)
-		if _, err := Load(p); err == nil {
-			t.Errorf("%s: Load() = nil, want an error", name)
+		if _, err := made(p); err == nil {
+			t.Errorf("%s: Make() = nil, want an error", name)
 		}
 	}
 }
@@ -354,8 +360,8 @@ func TestASubmittedDocumentNeedsASubmittingScript(t *testing.T) {
 		if err := os.WriteFile(p, []byte(script), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := Load(p); err == nil {
-			t.Errorf("%s: Load() = nil, want an error", name)
+		if _, err := made(p); err == nil {
+			t.Errorf("%s: Make() = nil, want an error", name)
 		}
 	}
 }
