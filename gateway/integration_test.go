@@ -203,7 +203,8 @@ func (r *rig) standIn() (address, image string, said func() string) {
 	name := r.run + "-standin"
 	sum := sha256.Sum256([]byte(r.token))
 	mount := func(f string) string { return filepath.Join(r.engine.Work, f) + ":/" + f + ":ro,z" }
-	r.podman("run", "-d", "--pull=never", "--name", name, "--memory", "1g", "--network", wayOut, "--user", "1000:1000",
+	// The log is a file: the system's journal, which podman may use, drops lines when the machine is busy.
+	r.podman("run", "-d", "--pull=never", "--log-driver", "k8s-file", "--name", name, "--memory", "1g", "--network", wayOut, "--user", "1000:1000",
 		"--cap-drop", "all", "-e", "STANDIN_PORT=8443", "-e", "MADE_UP_SHA256="+hex.EncodeToString(sum[:]),
 		"-v", mount("standin.js"), "-v", mount("cert.pem"), "-v", mount("key.pem"), "--entrypoint", "node", r.work, "/standin.js")
 	r.t.Cleanup(func() { r.remove("rm", "-f", "-t", "0", name) })
@@ -687,7 +688,7 @@ func TestTwoSessionsAtOnce(t *testing.T) {
 
 	// The gateway sees each sandbox with an address of its own: it holds 64 connections of one and serves another.
 	name := r.run + "-many"
-	r.podman("run", "-d", "--pull=never", "--name", name, "--memory", "1g", "--network", r.network, "--user", "1000:1000",
+	r.podman("run", "-d", "--pull=never", "--log-driver", "k8s-file", "--name", name, "--memory", "1g", "--network", r.network, "--user", "1000:1000",
 		"--cap-drop", "all", "--entrypoint", "node", r.work, "-e", `const net = require("net"); let open = 0;
 for (let i = 0; i < 80; i++) { const s = net.connect({host: "ygg-gateway", port: 8443}, () => { open++; s.on("close", () => open--); }); s.on("error", () => {}); }
 setTimeout(() => console.log("open " + open), 2000); setTimeout(() => {}, 120000);`)
