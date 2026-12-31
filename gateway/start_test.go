@@ -56,7 +56,7 @@ func TestTheTag(t *testing.T) {
 		}
 	}
 	if built().gomod != goMod || built().program["main.go"] == "" || built().lists["claude-code.json"] != string(listsFile) ||
-		built().lists["opencode-own.json"] == "" || built().lists["pi-own.json"] == "" {
+		len(built().lists) != 5 {
 		t.Error("the program or the lists are not in the inputs")
 	}
 	// A base with no digest is refused before anything runs.
@@ -127,7 +127,8 @@ func TestTheArgumentsOfTheStart(t *testing.T) {
 		"--memory", "512m", "--memory-swap", "512m", "--pids-limit", "256",
 		"--ulimit", "core=0", "--log-driver", "none",
 		Image(), "-network", "10.89.7.0/24", "-port", "8443",
-		"-lists", "/lists/claude-code.json", "-lists", "/lists/opencode-own.json", "-lists", "/lists/pi-own.json",
+		"-lists", "/lists/claude-code.json", "-lists", "/lists/opencode-openrouter.json", "-lists", "/lists/opencode-own.json",
+		"-lists", "/lists/pi-openrouter.json", "-lists", "/lists/pi-own.json",
 	}
 	got := arguments("NAME", Image(), "10.89.7.0/24", spec)
 	if !slices.Equal(got, want) {

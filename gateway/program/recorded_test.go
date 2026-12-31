@@ -5,13 +5,18 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The recordings of OpenCode and pi (change model-endpoints, R16), each in a folder of testdata/recording as yggdrasil's
@@ -25,6 +30,7 @@ type chatRecord struct {
 	record
 	Headers    []string
 	SignedBack []string `json:"signed_back"`
+	Status     int      // of the endpoint's answer
 	Body       *struct{ Fields, Types, Free, Roles, Models, Efforts []string }
 }
 
@@ -142,17 +148,15 @@ func fromRecords(t *testing.T, k chatKind) recorded {
 	return out
 }
 
-// Lists that were changed by hand, or whose records came and went, are not those that the records give. A program at a
-// kind of endpoint that lacks a part of its recording has no lists at all.
+// Lists that were changed by hand, or whose records came and went, are not those that the records give. Each program has
+// lists at each kind of endpoint, from both parts of its recording.
 func TestTheListsAreOfTheRecords(t *testing.T) {
 	for _, k := range chatKinds {
 		file := filepath.Join("..", "lists", k.String()+".json")
 		b, err := os.ReadFile(file)
 		from := fromRecords(t, k)
 		if len(from.parts) < 2 {
-			if !os.IsNotExist(err) {
-				t.Errorf("%s: there are lists, and the records hold only the part %v", k, from.parts)
-			}
+			t.Errorf("%s: the records hold only the part %v", k, from.parts)
 			continue
 		}
 		if err != nil {
@@ -297,14 +301,6 @@ func TestTheChatRecordingPasses(t *testing.T) {
 			t.Parallel()
 			from := fromRecords(t, k)
 			b, err := os.ReadFile(filepath.Join("..", "lists", k.String()+".json"))
-			if len(from.parts) < 2 {
-				// Nothing passes there yet. That the check would take what the program sends is seen on lists that are for this
-				// test alone, with the part that is missing named as if it were there.
-				for _, part := range []string{"provider", "stand-in"} {
-					in(from.lists, "parts")[part] = from.lists["version"]
-				}
-				b, err = body(t, from.lists), nil
-			}
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -326,6 +322,19 @@ func TestTheChatRecordingPasses(t *testing.T) {
 						continue
 					}
 					passed[string(body(t, o))] = true
+					if strict {
+						// Each of the three settings is asked for, and the whole of them.
+						settings := in(o, "provider")
+						for _, name := range []string{"data_collection", "zdr", "allow_fallbacks"} {
+							was := settings[name]
+							delete(settings, name)
+							refused(t, r.Session+", strict, without "+name, check(o), 403, "provider."+name)
+							settings[name] = was
+						}
+						delete(o, "provider")
+						refused(t, r.Session+", strict, without provider", check(o), 403, "provider.data_collection")
+						o["provider"] = settings
+					}
 					everyObject(o, "", func(at object, place string) {
 						at["made_up"] = 1
 						if refusal := check(o); refusal == nil || refusal.Status != 403 || !strings.Contains(refusal.Error(), "made_up") {
@@ -389,36 +398,96 @@ func TestWhatTheListsHave(t *testing.T) {
 	}
 }
 
-// With the lists of the image, a gateway for a kind of endpoint that has none ends with a line that says so.
+// A gateway takes an endpoint of each kind with the lists of the image. Without those of a kind it ends there, with a
+// line that says so.
 func TestAKindWithNoLists(t *testing.T) {
-	files, err := filepath.Glob(filepath.Join("..", "lists", "*-*.json"))
+	files, err := filepath.Glob(filepath.Join("..", "lists", "*.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	whole := len(fromRecords(t, chatKind{"pi", kindOpenRouter}).parts) == 2
-	for first, goesOn := range map[string]bool{
-		`{"endpoint":{"kind":"openrouter","credential":"made-up-0123456789abcdef","strict":true}}`:   whole,
-		own("null", "address", `{"scheme":"http","name":"models.example","port":8080,"path":"/v1"}`): true,
+	for kind, first := range map[string]string{
+		kindClaude:     `{"endpoint":{"kind":"claude","credential":"made-up-0123456789abcdef","strict":true}}`,
+		kindOpenRouter: `{"endpoint":{"kind":"openrouter","credential":"made-up-0123456789abcdef","strict":true}}`,
+		kindOwn:        own("null", "address", `{"scheme":"http","name":"models.example","port":8080,"path":"/v1"}`),
 	} {
-		port := freePort(t)
-		cmd := command(build(t, ""), "127.0.0.1/32", port)
-		for _, file := range files {
-			if file != listsFile { // which command gives
-				cmd.Args = append(cmd.Args, "-lists", file)
-			}
+		of := func(file string) bool {
+			return strings.HasSuffix(file, "-"+kind+".json") || kind == kindClaude && filepath.Base(file) == "claude-code.json"
 		}
-		g := run(t, cmd, port)
-		g.raw(first)
-		if goesOn {
+		for _, without := range []bool{false, true} {
+			port := freePort(t)
+			cmd := exec.Command(build(t, ""), "-network", "127.0.0.1/32", "-port", strconv.Itoa(port))
+			for _, file := range files {
+				if !without || !of(file) {
+					cmd.Args = append(cmd.Args, "-lists", file)
+				}
+			}
+			g := run(t, cmd, port)
+			g.raw(first)
+			if without {
+				if code := g.wait(); code != 1 || g.stderr.String() != "ygg-gateway: "+noKind+"\n" {
+					t.Errorf("%s, without its lists: exit %d, %q", kind, code, g.stderr.String())
+				}
+				continue
+			}
 			g.send("addresses", []string{"127.0.0.1"})
 			g.send("beat", true)
 			if l := g.line(); l != `{"ready":{}}` {
-				t.Errorf("%s: %s, want ready", first, l)
+				t.Errorf("%s: %s, want ready", kind, l)
 			}
-			continue
 		}
-		if code := g.wait(); code != 1 || g.stderr.String() != "ygg-gateway: "+noKind+"\n" {
-			t.Errorf("%s: exit %d, %q", first, code, g.stderr.String())
+	}
+}
+
+// OpenRouter refused a request that was recorded: its model takes no effort of none. The session gets that answer as it
+// came, and it is reported as an answer. The gateway refuses nothing, cuts nothing and goes on.
+func TestARefusalOfTheProviderPasses(t *testing.T) {
+	k := chatKind{"opencode", kindOpenRouter}
+	var bad []chatRecord
+	for _, r := range fromRecords(t, k).requests {
+		if r.Status == 400 && slices.Equal(r.Body.Efforts, []string{"reasoning.effort = none"}) {
+			bad = append(bad, r)
 		}
+	}
+	if len(bad) != 1 {
+		t.Fatalf("the records hold %d refused requests with an effort of none, want one", len(bad))
+	}
+	const said = `{"error":{"message":"made-up: this effort is not supported","code":400}}`
+	server := standAt(t, "127.0.0.1", testAuthority.leaf("openrouter.ai"), func(w http.ResponseWriter, r *http.Request, b []byte) {
+		w.Header().Set("Content-Type", "application/json")
+		if bytes.Contains(b, []byte(`"effort":"none"`)) {
+			w.WriteHeader(400)
+			io.WriteString(w, said)
+			return
+		}
+		io.WriteString(w, `{"choices":[]}`)
+	})
+	port := freePort(t)
+	cmd := command(build(t, ""), "127.0.0.1/32", port)
+	cmd.Args = append(cmd.Args, "-lists", filepath.Join("..", "lists", k.String()+".json"))
+	g := run(t, cmd, port)
+	g.raw(`{"endpoint":{"kind":"openrouter","credential":"made-up-0123456789abcdef","strict":true}}`)
+	g.send("addresses", []string{"127.0.0.1"})
+	g.send("beat", true)
+	g.next("ready")
+	g.beats(200 * time.Millisecond)
+	model, p := strings.TrimPrefix(bad[0].Body.Models[0], "model = "), "made-up-placeholder-"+strings.Repeat("0", 20)
+	g.send("begin", map[string]any{"placeholder": p, "name": "a", "program": k.program, "models": []string{model}})
+	g.begun("a")
+	o := bad[0].bodies(t)[0]
+	for _, effort := range []string{"none", "low"} {
+		in(o, "reasoning")["effort"] = effort
+		want, text := 400, said
+		if effort == "low" {
+			want, text = 200, `{"choices":[]}`
+		}
+		if r := g.post(p, "/api/v1/chat/completions", string(body(t, o))); r.status != want || r.body != text || r.err != nil {
+			t.Errorf("effort %s: %d %q, %v; want %d %q", effort, r.status, r.body, r.err, want, text)
+		}
+		if a := g.next("answered"); a["status"] != float64(want) || a["refused"] != nil {
+			t.Errorf("effort %s: answered %v", effort, a)
+		}
+	}
+	if n := len(server.took()); n != 2 {
+		t.Errorf("the provider took %d requests, want 2", n)
 	}
 }

@@ -339,7 +339,8 @@ func TestGatewayHoldsTheTokenAlone(t *testing.T) {
 		archive := filepath.Join(r.engine.Work, "image.tar")
 		r.podman("save", "-o", archive, tag)
 		files := layers(t, archive, r.token)
-		if want := []string{"etc/ssl/certs/ca-certificates.crt", "lists/claude-code.json", "lists/opencode-own.json", "lists/pi-own.json", "ygg-gateway"}; !slices.Equal(files, want) {
+		if want := []string{"etc/ssl/certs/ca-certificates.crt", "lists/claude-code.json",
+			"lists/opencode-openrouter.json", "lists/opencode-own.json", "lists/pi-openrouter.json", "lists/pi-own.json", "ygg-gateway"}; !slices.Equal(files, want) {
 			t.Errorf("%s holds %q, want %q", tag, files, want)
 		}
 		os.Remove(archive)
