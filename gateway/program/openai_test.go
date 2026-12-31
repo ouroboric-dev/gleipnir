@@ -456,6 +456,7 @@ func TestLoadRefusesListsOfOpenAI(t *testing.T) {
 		"an unknown key":                func(m object) { m["aliases"] = object{} },
 		"a part missing":                func(m object) { delete(in(m, "parts"), "stand-in") },
 		"a part of another version":     func(m object) { in(m, "parts")["provider"] = "1.2.2" },
+		"a stand-in of another version": func(m object) { in(m, "parts")["stand-in"] = "1.2.2" },
 		"no version":                    func(m object) { m["version"] = "" },
 		"nothing on signed reasoning":   func(m object) { delete(m, "signed_reasoning") },
 		"signed reasoning as a word":    func(m object) { m["signed_reasoning"] = "yes" },
