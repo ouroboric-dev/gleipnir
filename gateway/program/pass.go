@@ -59,7 +59,8 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer g.release(s, c)
 	path := ""
 	for _, p := range []string{pathMessages, pathCount} {
-		if r.Method == http.MethodPost && r.RequestURI == p+"?beta=true" && g.lists.paths[p] != nil {
+		// These are the paths of claude. No request passes to another endpoint yet.
+		if g.endpoint.kind == kindClaude && r.Method == http.MethodPost && r.RequestURI == p+"?beta=true" && g.lists.paths[p] != nil {
 			path = p
 		}
 	}
@@ -141,7 +142,7 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	done()
 	switch {
 	case s.ctx.Err() != nil || ctx.Err() != nil:
-		panic(http.ErrAbortHandler) // ended: the token is added to nothing of this session any more
+		panic(http.ErrAbortHandler) // ended: the credential is added to nothing of this session any more
 	case refusal != nil && refusal.Kind == tooSlow:
 		deny(413, tooSlow, "", "")
 		return
@@ -195,13 +196,16 @@ var ownHeaders = []string{"authorization", "x-api-key", "proxy-authorization", "
 // hopHeaders belong to one connection, so the provider's are not the session's.
 var hopHeaders = []string{"Connection", "Keep-Alive", "Proxy-Authenticate", "Proxy-Connection", "Te", "Trailer", "Transfer-Encoding", "Upgrade"}
 
-// request makes a request to the provider with the token. It is the one place that the token goes to.
-func (g *gateway) request(ctx context.Context, path string, body []byte) (*http.Request, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://"+providerName+path+"?beta=true", bytes.NewReader(body))
+// request makes a request to the endpoint with its credential, when it has one. It is the one place that the
+// credential goes to. target is what the protocol adds to the endpoint's path, with its query.
+func (g *gateway) request(ctx context.Context, target string, body []byte) (*http.Request, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, g.endpoint.base()+target, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Authorization", "Bearer "+g.token)
+	if g.endpoint.credential != "" {
+		req.Header.Set("Authorization", "Bearer "+g.endpoint.credential)
+	}
 	req.Header.Set("Content-Type", "application/json")
 	return req, nil
 }
@@ -232,7 +236,7 @@ func (g *gateway) pass(ctx context.Context, w http.ResponseWriter, r *http.Reque
 		}
 		panic(http.ErrAbortHandler)
 	}
-	req, err := g.request(ctx, path, body)
+	req, err := g.request(ctx, path+"?beta=true", body)
 	if err != nil {
 		broken()
 	}
@@ -345,14 +349,19 @@ func ratelimit(value string) string {
 	return "other"
 }
 
-// provider returns the way to the provider: to the addresses that were given and no other, with no proxy and no name
-// server, and only when the certificate is the provider's name's.
-func (g *gateway) provider() *http.Transport {
-	port := providerPort
-	if portOverride != "" {
+// transport returns the way to the endpoint: through the socket, or to the addresses that g was given and no other.
+// It has no proxy and no name server. Over https the certificate has to be the endpoint's name's, and nothing in the
+// program switches that check off.
+func (e *endpoint) transport(g *gateway) *http.Transport {
+	port := e.port
+	if portOverride != "" && e.kind != kindOwn {
 		port = portOverride
 	}
-	config := &tls.Config{ServerName: providerName, MinVersion: tls.VersionTLS12}
+	socket := socketFile
+	if socketOverride != "" {
+		socket = socketOverride
+	}
+	config := &tls.Config{ServerName: e.name, MinVersion: tls.VersionTLS12}
 	if authorityOverride != "" {
 		config.RootCAs = x509.NewCertPool()
 		pem, _ := base64.StdEncoding.DecodeString(authorityOverride)
@@ -367,6 +376,9 @@ func (g *gateway) provider() *http.Transport {
 		MaxIdleConnsPerHost: 16,
 		IdleConnTimeout:     90 * time.Second,
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			if e.socket {
+				return dialer.DialContext(ctx, "unix", socket)
+			}
 			g.mu.Lock()
 			addresses := g.addresses
 			g.mu.Unlock()
