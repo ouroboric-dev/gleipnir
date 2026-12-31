@@ -242,6 +242,10 @@ func TestWhatIsMounted(t *testing.T) {
 	if ran, err := start(good); err != nil || strings.Count(ran, "--mount\n") != 1 || !strings.Contains(ran, "src="+good+",dst=/endpoint.sock,") {
 		t.Errorf("a socket: %v, ran %q", err, ran)
 	}
+	// The form of the path, written out as in TestTheFormOfThePath of Odin's internal/relay/relay_test.go, which makes it.
+	if !regexp.MustCompile(`^/.+/ygg-relay-20261225-100000-abc123-[0-9a-f]{8}/socket$`).MatchString(good) {
+		t.Errorf("the path that is taken is %s", good)
+	}
 	// Each case is wrong in one thing alone: what is in the socket's place, or a part of its path with another name.
 	instead := func(put func(path string) error) func(string) (string, error) {
 		return func(path string) (string, error) { return path, errors.Join(os.Rename(path, path+"2"), put(path)) }
