@@ -35,10 +35,10 @@ func badHeader(secret string, h http.Header) string {
 		if secret != "" && strings.Contains(strings.ToLower(name), strings.ToLower(secret)) {
 			return aLeak
 		}
-		for _, v := range values {
-			if found, _ := seek(secret, v); found {
-				return aLeak
-			}
+		// The lines of one header are read as one, and a folded line without the space that Go puts there. No space is
+		// ever in the secret.
+		if found, _ := seek(secret, strings.Join(strings.Fields(strings.Join(values, "")), "")); found {
+			return aLeak
 		}
 	}
 	for _, v := range h.Values("Content-Encoding") {
