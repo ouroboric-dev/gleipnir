@@ -290,7 +290,7 @@ func (g *gateway) listsOf(program string) *Lists { return g.lists[g.endpoint.kin
 // refuse answers in the form of an error that the endpoint's protocol has, and closes the connection.
 func (g *gateway) refuse(w http.ResponseWriter, status int, message string) {
 	kind := map[int]string{400: "invalid_request_error", 401: "authentication_error", 403: "permission_error",
-		408: "timeout_error", 413: "request_too_large", 503: "overloaded_error"}[status]
+		408: "timeout_error", 413: "request_too_large", 502: "api_error", 503: "overloaded_error"}[status]
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Connection", "close")
 	w.WriteHeader(status)

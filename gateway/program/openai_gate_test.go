@@ -103,6 +103,7 @@ func chatAt(t *testing.T, ldflags, first string) *program {
 		}
 	}
 	g := run(t, cmd, port)
+	g.chat = true
 	g.raw(first)
 	g.send("addresses", []string{"127.0.0.1"})
 	g.send("beat", true)
@@ -182,7 +183,7 @@ func inTwo(release chan struct{}) behaviour {
 		http.NewResponseController(w).Flush()
 		select {
 		case <-release:
-			io.WriteString(w, "data: two\n\n")
+			io.WriteString(w, "data: two\n\n"+allDone)
 		case <-r.Context().Done():
 		}
 	}
@@ -196,7 +197,7 @@ func TestGateStreams(t *testing.T) {
 		t.Fatalf("the first piece: %q, %v", first, err)
 	}
 	close(release) // only now does the server write the rest
-	if rest, err := io.ReadAll(r); err != nil || string(rest) != "\ndata: two\n\n" {
+	if rest, err := io.ReadAll(r); err != nil || string(rest) != "\ndata: two\n\n"+allDone {
 		t.Errorf("the rest: %q, %v", rest, err)
 	}
 }
@@ -448,7 +449,7 @@ func TestGateWindowDoesNotCutAStream(t *testing.T) {
 	}
 	time.Sleep(900 * time.Millisecond) // the stream outlives the time of a body
 	close(release)
-	if rest, err := io.ReadAll(r); err != nil || string(rest) != "\ndata: two\n\n" {
+	if rest, err := io.ReadAll(r); err != nil || string(rest) != "\ndata: two\n\n"+allDone {
 		t.Errorf("the rest: %q, %v", rest, err)
 	}
 }
@@ -482,6 +483,7 @@ func TestAProgramWithoutLists(t *testing.T) {
 	server := plain(t, l, aReply)
 	port := freePort(t)
 	g := run(t, command(build(t, ""), "127.0.0.1/32", port), port) // with the lists of Claude Code alone
+	g.chat = true
 	g.raw(own("null", "address", atPort("http", l.Addr())))
 	g.send("addresses", []string{"127.0.0.1"})
 	g.send("beat", true)

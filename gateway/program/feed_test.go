@@ -116,6 +116,8 @@ type program struct {
 	stopBeats      func()
 	token          string
 	answers        buffer // everything that a session was answered
+	chat           bool   // its sessions are those of openai
+	sessions       int    // that finishAndBegin began
 }
 
 func freePort(t *testing.T) int {

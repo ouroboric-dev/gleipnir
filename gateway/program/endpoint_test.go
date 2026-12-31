@@ -448,8 +448,8 @@ func TestTheCertificateOfAnOwnEndpoint(t *testing.T) {
 			trust(t)
 			server := standAt(t, "127.0.0.1", tc.cert, okay)
 			g, out := here(t, own(tc.credential, "address", at))
-			if res, ok := passed(t, g, "p"); ok {
-				t.Errorf("the request got an answer: %d", res.Code)
+			if res, ok := passed(t, g, "p"); !ok || res.Code != 502 {
+				t.Errorf("the session got %d, %t; want the words for a broken connection", res.Code, ok)
 			}
 			if n := len(server.took()); n != 0 {
 				t.Errorf("the server took %d requests", n)
@@ -501,7 +501,7 @@ func TestNoRequestGoesToAnAddressThatWasReplaced(t *testing.T) {
 	}
 	ask() // while the old answer is open
 	close(release)
-	if rest, err := io.ReadAll(open); err != nil || string(rest) != "\ndata: two\n\n" {
+	if rest, err := io.ReadAll(open); err != nil || string(rest) != "\ndata: two\n\n"+allDone {
 		t.Errorf("the rest of the open answer: %q, %v", rest, err)
 	}
 	for range 3 {
