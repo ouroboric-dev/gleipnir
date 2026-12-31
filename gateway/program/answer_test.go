@@ -459,6 +459,45 @@ func TestAStreamKeepsItsBytes(t *testing.T) {
 	}
 }
 
+// After DONE with CR LF the gateway looks for one LF, for a second at most, and sends nothing else on.
+func TestTheLookAfterDone(t *testing.T) {
+	stream := strings.ReplaceAll(chunk(`{"content":"a"}`)+allDone, "\n", "\r\n")
+	stream = stream[:len(stream)-1]
+	g, _, p := routed(t, func(w http.ResponseWriter, r *http.Request, _ []byte) {
+		streamed(w, stream)
+		<-r.Context().Done()
+	})
+	start := time.Now()
+	if r := g.post(p, toRouter, aChat); r.err != nil || r.body != stream || time.Since(start) > 10*time.Second {
+		t.Errorf("a server that stays: %+v after %s", r, time.Since(start))
+	}
+	g.next("answered")
+
+	alone := &gateway{endpoint: &endpoint{credential: "made-up-" + rand.Text()}}
+	for next, want := range map[string]string{"\n": stream + "\n", "\nx": stream + "\n", "x": stream, "\r": stream, ": x\n\n": stream} {
+		res := &http.Response{Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(io.MultiReader(strings.NewReader(stream), strings.NewReader(next)))}
+		out := ""
+		why, ended := alone.relay(res, &account{signed: func() {}}, true, func(b []byte) error { out += string(b); return nil })
+		if why != "" || !ended || out != want {
+			t.Errorf("with %q after DONE: %q %q, want %q", next, why, out, want)
+		}
+	}
+}
+
+// Empty lines that stay behind a text count towards the limit of what is held (TestALargeAnswerIsCut).
+func TestEmptyLinesCountAsHeld(t *testing.T) {
+	e := &events{secret: "made-up-" + rand.Text()}
+	stream := chunk(`{"content":"a"}`) + strings.Repeat("\n", 100) + strings.Repeat("\r", 100)
+	for _, raw := range e.split([]byte(stream)) {
+		if pass, ok := e.take(raw); !ok || len(pass) != 0 {
+			t.Fatalf("%q passes at %q", pass, raw)
+		}
+	}
+	if e.size != len(stream) {
+		t.Errorf("%d bytes count as held, want %d", e.size, len(stream))
+	}
+}
+
 func TestTheCredentialInAHeader(t *testing.T) {
 	var s sayer
 	for _, kind := range []string{kindClaude, kindOpenRouter} {
