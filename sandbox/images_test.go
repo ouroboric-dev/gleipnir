@@ -57,6 +57,33 @@ func TestTheFactoryLayerIsPinned(t *testing.T) {
 	}
 }
 
+// OpenCode's and pi's search tools run rg and fd. Each comes from an archive of its maker, checked before it is unpacked.
+func TestTheSearchToolsArePinned(t *testing.T) {
+	const checked = `curl -fsSL -o /tmp/NAME.tgz "https://github.com/URL" \
+ && echo "${PIN_SHA256}  /tmp/NAME.tgz" | sha256sum -c - \
+ && tar -xzf /tmp/NAME.tgz -C /opt/ygg/bin --strip-components=1 --no-same-owner --wildcards '*/NAME'`
+	args := strings.Join(buildArgs("work", "tag", "dir", stackImage), " ")
+	for _, c := range []struct{ name, pin, url, version, sum string }{
+		{"rg", "RIPGREP", "BurntSushi/ripgrep/releases/download/${RIPGREP_VERSION}/ripgrep-${RIPGREP_VERSION}-x86_64-unknown-linux-musl.tar.gz", RipgrepVersion, RipgrepSHA256},
+		{"fd", "FD", "sharkdp/fd/releases/download/v${FD_VERSION}/fd-v${FD_VERSION}-x86_64-unknown-linux-musl.tar.gz", FdVersion, FdSHA256},
+	} {
+		if want := strings.NewReplacer("NAME", c.name, "URL", c.url, "PIN", c.pin).Replace(checked); !strings.Contains(containerfile, want) {
+			t.Errorf("the Containerfile lacks\n%s", want)
+		}
+		if !regexp.MustCompile(`^\d+\.\d+\.\d+$`).MatchString(c.version) || !regexp.MustCompile(`^[0-9a-f]{64}$`).MatchString(c.sum) {
+			t.Errorf("%s is pinned to %q with the SHA-256 %q", c.name, c.version, c.sum)
+		}
+		if !strings.Contains(searchPins, c.version+" "+c.sum) {
+			t.Errorf("the image's tag does not follow the pin of %s", c.name)
+		}
+		for _, want := range []string{"--build-arg " + c.pin + "_VERSION=" + c.version + " ", "--build-arg " + c.pin + "_SHA256=" + c.sum + " "} {
+			if !strings.Contains(args, want) {
+				t.Errorf("the build lacks %q: %s", want, args)
+			}
+		}
+	}
+}
+
 func TestTheLockFilePinsAjv(t *testing.T) {
 	if !strings.Contains(submitPackage, `"ajv": "`+AjvVersion+`"`) || !strings.Contains(submitLock, `"node_modules/ajv": {`) || !strings.Contains(submitLock, `"version": "`+AjvVersion+`"`) {
 		t.Errorf("the package file or the lock file does not pin ajv %s", AjvVersion)
@@ -136,7 +163,7 @@ func TestTheImageAllowsOnlyOdinsServer(t *testing.T) {
 
 func TestTheImageTagFollowsTheSubmitToolAndItsSchemas(t *testing.T) {
 	same := func() submitInputs {
-		return submitInputs{checkResult: checkResultScript, script: submitScript, ajv: AjvVersion, schemas: schemaBytes(t), pkg: submitPackage, lock: submitLock, pi: Pi, bridge: piBridge}
+		return submitInputs{checkResult: checkResultScript, script: submitScript, ajv: AjvVersion, schemas: schemaBytes(t), pkg: submitPackage, lock: submitLock, pi: Pi, bridge: piBridge, search: searchPins}
 	}
 	base := imagesFor(stackImage, same())
 	if base != ImagesFor(stackImage) {
@@ -151,6 +178,7 @@ func TestTheImageTagFollowsTheSubmitToolAndItsSchemas(t *testing.T) {
 		"package.json":          func(in *submitInputs) { in.pkg += " " },
 		"the pi pin":            func(in *submitInputs) { in.pi += "1" },
 		"the pi bridge":         func(in *submitInputs) { in.bridge += "\n" },
+		"the pins of rg and fd": func(in *submitInputs) { in.search += "1" },
 	} {
 		in := same()
 		edit(&in)
@@ -300,7 +328,7 @@ func TestPiVersionIsPinnedExactly(t *testing.T) {
 }
 
 func TestPiMovesTheImageTag(t *testing.T) {
-	in := submitInputs{checkResult: checkResultScript, script: submitScript, ajv: AjvVersion, schemas: schemaBytes(t), pkg: submitPackage, lock: submitLock, pi: Pi, bridge: piBridge}
+	in := submitInputs{checkResult: checkResultScript, script: submitScript, ajv: AjvVersion, schemas: schemaBytes(t), pkg: submitPackage, lock: submitLock, pi: Pi, bridge: piBridge, search: searchPins}
 	base := imagesFor(stackImage, in)
 	if base != ImagesFor(stackImage) {
 		t.Fatal("ImagesFor does not hash Pi and the bridge")
@@ -312,7 +340,7 @@ func TestPiMovesTheImageTag(t *testing.T) {
 }
 
 func TestBridgeMovesTheImageTag(t *testing.T) {
-	in := submitInputs{checkResult: checkResultScript, script: submitScript, ajv: AjvVersion, schemas: schemaBytes(t), pkg: submitPackage, lock: submitLock, pi: Pi, bridge: piBridge}
+	in := submitInputs{checkResult: checkResultScript, script: submitScript, ajv: AjvVersion, schemas: schemaBytes(t), pkg: submitPackage, lock: submitLock, pi: Pi, bridge: piBridge, search: searchPins}
 	base := imagesFor(stackImage, in)
 	in.bridge += "\n"
 	if got := imagesFor(stackImage, in); got.Work == base.Work || got.Firewall != base.Firewall {

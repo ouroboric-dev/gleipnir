@@ -128,6 +128,9 @@ The harness: agent adapters, the devcontainer sandbox driver, policies and the c
   `Stack`, as a scratch session's) runs on Gleipnir's factory stack, the pinned Node image plus git
   (`FactoryStack`), under the factory layer: `FactoryImages()`, which a caller sets as `Config.Images`.
   `BuildFactory` builds both, pulling the Node image once.
+- Carries `rg` 15.1.0 and `fd` 10.5.2 in the work image, in `/opt/ygg/bin`: OpenCode's `glob` and `grep` and pi's
+  `find` and `grep` run them, and a session can't fetch them. Each is its maker's static build, pinned by version and
+  SHA-256, and the tag hashes the pins. `rg` is the version that OpenCode would fetch. pi names no version of either.
 - Carries `ygg-submit` in the work image: a stdio MCP server (`ygg`, protocol 2025-06-18) through which a session
   hands back its typed output. Its `submit` tool takes the output or a draft file under `out/` and its `check` tool
   takes a draft; for `ygg.contract/v1` both also take `openapi_file` (`submit {"openapi_file": "out/openapi.yaml"}`;

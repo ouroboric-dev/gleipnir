@@ -35,6 +35,10 @@ const (
 	Pi              = "1.10.0" // @earendil-works/pi-coding-agent; needs Node 22.19.0 or later
 	GitleaksVersion = "8.30.1"
 	GitleaksSHA256  = "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb" // gitleaks_8.30.1_linux_x64.tar.gz
+	RipgrepVersion  = "15.1.0"                                                           // the version OpenCode would fetch; pi names none
+	RipgrepSHA256   = "1c9297be4a084eea7ecaedf93eb03d058d6faae29bbc57ecdaf5063921491599" // ripgrep-15.1.0-x86_64-unknown-linux-musl.tar.gz
+	FdVersion       = "10.5.2"                                                           // for pi, which names no version
+	FdSHA256        = "7e2d07fa2b8807642aaec67b7e2972a9fbe4db26fcb340a7372392db42b26694" // fd-v10.5.2-x86_64-unknown-linux-musl.tar.gz
 	AjvVersion      = "8.20.0"                                                           // ygg-submit's validator
 	YAMLVersion     = "2.9.1"                                                            // ygg-submit's reader of an API contract's text (no dependency)
 )
@@ -51,8 +55,11 @@ func ImagesFor(stack string) Images {
 	if err != nil {
 		panic("the embedded schemas can't be read: " + err.Error()) // an embedded file system failing is a broken build
 	}
-	return imagesFor(stack, submitInputs{checkResult: checkResultScript, script: submitScript, ajv: AjvVersion, schemas: digest, pkg: submitPackage, lock: submitLock, pi: Pi, bridge: piBridge})
+	return imagesFor(stack, submitInputs{checkResult: checkResultScript, script: submitScript, ajv: AjvVersion, schemas: digest, pkg: submitPackage, lock: submitLock, pi: Pi, bridge: piBridge, search: searchPins})
 }
+
+// searchPins are the pins of rg and fd, which the search tools of OpenCode and pi run.
+const searchPins = RipgrepVersion + " " + RipgrepSHA256 + " " + FdVersion + " " + FdSHA256
 
 // submitInputs are what the work image carries for ygg-submit: the script, the pin of its validator and the
 // contracts' schemas (as schemaDigest holds them), and ygg-check-result's script. A change to any of them is a new
@@ -62,6 +69,7 @@ type submitInputs struct {
 	checkResult string // ygg-check-result.mjs
 	pkg, lock   string // package.json and package-lock.json of the validator's tree
 	pi, bridge  string // the pinned version of pi and pi-bridge.js
+	search      string // searchPins
 	schemas     []byte
 }
 
@@ -72,7 +80,7 @@ func imagesFor(stack string, submit submitInputs) Images {
 	}
 	fw := hex.EncodeToString(h.Sum(nil))[:12]
 	// The firewall image holds none of ygg-submit or ygg-check-result, so its tag is fixed above, before the work image's own inputs.
-	for _, part := range []string{submit.script, submit.checkResult, submit.ajv, submit.pkg, submit.lock, string(submit.schemas), submit.pi, submit.bridge} {
+	for _, part := range []string{submit.script, submit.checkResult, submit.ajv, submit.pkg, submit.lock, string(submit.schemas), submit.pi, submit.bridge, submit.search} {
 		fmt.Fprintf(h, "%d:%s\n", len(part), part)
 	}
 	fmt.Fprintf(h, "%d:%s\n", len(stack), stack)
@@ -219,5 +227,7 @@ func buildArgs(target, tag, dir, stack string) []string {
 	return []string{"build", "--pull=never", "--target", target, "-t", tag, "-f", filepath.Join(dir, "Containerfile"),
 		"--build-arg", "NODE_IMAGE=" + NodeImage, "--build-arg", "STACK_IMAGE=" + stack,
 		"--build-arg", "CLAUDE_CODE_VERSION=" + ClaudeCode, "--build-arg", "OPENCODE_VERSION=" + OpenCode, "--build-arg", "PI_VERSION=" + Pi,
-		"--build-arg", "GITLEAKS_VERSION=" + GitleaksVersion, "--build-arg", "GITLEAKS_SHA256=" + GitleaksSHA256, dir}
+		"--build-arg", "GITLEAKS_VERSION=" + GitleaksVersion, "--build-arg", "GITLEAKS_SHA256=" + GitleaksSHA256,
+		"--build-arg", "RIPGREP_VERSION=" + RipgrepVersion, "--build-arg", "RIPGREP_SHA256=" + RipgrepSHA256,
+		"--build-arg", "FD_VERSION=" + FdVersion, "--build-arg", "FD_SHA256=" + FdSHA256, dir}
 }
