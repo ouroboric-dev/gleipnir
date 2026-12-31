@@ -29,6 +29,9 @@ import (
 // and prints a JSON object of the answers. An answer is its flags,
 // status and counts, and the text of each address in it. It holds nothing of the question, so the answers to two
 // names compare. Node's own resolver hides the status, so the query is made by hand.
+// It asks from ports that the kernel gives nobody by itself. The firewall's own look-ups have ports of the kernel's
+// range, and a query from the port of a recent one gets no answer (see joined below). Here that would be a query lost
+// by chance. There is no second try, so that any other loss shows.
 const namesProbe = `const dgram = require("dgram"), net = require("net"), fs = require("fs");
 const server = /^nameserver\s+(\S+)/m.exec(fs.readFileSync("/etc/resolv.conf", "utf8"))[1];
 const types = { A: 1, SOA: 6, TXT: 16, AAAA: 28, SRV: 33, HTTPS: 65, ANY: 255, TYPE65280: 65280 }, status = { 0: "NOERROR", 2: "SERVFAIL", 3: "NXDOMAIN", 5: "REFUSED" };
@@ -58,9 +61,10 @@ const ask = (name, type, how) => new Promise(done => {
   } else {
     const s = dgram.createSocket("udp4");
     s.on("message", b => { s.close(); read(b); });
-    s.send(query, 53, server);
+    s.bind(port++, () => s.send(query, 53, server));
   }
 });
+let port = 20000;
 (async () => {
   const answers = {};
   for (const q of process.argv.slice(1)) answers[q] = await ask(...q.split("/"));
