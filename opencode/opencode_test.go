@@ -56,13 +56,19 @@ var (
 	madeUpGateway = &gungnir.SessionGateway{URL: "http://ygg-gateway:8443", Placeholder: "made-up-placeholder"}
 )
 
-func newAgent(t *testing.T, privacy string) *Agent {
+// agentAt makes the adapter as the engine does.
+func agentAt(t *testing.T, place agent.Place, env agent.Env) *Agent {
 	t.Helper()
-	a, err := New(gpt, Config{Privacy: privacy, Getenv: func(string) string { return "" }})
+	a, err := Spec().Make(agent.Settings{}, place, env)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return a
+	return a.(*Agent)
+}
+
+func newAgent(t *testing.T, privacy string) *Agent {
+	t.Helper()
+	return agentAt(t, gpt, agent.Env{Privacy: privacy, Getenv: func(string) string { return "" }})
 }
 
 func task(f *fake, t *testing.T) gungnir.Task {
@@ -373,11 +379,7 @@ func TestReasoningEventsAreNeitherTheAnswerNorUsage(t *testing.T) {
 func imageAgent(t *testing.T, place agent.Place, images bool) *Agent {
 	t.Helper()
 	place.Images = images
-	a, err := New(place, Config{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return a
+	return agentAt(t, place, agent.Env{})
 }
 
 // A task with images gets one --file for each, in order, and the session's configuration declares image input

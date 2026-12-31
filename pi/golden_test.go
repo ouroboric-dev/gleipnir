@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/ouroboric-dev/gungnir"
+	"github.com/ouroboric-dev/gungnir/agent"
 )
 
 // The golden files in testdata/golden hold what a session of the adapter gives back for the recorded streams of
@@ -234,7 +235,7 @@ func TestGoldenOutcomes(t *testing.T) {
 		{"openrouter-strict", func(t *testing.T) (context.Context, *Agent, gungnir.Task) {
 			tk := task(&fake{stdout: fixture(t, "stream-text.jsonl")}, t)
 			tk.Model = atOpenRouter.Model
-			return context.Background(), agentAt(t, atOpenRouter, Config{Privacy: "strict"}), tk
+			return context.Background(), agentAt(t, atOpenRouter, agent.Env{Privacy: "strict"}), tk
 		}},
 		{"inactivity", func(t *testing.T) (context.Context, *Agent, gungnir.Task) {
 			p := &paced{steps: []pace{{0, header}}, hold: 10 * time.Second}

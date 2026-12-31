@@ -36,6 +36,7 @@ func (s *silent) Run(ctx context.Context, c gungnir.Cmd) (gungnir.ExecResult, er
 	}
 }
 
+// agentWith calls New itself: its times are shorter than a config may ask for, so Spec.Make has no way to give them.
 func agentWith(t *testing.T, inactivity *time.Duration) *Agent {
 	t.Helper()
 	a, err := New(gpt, Config{Privacy: "standard", Inactivity: inactivity})

@@ -393,9 +393,14 @@ func (p *paced) Run(ctx context.Context, c gungnir.Cmd) (gungnir.ExecResult, err
 	}
 }
 
+// agentWith calls New itself: its times are shorter than a config may ask for, so Spec.Make has no way to give them.
 func agentWith(t *testing.T, inactivity *time.Duration) *Agent {
 	t.Helper()
-	return agentAt(t, own, Config{Inactivity: inactivity})
+	a, err := New(own, Config{Inactivity: inactivity})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return a
 }
 
 func runPaced(t *testing.T, a *Agent, p *paced) (gungnir.Result, error) {

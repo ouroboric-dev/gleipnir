@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/ouroboric-dev/gungnir"
+	"github.com/ouroboric-dev/gungnir/agent"
 )
 
 // The golden files in testdata/golden hold what a session of the adapter gives back, recorded from the code as it
@@ -220,10 +221,7 @@ func TestGoldenOpencode(t *testing.T) {
 			return context.Background(), newAgent(t, "standard"), task(f, t)
 		}},
 		{"own-endpoint", func(t *testing.T) (context.Context, *Agent, gungnir.Task) {
-			a, err := New(own, Config{Privacy: "strict"})
-			if err != nil {
-				t.Fatal(err)
-			}
+			a := agentAt(t, own, agent.Env{Privacy: "strict"})
 			tk := task(&fake{stdout: map[string]string{"run": fixture(t, "success.jsonl")}}, t)
 			tk.Model, tk.MaxTurns = own.Model, 20
 			return context.Background(), a, tk

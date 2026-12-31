@@ -57,18 +57,19 @@ var (
 	madeUpGateway = &gungnir.SessionGateway{URL: "http://ygg-gateway:8443", Placeholder: "made-up-placeholder"}
 )
 
-func agentAt(t *testing.T, place agent.Place, cfg Config) *Agent {
+// agentAt makes the adapter as the engine does.
+func agentAt(t *testing.T, place agent.Place, env agent.Env) *Agent {
 	t.Helper()
-	a, err := New(place, cfg)
+	a, err := Spec().Make(agent.Settings{}, place, env)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return a
+	return a.(*Agent)
 }
 
 func ownAgent(t *testing.T) *Agent {
 	t.Helper()
-	return agentAt(t, own, Config{Getenv: func(string) string { return "" }})
+	return agentAt(t, own, agent.Env{Getenv: func(string) string { return "" }})
 }
 
 func task(f *fake, t *testing.T) gungnir.Task {
@@ -192,7 +193,7 @@ func TestTheScriptHoldsNoDataOfTheSession(t *testing.T) {
 
 func TestTheAllowlistReachesPiExceptWhatTheAdapterOwns(t *testing.T) {
 	host := map[string]string{"GOFLAGS": "-mod=readonly", "EMPTY": ""}
-	a := agentAt(t, own, Config{Getenv: func(k string) string { return host[k] }})
+	a := agentAt(t, own, agent.Env{Getenv: func(k string) string { return host[k] }})
 	tk := task(&fake{}, t)
 	tk.EnvAllowlist = []string{"GOFLAGS", "EMPTY", "NOT_SET"}
 	cmd, err := newDriver(a, tk).Command(tk)
@@ -276,11 +277,11 @@ func TestInactivityDefaultsToFiveMinutes(t *testing.T) {
 	if got := ownAgent(t).inactivity(); got != 5*time.Minute || DefaultInactivity != 5*time.Minute {
 		t.Errorf("default = %v, want 5m", got)
 	}
-	a := agentAt(t, own, Config{Inactivity: dur(0)})
+	a := agentWith(t, dur(0))
 	if got := a.inactivity(); got != 0 {
 		t.Errorf("explicit 0 = %v, want 0", got)
 	}
-	a = agentAt(t, own, Config{Inactivity: dur(90 * time.Second)})
+	a = agentWith(t, dur(90*time.Second))
 	if got := a.inactivity(); got != 90*time.Second {
 		t.Errorf("set = %v, want 90s", got)
 	}

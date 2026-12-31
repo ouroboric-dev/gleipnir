@@ -38,10 +38,7 @@ type config struct {
 // sessionAt runs one session at the place, on a host whose every variable has a value, and returns its command.
 func sessionAt(t *testing.T, place agent.Place, privacy string) (gungnir.Cmd, config) {
 	t.Helper()
-	a, err := New(place, Config{Privacy: privacy, Getenv: func(string) string { return "of-the-host" }})
-	if err != nil {
-		t.Fatal(err)
-	}
+	a := agentAt(t, place, agent.Env{Privacy: privacy, Getenv: func(string) string { return "of-the-host" }})
 	f := &fake{stdout: map[string]string{"run": fixture(t, "success.jsonl")}}
 	tk := task(f, t)
 	tk.Model = place.Model
@@ -105,11 +102,11 @@ func TestAPlaceThatOpenCodeCannotUse(t *testing.T) {
 	for _, kind := range []string{schema.EndpointClaude, "", "another"} {
 		p := own
 		p.Kind = kind
-		if _, err := New(p, Config{}); err == nil {
+		if _, err := Spec().Make(agent.Settings{}, p, agent.Env{}); err == nil {
 			t.Errorf("an endpoint of the kind %q was accepted", kind)
 		}
 	}
-	if _, err := New(gpt, Config{Privacy: "paranoid"}); err == nil {
+	if _, err := Spec().Make(agent.Settings{}, gpt, agent.Env{Privacy: "paranoid"}); err == nil {
 		t.Error("an unknown privacy level was accepted")
 	}
 }
@@ -160,6 +157,9 @@ func TestOneEffort(t *testing.T) {
 			if c.effort != "" {
 				place.Efforts = []string{c.effort}
 			}
+			if c.effort != "" {
+				place.Efforts = []string{c.effort}
+			}
 			_, conf := sessionAt(t, place, "standard")
 			m := conf.Provider["endpoint"].Models[c.model]
 			if len(m.Options)+len(c.want) > 0 && !reflect.DeepEqual(m.Options, c.want) {
@@ -183,7 +183,7 @@ func TestOneEffort(t *testing.T) {
 		{Kind: agent.OwnEndpoint, Model: added},
 	} {
 		p.Context, p.Output = 100000, 8000
-		if _, err := New(p, Config{}); err == nil || !strings.Contains(err.Error(), "efforts") || !strings.Contains(err.Error(), p.Model) {
+		if _, err := Spec().Make(agent.Settings{}, p, agent.Env{}); err == nil || !strings.Contains(err.Error(), "efforts") || !strings.Contains(err.Error(), p.Model) {
 			t.Errorf("%s at %s with no efforts: err = %v, want one that asks for them", p.Model, p.Kind, err)
 		}
 	}
