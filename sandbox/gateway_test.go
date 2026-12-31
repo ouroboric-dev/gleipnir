@@ -2,6 +2,8 @@ package sandbox
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"os"
 	"path/filepath"
@@ -219,7 +221,8 @@ func TestAGatewayChangesNoScript(t *testing.T) {
 
 // The files in testdata/nogateway are what Generate wrote before a sandbox could join a network that the factory does
 // not make (main at 97f2aba), and for the read-only sandbox before it could name several gateways. A spec without a
-// gateway still gets them, byte for byte, and the script of the package.
+// gateway still gets them, byte for byte. egress.sh.sha256 there is the hash of the script that every sandbox gets: a
+// change of the script changes every sandbox, so it needs a new hash (sha256sum of assets/egress.sh).
 func TestASandboxWithoutAGatewayHasTheFilesOfBefore(t *testing.T) {
 	scratch := gungnir.SandboxSpec{Run: "20261016-101500-a1b2c3", Name: "scratch/design", Scratch: true, Parent: "/home/ana/ygg/proj",
 		Leaf: "/home/ana/ygg/proj/scratch/design", Egress: []string{"api.anthropic.com"}}
@@ -233,8 +236,9 @@ func TestASandboxWithoutAGatewayHasTheFilesOfBefore(t *testing.T) {
 					t.Errorf("%s differs from what it was:\ngot:\n%s\nwant:\n%s", base, got, want)
 				}
 			}
-			if read(t, filepath.Join(filepath.Dir(g.Hosts), "egress.sh")) != EgressScript {
-				t.Error("fw/egress.sh is not the script of the package")
+			sum := sha256.Sum256([]byte(read(t, filepath.Join(filepath.Dir(g.Hosts), "egress.sh"))))
+			if got, want := hex.EncodeToString(sum[:]), strings.TrimSpace(read(t, filepath.Join("testdata", "nogateway", "egress.sh.sha256"))); got != want {
+				t.Errorf("fw/egress.sh has the hash %s, want %s", got, want)
 			}
 		})
 	}

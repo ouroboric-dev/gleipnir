@@ -130,7 +130,10 @@ The harness: agent adapters, the devcontainer sandbox driver, policies and the c
   the firewall's next refresh, which opens the address first. The firewall's own lookups ask one resolver for every
   name: the one inside the subnet of its default route, whatever
   internal networks it also joins, and the firewall's own DNS to any other address is dropped. So is all DNS
-  that leaves for port 53 and is not the firewall's own. The services sit
+  that leaves for port 53 and is not the firewall's own. An address for a service or a gateway is opened, and given out,
+  only when it lies in a subnet connected to an interface of the firewall with no default route, which is one of its
+  internal networks, at the start and at each refresh. Any other is refused with a line that names it, and a name with
+  no other address has none. These names are looked up in the engine's own domain, `dns.podman`. The services sit
   on an internal network with no route out, which the firewall joins, so none of them can reach the internet for
   a client. A spec with `Gateways` names the gateways of its sessions, one for each endpoint, all on the run's own
   network (changes credential-gateway-claude-code and model-endpoints): the firewall alone joins that network
