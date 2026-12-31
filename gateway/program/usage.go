@@ -133,18 +133,28 @@ func (a *account) fail(v any) {
 	}
 }
 
-// amount reads a number of dollars: no word, not below 0, and none that no answer can cost.
-func amount(v any) (dollars float64, ok bool) {
+// What no answer can cost or hold. A number above it is none.
+const (
+	maxCost   = 1e6
+	maxTokens = 1e12
+)
+
+// amount reads a number of dollars.
+func amount(v any) (dollars float64, ok bool) { return number(v, maxCost) }
+
+// number reads a number from 0 to most. It is 0 for what is none.
+func number(v any, most float64) (f float64, ok bool) {
 	if n, is := v.(json.Number); is {
-		f, err := n.Float64()
-		dollars, ok = math.Abs(f), err == nil && f >= 0 && f <= 1e6 // Abs, since -0 is a number too
+		if f, err := n.Float64(); err == nil && f >= 0 && f <= most {
+			return math.Abs(f), true // since -0 is a number too
+		}
 	}
-	return dollars, ok
+	return f, ok
 }
 
 // tokenCount reads a number of tokens. It is 0 for what is none.
 func tokenCount(v any) (n int64, ok bool) {
-	if f, is := amount(v); is && f == math.Trunc(f) {
+	if f, is := number(v, maxTokens); is && f == math.Trunc(f) {
 		n, ok = int64(f), true
 	}
 	return n, ok
