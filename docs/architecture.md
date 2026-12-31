@@ -432,10 +432,20 @@ nothing else.
 - **Passing.** It passes `POST /v1/messages` and `POST /v1/messages/count_tokens` with the query `beta=true`, when the
   check takes the body. The request to the provider has the endpoint's credential, or no `authorization` when there is
   none, the body's bytes, the headers of the list, `content-type: application/json` of the gateway's own and the
-  `oauth-` value of `anthropic-beta`. The answer's status, headers and body go back as they come; no redirect is
-  followed. It dials only the socket, or the addresses that were given on the endpoint's port. Once the addresses
-  change, no new request uses a connection to an old one; an answer that is open comes whole. Over https it takes a
-  certificate of the endpoint's name alone, which nothing switches off. It looks up no name and uses no proxy.
+  `oauth-` value of `anthropic-beta`. No redirect is followed. It dials only the socket, or the addresses that were
+  given on the endpoint's port. Once the addresses change, no new request uses a connection to an old one; an answer
+  that is open comes whole. Over https it takes a certificate of the endpoint's name alone, which nothing switches off.
+  It looks up no name and uses no proxy.
+- **The answer.** Its status and headers go back, but for the headers of the connection and those that name an address:
+  `location`, `content-location`, `refresh` and `alt-svc`. No trailer goes back. The gateway asks for no compressed
+  answer and refuses one. It cuts an answer that holds the credential in a header or in the body, plain or as JSON may
+  write it, before a byte of it passes. A body that is no `text/event-stream` is read whole first, up to 32 MiB. A
+  stream passes event by event, and the texts of the pieces are read as one, so that a credential in two of them is
+  found. So an event waits until its text went on for as long as the credential is, until another text began, or until
+  the end. It waits whatever it holds: a wait for the credential's beginning alone would tell a session whether a guess
+  is right. At `openai` an answer with a 2xx is whole when a stream had `[DONE]`, or a `finish_reason` and then its end,
+  or when a body is one JSON object. Any other end is a `cut`. A session reads one of a few fixed texts, with the status
+  502, when nothing of the answer passed yet; else its connection breaks.
 - **Refusals** have the form of an error that the endpoint's protocol has, and a text that begins with `ygg-gateway
   refused`: 401 for the placeholder, 403 for a method, path, query, upgrade, encoding or what the check finds, 400 for a
   body that is not such JSON, 408 for a body that takes more than 60 seconds, 413 for a body over 32 MiB or a check over
@@ -445,7 +455,7 @@ nothing else.
   seconds. Each sandbox reaches the program from an address of its own, so one that opens all it may takes a
   sixteenth, and shuts out no other.
 - **Reports.** `answered` (session, path, model, status, the error's type, and for a 429 the value of
-  `anthropic-ratelimit-unified-status`), `refused`, `cut` (the connection to the provider broke) and, after `end` and
+  `anthropic-ratelimit-unified-status`), `refused`, `cut` (the answer broke off, or may not pass) and, after `end` and
   the session's requests, `ended` with the session's counts and last answer. No request of the session is sent after
   `ended`. For a session it does not know, `ended` says `unknown` and holds neither.
 - **A rejected token.** At a 401 of `claude` the program counts the tokens of one word itself, at most once a minute. A

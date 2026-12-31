@@ -348,7 +348,7 @@ func TestAGoodRequest(t *testing.T) {
 	want := map[string]string{
 		"Authorization": "Bearer " + g.token, "Content-Type": "application/json", "Content-Length": strconv.Itoa(len(sent)),
 		"Anthropic-Version": "2023-06-01", "Anthropic-Beta": "effort-2025-11-24,oauth-2025-04-20", "User-Agent": "made-up/1",
-		"Accept": "application/json", "Accept-Encoding": "gzip, br", "X-App": "cli", "X-Stainless-Retry-Count": "0",
+		"Accept": "application/json", "Accept-Encoding": "identity", "X-App": "cli", "X-Stainless-Retry-Count": "0",
 	}
 	for name, values := range q.header {
 		if len(values) != 1 || values[0] != want[name] {
@@ -478,11 +478,11 @@ func TestStreams(t *testing.T) {
 		t.Errorf("headers that the provider did not send, or a length that changed: %v", r.header)
 	}
 	r = g.post(p, toMessages, good, "X-App", "packed", "Accept-Encoding", "gzip")
-	if r.status != 200 || r.body != packed || r.header.Get("Content-Encoding") != "gzip" {
+	if r.status != 502 || strings.Contains(r.body, packed) {
 		t.Errorf("a compressed answer: %d, %d bytes, %v", r.status, len(r.body), r.header)
 	}
 	r = g.post(p, toMessages, good, "X-App", "redirect")
-	if r.status != 307 || !strings.HasPrefix(r.header.Get("Location"), "https://127.0.0.2:") {
+	if r.status != 307 || r.header.Get("Location") != "" {
 		t.Errorf("a redirect: %+v", r)
 	}
 	if n := len(elsewhere.took()); n != 0 {
@@ -625,8 +625,8 @@ func TestTheCertificate(t *testing.T) {
 			g := fed(t, "")
 			p := g.begin("a")
 			r := g.post(p, toMessages, good)
-			if r.err == nil {
-				t.Errorf("the request got an answer: %+v", r)
+			if r.status != 502 {
+				t.Errorf("the session got %+v; want the words for a broken connection", r)
 			}
 			if e := g.next("cut"); e["name"] != "a" || e["path"] != "/v1/messages" || e["model"] != sonnet {
 				t.Errorf("cut %v", e)
@@ -829,15 +829,19 @@ func TestCut(t *testing.T) {
 			io.WriteString(w, "half")
 			http.NewResponseController(w).Flush()
 			hang(w)
+		case "half a stream":
+			w.Header().Set("Content-Type", "text/event-stream")
+			io.WriteString(w, "event: one\n\n")
+			http.NewResponseController(w).Flush()
+			hang(w)
 		case "hold":
 			<-r.Context().Done()
 		case "limit":
 			if v := r.Header.Get("X-Stainless-Os"); v != "none" {
 				w.Header().Set("Anthropic-Ratelimit-Unified-Status", v)
 			}
-			w.Header().Set("Content-Encoding", "gzip")
 			w.WriteHeader(429)
-			io.WriteString(w, gzipped(`{"type":"error","error":{"type":"rate_limit_error","message":"made up"}}`))
+			io.WriteString(w, `{"type":"error","error":{"type":"rate_limit_error","message":"made up"}}`)
 		case "odd type":
 			w.WriteHeader(500)
 			io.WriteString(w, `{"type":"error","error":{"type":"Odd\nType"}}`)
@@ -847,12 +851,13 @@ func TestCut(t *testing.T) {
 	})
 	g := fed(t, "")
 	p := g.begin("a")
-	for _, how := range []string{"no answer", "half"} {
+	for _, how := range []string{"no answer", "half", "half a stream"} {
 		r := g.post(p, toMessages, good, "X-App", how)
-		if r.err == nil {
-			t.Errorf("%s: the session got a whole answer: %+v", how, r)
+		// Before a byte of the answer passed the session gets words, and after it its connection breaks.
+		if stream := how == "half a stream"; stream != (r.err != nil) || !stream && r.status != 502 {
+			t.Errorf("%s: the session got %+v", how, r)
 		}
-		if how == "half" {
+		if how != "no answer" {
 			if a := g.next("answered"); a["status"] != 200.0 {
 				t.Errorf("answered %v", a)
 			}
@@ -868,7 +873,7 @@ func TestCut(t *testing.T) {
 		strings.Repeat("a", 32): strings.Repeat("a", 32), strings.Repeat("a", 33): "other",
 	} {
 		r := g.post(p, toMessages, good, "X-App", "limit", "X-Stainless-Os", header)
-		if r.status != 429 || r.header.Get("Content-Encoding") != "gzip" {
+		if r.status != 429 {
 			t.Fatalf("%q: %+v", header, r)
 		}
 		a := g.next("answered")

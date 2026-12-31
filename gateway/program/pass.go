@@ -2,8 +2,6 @@ package main
 
 import (
 	"bytes"
-	"compress/gzip"
-	"compress/zlib"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -213,7 +211,9 @@ func readBody(w http.ResponseWriter, r *http.Request) (body []byte, err error) {
 }
 
 // ownHeaders are the headers that the gateway drops or makes itself, whatever the lists say.
-var ownHeaders = []string{"authorization", "x-api-key", "proxy-authorization", "cookie", "host", "content-type", "content-length", "connection"}
+var ownHeaders = []string{"authorization", "x-api-key", "proxy-authorization", "cookie", "host", "content-type", "content-length", "connection",
+	"accept-encoding",
+	"idempotency-key", "x-idempotency-key"} // with which Go would send a request twice when a connection breaks
 
 // hopHeaders belong to one connection, so the provider's are not the session's.
 var hopHeaders = []string{"Connection", "Keep-Alive", "Proxy-Authenticate", "Proxy-Connection", "Te", "Trailer", "Transfer-Encoding", "Upgrade"}
@@ -229,6 +229,7 @@ func (g *gateway) request(ctx context.Context, target string, body []byte) (*htt
 		req.Header.Set("Authorization", "Bearer "+g.endpoint.credential)
 	}
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept-Encoding", "identity") // the check of an answer reads it
 	return req, nil
 }
 
@@ -251,10 +252,16 @@ func (g *gateway) pass(ctx context.Context, w http.ResponseWriter, r *http.Reque
 	var said struct{ Model string }
 	json.Unmarshal(body, &said) // the check took it: the model is one of the session's
 	a := answer{Name: s.name, Path: path, Model: said.Model}
-	// broken reports a connection to the provider that did not give a whole answer, and cuts the session's.
-	broken := func() {
+	begun := false // the session has the status
+	// broken reports an answer that did not come whole or may not pass. The session gets fixed words, or its connection
+	// breaks when a part of the answer is with it.
+	broken := func(why string) {
 		if ctx.Err() == nil {
 			g.report("cut", answer{Name: a.Name, Path: a.Path, Model: a.Model})
+			if !begun {
+				g.refuse(w, http.StatusBadGateway, "ygg-gateway: "+why)
+				return
+			}
 		}
 		panic(http.ErrAbortHandler)
 	}
@@ -264,7 +271,8 @@ func (g *gateway) pass(ctx context.Context, w http.ResponseWriter, r *http.Reque
 	}
 	req, err := g.request(ctx, target, body)
 	if err != nil {
-		broken()
+		broken(aBreak)
+		return
 	}
 	listed := lists.paths[path].headers
 	for name, values := range r.Header {
@@ -280,16 +288,22 @@ func (g *gateway) pass(ctx context.Context, w http.ResponseWriter, r *http.Reque
 	}
 	res, err := g.way().RoundTrip(req) // it follows no redirect
 	if err != nil {
-		broken()
+		broken(aBreak)
+		return
 	}
 	defer res.Body.Close()
 	a.Status = res.StatusCode
-	var start []byte
-	if res.StatusCode >= 400 {
-		if start, err = io.ReadAll(io.LimitReader(res.Body, errorBytes)); err != nil {
-			broken()
+	bad := badHeader(g.endpoint.credential, res.Header)
+	if res.StatusCode >= 400 && bad == "" {
+		start, err := io.ReadAll(io.LimitReader(res.Body, errorBytes))
+		if err != nil {
+			bad = aBreak
 		}
-		a.Type = errorType(res.Header.Get("Content-Encoding"), start)
+		a.Type = errorType(start)
+		res.Body = struct {
+			io.Reader
+			io.Closer
+		}{io.MultiReader(bytes.NewReader(start), res.Body), res.Body}
 	}
 	if claude && res.StatusCode == http.StatusTooManyRequests {
 		a.Ratelimit = ratelimit(res.Header.Get("Anthropic-Ratelimit-Unified-Status"))
@@ -299,40 +313,47 @@ func (g *gateway) pass(ctx context.Context, w http.ResponseWriter, r *http.Reque
 	if claude && res.StatusCode == http.StatusUnauthorized {
 		g.ask(s, said.Model)
 	}
-	header := w.Header()
-	for name, values := range res.Header {
+	if bad != "" {
+		broken(bad)
+		return
+	}
+	control := http.NewResponseController(w)
+	why, gone := g.relay(res, !claude && res.StatusCode/100 == 2, func(b []byte) error {
+		if !begun {
+			begun = true
+			passHeaders(w.Header(), res.Header)
+			w.WriteHeader(res.StatusCode)
+		}
+		if _, err := w.Write(b); len(b) > 0 && err != nil {
+			return errGone
+		}
+		control.Flush() // a streamed answer goes on as it comes
+		return nil
+	})
+	if gone == nil && why != "" {
+		broken(why)
+	}
+}
+
+// passHeaders puts the headers of the endpoint's answer in the session's.
+func passHeaders(header, from http.Header) {
+	for name, values := range from {
 		header[name] = values
 	}
-	for _, v := range res.Header.Values("Connection") {
+	for _, v := range from.Values("Connection") {
 		for _, name := range strings.Split(v, ",") {
 			header.Del(strings.TrimSpace(name))
 		}
 	}
-	for _, name := range hopHeaders {
+	for _, name := range slices.Concat(hopHeaders, closedHeaders) {
 		header.Del(name)
+	}
+	if isStream(from) {
+		header.Del("Content-Length") // by which a client could take a stream for whole that is cut
 	}
 	for _, name := range []string{"Content-Type", "Date"} {
 		if _, ok := header[name]; !ok {
 			header[name] = nil // or Go's server makes one up
-		}
-	}
-	w.WriteHeader(res.StatusCode)
-	control := http.NewResponseController(w)
-	from := io.MultiReader(bytes.NewReader(start), res.Body)
-	piece := make([]byte, 32<<10)
-	for {
-		n, err := from.Read(piece)
-		if n > 0 {
-			if _, gone := w.Write(piece[:n]); gone != nil {
-				return
-			}
-			control.Flush() // a streamed answer goes on as it comes
-		}
-		if err == io.EOF {
-			return
-		}
-		if err != nil {
-			broken()
 		}
 	}
 }
@@ -343,20 +364,9 @@ func word(s string, n int) bool {
 }
 
 // errorType returns the type of the provider's error, when the start of its body shows one.
-func errorType(encoding string, body []byte) string {
-	var from io.Reader = bytes.NewReader(body)
-	var err error
-	switch strings.ToLower(encoding) {
-	case "", "identity":
-	case "gzip":
-		from, err = gzip.NewReader(from)
-	case "deflate":
-		from, err = zlib.NewReader(from)
-	default:
-		return "" // br and zstd are not in the standard library
-	}
+func errorType(body []byte) string {
 	var said struct{ Error struct{ Type string } }
-	if err != nil || json.NewDecoder(io.LimitReader(from, errorBytes)).Decode(&said) != nil || !word(said.Error.Type, 64) {
+	if json.NewDecoder(bytes.NewReader(body)).Decode(&said) != nil || !word(said.Error.Type, 64) {
 		return ""
 	}
 	return said.Error.Type
@@ -398,7 +408,7 @@ func (e *endpoint) transport(addresses []netip.Addr) *http.Transport {
 		Proxy:               nil, // whatever the environment says
 		TLSClientConfig:     config,
 		TLSHandshakeTimeout: 10 * time.Second,
-		DisableCompression:  true, // an answer goes on as it came
+		DisableCompression:  true, // or it would ask for a compressed answer
 		MaxIdleConnsPerHost: 16,
 		IdleConnTimeout:     90 * time.Second,
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
