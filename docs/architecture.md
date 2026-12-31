@@ -46,7 +46,7 @@ The harness: agent adapters, the devcontainer sandbox driver, policies and the c
   again when the pin of OpenCode moves.
 - The `opencode` adapter has one path for every endpoint (change model-endpoints, R10 and R11). `opencode.New` takes one
   place, and `Task.Gateway` is the only way out of a session: a task without one is refused before anything starts, and
-  no key and no proxy variable is passed (`session.NeverPassed`, which `claude-code` uses too). The configuration names
+  no key and no proxy variable is passed (`session.NeverPassed`, which every adapter with a session uses). The configuration names
   one provider, always `endpoint`, since opencode adds fields to a request by the provider's name. It has the gateway's
   address as it is given, with nothing added, the placeholder as its key, and one model with the facts of the place,
   since opencode's own catalogue knows nothing under that name. opencode adds `/chat/completions` to the address.
@@ -60,6 +60,10 @@ The harness: agent adapters, the devcontainer sandbox driver, policies and the c
   - A session reports its tokens and no cost: opencode knows no price there, and the gateway counts the money.
   - Each session has `--thinking`, so the model's thinking is in the transcript as `reasoning` events; those are neither
     the answer nor usage.
+- The `pi` adapter has one path too (R10 to R12), with the same rules for the gateway, the variables, the effort and the
+  money. `models.json` names one provider, `endpoint`, of pi's general kind for the OpenAI protocol, with one model and the
+  facts of the place. `privacy: strict` is `compat.openRouterRouting`, at `openrouter` alone. pi is told what
+  `modelfacts.ByMaker` knows; where the name shows no maker it is told nothing, and `Spec.Remarks` says so.
 - Hands a session's typed output back (change typed-boundaries). A task with `Output` set gets one MCP server,
   `ygg`: Claude Code through `--mcp-config` (with `--strict-mcp-config` kept, so a leaf's `.mcp.json` is never
   read), opencode through the `mcp` key of its configuration (with project configuration switched off). Both start
@@ -329,15 +333,11 @@ failure case (a token cap, a turn cap, a quota error, a stream that never settle
 - **Error text carries an HTTP status.** pi prints the provider's status at the start of an error's text (`500: {...}`,
   `429 Too Many Requests`). The driver passes that number to `failure.Classify` as the status, so the recorded 500 is classified as
   a transient failure and not, as the words alone would give, an agent failure.
-- **`modelOverrides`, not `models`, for OpenRouter.** For an OpenRouter model the price and the image input go in
-  `providers.openrouter.modelOverrides.<id>`, which pi merges into its catalogue field by field. A `models` entry
-  replaces the catalogue model and resets its reasoning flag, context window and output limit. The strict routing is
-  `compat.openRouterRouting` on the provider. A model id that pi's catalogue lacks gets a fallback model that pi copies from the
-  provider's default model, and the override is ignored for it: without a `price` on the role the cost is that other
-  model's rate (the adapter's own estimate from the price holds), and `images: true` takes the other model's image input.
-  The adapter cannot know the catalogue, so `Doctor` warns of an OpenRouter role with no `price` and of one with
-  `images: true`. A local model has no catalogue entry, so it
-  has a `models` entry with its context and output limits.
+- **pi guesses what a server takes.** It goes by the provider's name and the address, and both are ours. So `models.json`
+  holds every such field for every place (`compatEntry`), and pi 1.10.0 is asked for the effort in one of two formats:
+  `openrouter` sends `reasoning.effort`, and `openai` sends `reasoning_effort`. The first sends `none` for the level
+  `off`; the second needs `thinkingLevelMap: {off: "none"}` for it. A place with no effort has the format `openai` with no
+  effort supported, at `openrouter` too, since nothing else sends no effort at all.
 - **A retried error is no turn.** pi prints a `turn_end` for each failed attempt before it retries. The driver reads
   line by line and cannot see the `auto_retry_start` that follows, so it counts no turn whose assistant message has the
   stop reason `error`, in the runner's count, in `Usage.Turns` and in the turn limit. A session that ends on an error
