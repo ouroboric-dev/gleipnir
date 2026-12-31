@@ -303,9 +303,9 @@ func TestTheCredentialInAHeader(t *testing.T) {
 				target, body = toRouter, aChat
 			}
 			made := g.token
-			answers := func(status int, name, value string) behaviour {
+			answers := func(status int, name string, values ...string) behaviour {
 				return func(w http.ResponseWriter, _ *http.Request, _ []byte) {
-					w.Header()[name] = []string{"x", value}
+					w.Header()[name] = append([]string{"x"}, values...)
 					w.WriteHeader(status)
 					io.WriteString(w, `{"choices":[]}`)
 				}
@@ -315,6 +315,13 @@ func TestTheCredentialInAHeader(t *testing.T) {
 				"a header of an error":  answers(400, "X-Echo", made),
 				"a header, escaped":     answers(200, "X-Echo", escapedAll(made)),
 				"the kind of a content": answers(200, "Content-Type", made),
+				"two lines of a header": answers(200, "X-Echo", made[:9], made[9:]),
+				"a folded line": func(w http.ResponseWriter, _ *http.Request, _ []byte) {
+					if c, _, err := http.NewResponseController(w).Hijack(); err == nil {
+						io.WriteString(c, "HTTP/1.1 400 Bad Request\r\nX-Echo: "+made[:9]+"\r\n\t "+made[9:]+"\r\nContent-Length: 0\r\n\r\n")
+						c.Close()
+					}
+				},
 			} {
 				s.set(way)
 				r := g.post(p, target, body)
