@@ -16,6 +16,7 @@ import (
 	"github.com/ouroboric-dev/gleipnir/opencode"
 	"github.com/ouroboric-dev/gleipnir/scripted"
 	"github.com/ouroboric-dev/gungnir"
+	"github.com/ouroboric-dev/gungnir/agent"
 )
 
 // review is the output of the recorded session, as the fixtures hold it.
@@ -66,8 +67,7 @@ func adapters() []adapter {
 			}},
 		{"opencode",
 			func(t *testing.T) gungnir.Agent {
-				a, err := opencode.New("openrouter/openai/gpt-4o-mini", opencode.Config{Price: &opencode.Price{Input: 1, Output: 1},
-					Getenv: func(k string) string { return map[string]string{opencode.KeyVar: "key"}[k] }})
+				a, err := opencode.New(agent.Place{Kind: agent.OwnEndpoint, Model: "sonnet", Context: 100000, Output: 8000}, opencode.Config{})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -132,11 +132,9 @@ func TestEveryAdapterPassesTheContractSuite(t *testing.T) {
 				if s, ok := ag.(gungnir.Submitter); !ok || !s.Submits() {
 					t.Fatalf("%s does not say it submits", a.name)
 				}
-				tk := gungnir.Task{Node: "review", Attempt: c.attempt, Prompt: "Review it.", Model: "openrouter/openai/gpt-4o-mini",
-					Output: "ygg.review/v1", MaxTurns: c.maxTurns, Workdir: t.TempDir(), TranscriptDir: t.TempDir(), Sandbox: a.sandbox(t, c.which)}
-				if a.name == "claude-code" {
-					tk.Model, tk.Gateway = "sonnet", &gungnir.SessionGateway{URL: "http://ygg-gateway:8443", Placeholder: "made-up"}
-				}
+				tk := gungnir.Task{Node: "review", Attempt: c.attempt, Prompt: "Review it.", Model: "sonnet",
+					Gateway: &gungnir.SessionGateway{URL: "http://ygg-gateway:8443", Placeholder: "made-up"},
+					Output:  "ygg.review/v1", MaxTurns: c.maxTurns, Workdir: t.TempDir(), TranscriptDir: t.TempDir(), Sandbox: a.sandbox(t, c.which)}
 				r, err := ag.Run(context.Background(), tk)
 				if err != nil {
 					t.Fatal(err)
@@ -199,8 +197,9 @@ func TestEveryAdapterSendsAllTheImagesOrRefusesTheSession(t *testing.T) {
 				}
 			}
 			rec := &recorder{stream: fixture(t, map[string]string{"claude-code": "claudecode", "opencode": "opencode"}[a.name], "stream-submit-review.jsonl")}
-			tk := gungnir.Task{Node: "review", Attempt: 1, Prompt: "Review it.", Model: "openrouter/openai/gpt-4o-mini",
-				Output: "ygg.review/v1", Workdir: dir, TranscriptDir: t.TempDir(), Sandbox: rec, Images: []string{"one.png", "two.png"}}
+			tk := gungnir.Task{Node: "review", Attempt: 1, Prompt: "Review it.", Model: "sonnet",
+				Gateway: &gungnir.SessionGateway{URL: "http://ygg-gateway:8443", Placeholder: "made-up"},
+				Output:  "ygg.review/v1", Workdir: dir, TranscriptDir: t.TempDir(), Sandbox: rec, Images: []string{"one.png", "two.png"}}
 			if a.name == "claude-code" {
 				tk.Model, tk.Gateway = "sonnet", &gungnir.SessionGateway{URL: "http://ygg-gateway:8443", Placeholder: "made-up"}
 			}

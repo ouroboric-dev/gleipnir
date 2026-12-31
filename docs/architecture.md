@@ -39,24 +39,27 @@ The harness: agent adapters, the devcontainer sandbox driver, policies and the c
   not `OPENROUTER_API_KEY`, and no proxy variable (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` and `NO_PROXY`, in either
   case). `gateway.Models` gives the full name of a role's model by the gateway's lists, and refuses one that they lack.
 - Reads the script of a `scripted` role from its `options.script`, the path of the script file.
-- The `opencode` adapter names a reasoning effort on every request of a role: `Config.Reasoning` is `low`,
-  `medium` or `high`, and unset means `high`. `off` names none, so the model runs on its own default effort;
-  deepseek-v4-flash took its prompt for an empty message in that state (v0-H17). Another value is an error from
-  `New` and `ConfigJSON`. The `claude-code` and `scripted` adapters ignore the setting. Whether OpenRouter rejects
-  `low` or `medium` for a model that does not support them is unverified.
-- Keeps in `modelfacts` the two tables that go by the endpoint's own name for a model (change model-endpoints). No
-  adapter reads them yet. `ByMaker` gives what a program's own catalogue would know: DeepSeek wants reasoning in every
+- Keeps in `modelfacts` the two tables that go by the endpoint's own name for a model (change model-endpoints).
+  `ByMaker` gives what a program's own catalogue would know: DeepSeek wants reasoning in every
   earlier answer, and Claude wants marks for its cache. It also says when a name shows no maker. `AddedEffort` gives the
   field in which the pinned OpenCode puts an effort that nobody chose, for each of its two packages. Its rows are read
   again when the pin of OpenCode moves.
-- The `opencode` adapter runs a local model (`local/<name>`, local-models spec §3.8) when `Config.Local` names
-  the model server (`BaseURL`, `Context`, `Output`) and `Config.Price` is above 0 for input and output. The
-  session names one provider, `LocalProvider` (`local`), speaking the OpenAI-compatible protocol to the server,
-  with no API key: it needs no `OPENROUTER_API_KEY`, and `Result.Provider` is `local`. Its cost is the tokens
-  times the price, marked estimated. A reasoning effort is refused, because the model list sets it. Privacy
-  `strict` is accepted with the same configuration as `standard`: the model sends nothing outside the machine. A local session runs `opencode run` with `--thinking`, so the
-  model's thinking is written to the transcript as `reasoning` events; those are neither the answer nor usage, and
-  their token count stays 0 because llama-server sends none.
+- The `opencode` adapter has one path for every endpoint (change model-endpoints, R10 and R11). `opencode.New` takes one
+  place, and `Task.Gateway` is the only way out of a session: a task without one is refused before anything starts, and
+  no key and no proxy variable is passed (`session.NeverPassed`, which `claude-code` uses too). The configuration names
+  one provider, always `endpoint`, since opencode adds fields to a request by the provider's name. It has the gateway's
+  address as it is given, with nothing added, the placeholder as its key, and one model with the facts of the place,
+  since opencode's own catalogue knows nothing under that name. opencode adds `/chat/completions` to the address.
+  - The kind of the endpoint decides the package: `@openrouter/ai-sdk-provider` at `openrouter`, and
+    `@ai-sdk/openai-compatible` at an own one.
+  - One word of effort is sent, or none when the place has none. It is `reasoning.effort` at `openrouter` and
+    `reasoning_effort` at an own endpoint; `off` is sent as `none`. For a model of `AddedEffort`, the field that opencode
+    fills by itself gets the same word, and a place with no effort is refused. The variants and the request for a title
+    are off.
+  - `privacy: strict` sets OpenRouter's settings on the one model that a session may call. An own endpoint gets none.
+  - A session reports its tokens and no cost: opencode knows no price there, and the gateway counts the money.
+  - Each session has `--thinking`, so the model's thinking is in the transcript as `reasoning` events; those are neither
+    the answer nor usage.
 - Hands a session's typed output back (change typed-boundaries). A task with `Output` set gets one MCP server,
   `ygg`: Claude Code through `--mcp-config` (with `--strict-mcp-config` kept, so a leaf's `.mcp.json` is never
   read), opencode through the `mcp` key of its configuration (with project configuration switched off). Both start
@@ -94,7 +97,7 @@ The harness: agent adapters, the devcontainer sandbox driver, policies and the c
   events. A closing answer, and a compaction with the step after it, call no tool and run on; should steps without
   a tool go on, the one that starts after `MaxTurns`+2 have finished ends the session. A session ended this way is
   reported as any session at its cap: `turn-limit`, `ok` after a valid `submit`, or `ok` without `Output`. The cap
-  counts the steps opencode prints. It does not count the request opencode makes for a session's title, a request
+  counts the steps opencode prints. It does not count a request
   it retries before a step starts, or a session that a shell command of the leaf starts.
 - Ends an `opencode` session that goes silent (UI-D11). The runner applies the guard for the adapter and measures the
   time since the last write on the session's output stream; any output, even a part of a line, restarts it. Past `Config.Inactivity` (default 5

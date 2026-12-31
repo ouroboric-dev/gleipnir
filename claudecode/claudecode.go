@@ -39,11 +39,7 @@ const addressVar = "ANTHROPIC_BASE_URL"
 // the key of OpenRouter; and a proxy's variable (spec §6.3; sandbox spike B). The names are taken by their start, not
 // from a list, which a move of the program's version would leave behind.
 func refused(name string) bool {
-	switch strings.ToUpper(name) {
-	case "OPENROUTER_API_KEY", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY":
-		return true
-	}
-	return strings.HasPrefix(name, "ANTHROPIC_") || strings.HasPrefix(name, "CLAUDE_")
+	return runner.NeverPassed(name) || strings.HasPrefix(name, "ANTHROPIC_") || strings.HasPrefix(name, "CLAUDE_")
 }
 
 // maxStream is the most bytes of a session's output the adapter keeps in memory, and the most it
