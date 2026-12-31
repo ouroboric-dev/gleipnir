@@ -14,8 +14,8 @@ import (
 // maxLine is the longest line of the input. The longest that ygg writes is far below it.
 const maxLine = 1 << 20
 
-// feed reads the lines, each an object with one key that says what it is: endpoint, addresses, begin, end or beat.
-// It returns the exit code and the reason when the program has to end. The program listens once it has the endpoint
+// feed reads the lines, each an object with one key that says what it is: endpoint, addresses, begin, end,
+// small or beat. It returns the exit code and the reason when the program has to end. The program listens once it has the endpoint
 // and its addresses and a beat comes, so a gateway that was started again takes the live sessions before it says ready.
 func (g *gateway) feed(in io.Reader, window time.Duration) (int, string) {
 	// The watch runs by itself, so that the program ends also while a write to standard output waits.
@@ -70,6 +70,8 @@ func (g *gateway) line(line []byte) string {
 		return g.setAddresses(value)
 	case "begin":
 		return g.begin(value)
+	case "small":
+		return g.askSmall(value)
 	case "end":
 		m, err := keyed(value, "end", "name")
 		name, ok := m["name"].(string)

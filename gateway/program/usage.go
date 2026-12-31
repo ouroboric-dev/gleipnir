@@ -52,6 +52,7 @@ type failure struct {
 type account struct {
 	signed  func() // called when signed reasoning is there
 	reason  bool   // a finish_reason came
+	answers bool   // a choice came
 	spent   spent
 	badCost bool // a cost came that is none
 	failed  *failure
@@ -67,7 +68,8 @@ func (a *account) read(v map[string]any) {
 	}
 	choices, _ := v["choices"].([]any)
 	for _, c := range choices {
-		m, _ := c.(map[string]any)
+		m, ok := c.(map[string]any)
+		a.answers = a.answers || ok
 		reason, _ := m["finish_reason"].(string)
 		a.reason = a.reason || reason != ""
 		if m["error"] != nil || reason == "error" {

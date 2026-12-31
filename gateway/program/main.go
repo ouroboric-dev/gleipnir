@@ -50,7 +50,8 @@ const silence = 8 * time.Second
 // These are empty in every build of the image. A test sets them at link time (-X main.silenceOverride=700ms), and no
 // flag, variable or line can. The times can only be made shorter. A stand-in takes the place of a known
 // endpoint with another port, and of any with an authority of its own, a certificate in base64, or with another socket.
-var silenceOverride, bodyOverride, checkOverride, headerOverride, portOverride, authorityOverride, socketOverride string
+var silenceOverride, bodyOverride, checkOverride, headerOverride, portOverride, authorityOverride, socketOverride,
+	smallOverride, againOverride, askOverride string
 
 func shorten(override string, d time.Duration) time.Duration {
 	if o, err := time.ParseDuration(override); err == nil && o > 0 && o < d {

@@ -470,8 +470,18 @@ nothing else.
 - **Signed reasoning.** Where the lists say that the program does not send it back, the first answer that holds an entry
   of `reasoning_details` with a `signature`, or of the type `reasoning.encrypted`, gives `signed-reasoning` with the
   session's name, once and before the answer passes. Each further request of that session gets a 403.
-- **A rejected token.** At a 401 of `claude` the program counts the tokens of one word itself, at most once a minute. A
-  401 to that request, and nothing else, makes it say `rejected`.
+- **The small request** is the gateway's own. The line `small` (`model`, `program`, and `effort`, which is `""` for none
+  and else the word that the server gets) asks for one, once the endpoint has its addresses. At `claude` it counts the
+  tokens of one word. At `openai` it is one word and one tool, with an answer of at most one token, or of 16 at
+  `openrouter`, where some models take no less, and with the strict settings in a strict run. It may take five minutes
+  in all; a 429 and a 503 are tried again after five seconds each. They go one after the other. The answer `small` holds
+  the three words, `passed`, the `status` when one came, and `error`, `size` and `spent` as above, the last as the sum
+  of the tries. `signed_reasoning` says that the answer held some that the program would not send back. It passed when a
+  200 came with one whole answer and no error in it.
+- **A rejected credential.** At a 401 to a session the program sends the small request itself, with that session's model
+  and no effort: at most once a minute, with one try and 15 seconds. A 401 to that request, and nothing else, makes it
+  say `rejected`. No other act of a session causes one. At `openai` it can cost some tokens, so a `small` with
+  `confirms: true` reports it; `ended` comes after it.
 - **The end.** The program ends, and so cuts what is open, when its standard input closes or when no line came for
   eight seconds; it waits at most a second for who reads the reason. Before it reads a line it sets its core limit to
   0 and makes itself not dumpable: no other process of its user can open its memory, and no core handler gets it.

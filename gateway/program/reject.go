@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"time"
 )
@@ -18,15 +17,16 @@ type confirmation struct {
 	done chan struct{}
 }
 
-// ask answers a 401 that a session got: it counts the tokens of one word with the token, unless it did so in the last
-// minute. Only a 401 to that confirms, and then the program says "rejected". The session's "ended" waits for it.
+// ask answers a 401 that a session got: it sends the small request (small.go), once, unless it did so in the last
+// minute, so that a session can cause no more of them. Only a 401 to that confirms, and then the program says
+// "rejected". The session's "ended" waits for it.
 func (g *gateway) ask(s *session, model string) {
 	g.mu.Lock()
 	c := g.confirm
 	if c == nil || time.Since(c.at) >= askEvery {
 		c = &confirmation{at: time.Now(), done: make(chan struct{})}
 		g.confirm = c
-		go g.askProvider(c, model)
+		go g.askProvider(c, s.program, model)
 	}
 	g.mu.Unlock()
 	s.handlers.Add(1) // while the handler that calls this holds it
@@ -36,27 +36,16 @@ func (g *gateway) ask(s *session, model string) {
 	}()
 }
 
-func (g *gateway) askProvider(c *confirmation, model string) {
+func (g *gateway) askProvider(c *confirmation, program, model string) {
 	defer close(c.done)
-	ctx, cancel := context.WithTimeout(context.Background(), askTime)
+	ctx, cancel := context.WithTimeout(context.Background(), shorten(askOverride, askTime))
 	defer cancel()
-	body, err := json.Marshal(map[string]any{"model": model, "messages": []map[string]string{{"role": "user", "content": "hi"}}})
-	if err != nil {
-		return
+	a := g.small(ctx, model, program, "")
+	if a.Size > 0 { // it was sent, and may have cost something
+		a.Confirms = true
+		g.report("small", a)
 	}
-	req, err := g.request(ctx, pathCount+"?beta=true", body)
-	if err != nil {
-		return
-	}
-	req.Header.Set("Anthropic-Version", "2023-06-01")
-	req.Header.Set("Anthropic-Beta", g.listsOf("claude-code").oauth(pathCount))
-	req.Header.Set("User-Agent", "ygg-gateway")
-	res, err := g.way().RoundTrip(req)
-	if err != nil {
-		return
-	}
-	res.Body.Close()
-	if res.StatusCode == http.StatusUnauthorized {
+	if a.Status == http.StatusUnauthorized {
 		g.report("rejected", struct{}{})
 	}
 }
