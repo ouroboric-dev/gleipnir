@@ -165,6 +165,8 @@ func TestSandboxDriverOnARealEngine(t *testing.T) {
 		want("claude", 0, ClaudeCode, "claude", "--version")
 		want("opencode", 0, OpenCode, "opencode", "--version")
 		want("gitleaks", 0, GitleaksVersion, "gitleaks", "version")
+		want("rg", 0, "ripgrep "+RipgrepVersion, "rg", "--version")
+		want("fd", 0, "fd "+FdVersion, "fd", "--version")
 		if code, b := probe("cat", "/etc/claude-code/managed-settings.json"); b != strings.TrimSpace(ManagedSettings()) || code != 0 {
 			t.Errorf("managed settings = %q (exit %d)", b, code)
 		}

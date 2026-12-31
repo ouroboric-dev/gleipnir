@@ -1,6 +1,6 @@
 # The factory layer of a leaf's sandbox (spec §6.1). Two targets:
-#   work  the realm's stack image, plus the agent CLIs pinned to exact versions, gitleaks, ygg-submit,
-#         ygg-check-result and managed settings; it holds no credential and no auto-update.
+#   work  the realm's stack image, plus the agent CLIs pinned to exact versions, gitleaks, rg, fd,
+#         ygg-submit, ygg-check-result and managed settings; it holds no credential and no auto-update.
 #   fw    the firewall sidecar: iptables, dnsmasq (it answers the work container's DNS queries, see egress.sh)
 #         and nothing else of the stack.
 # Built by the driver with isolated registry auth and --pull=never, after it pulled the bases by digest.
@@ -13,6 +13,10 @@ ARG OPENCODE_VERSION
 ARG PI_VERSION
 ARG GITLEAKS_VERSION
 ARG GITLEAKS_SHA256
+ARG RIPGREP_VERSION
+ARG RIPGREP_SHA256
+ARG FD_VERSION
+ARG FD_SHA256
 RUN npm install -g --prefix /opt/ygg --no-audit --no-fund \
       @anthropic-ai/claude-code@${CLAUDE_CODE_VERSION} opencode-ai@${OPENCODE_VERSION} \
  && npm cache clean --force
@@ -26,6 +30,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certifi
  && echo "${GITLEAKS_SHA256}  /tmp/gitleaks.tgz" | sha256sum -c - \
  && tar -xzf /tmp/gitleaks.tgz -C /opt/ygg/bin gitleaks \
  && cp /usr/local/bin/node /opt/ygg/bin/node
+# rg and fd: the search tools of OpenCode and pi run them, and a session can't fetch them. The musl builds are static, so
+# they run on every stack.
+RUN curl -fsSL -o /tmp/rg.tgz "https://github.com/BurntSushi/ripgrep/releases/download/${RIPGREP_VERSION}/ripgrep-${RIPGREP_VERSION}-x86_64-unknown-linux-musl.tar.gz" \
+ && echo "${RIPGREP_SHA256}  /tmp/rg.tgz" | sha256sum -c - \
+ && tar -xzf /tmp/rg.tgz -C /opt/ygg/bin --strip-components=1 --no-same-owner --wildcards '*/rg' \
+ && curl -fsSL -o /tmp/fd.tgz "https://github.com/sharkdp/fd/releases/download/v${FD_VERSION}/fd-v${FD_VERSION}-x86_64-unknown-linux-musl.tar.gz" \
+ && echo "${FD_SHA256}  /tmp/fd.tgz" | sha256sum -c - \
+ && tar -xzf /tmp/fd.tgz -C /opt/ygg/bin --strip-components=1 --no-same-owner --wildcards '*/fd'
 
 # ygg-submit (the stdio MCP server a session hands its typed output back through) and what it reads: ajv and the
 # contracts' schemas. The script is installed under its .mjs name, with a link for the name an MCP config starts,
