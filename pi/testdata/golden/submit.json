@@ -7,8 +7,8 @@
       "out_tok": 27,
       "cache_tok": 100,
       "turns": 2,
-      "cost_usd": 0.0000368,
-      "cost_estimated": true
+      "cost_usd": 0,
+      "cost_estimated": false
     },
     "transcript_file": "review-1.jsonl",
     "cli_version": "1.10.0",
@@ -53,7 +53,7 @@
         "--no-mcp",
         "--no-approve",
         "--model",
-        "local/qwen3.8-27b",
+        "endpoint/qwen3.8-27b",
         "--thinking",
         "off",
         "--tools",
@@ -66,14 +66,17 @@
         "YGG_OUTPUT_CONTRACT": "ygg.review/v1",
         "YGG_PI_MODELS": {
           "providers": {
-            "local": {
-              "baseUrl": "http://ygg-models:8089/v1",
+            "endpoint": {
+              "baseUrl": "http://ygg-gateway:8443",
               "api": "openai-completions",
-              "apiKey": "none",
+              "apiKey": "made-up-placeholder",
               "compat": {
                 "supportsDeveloperRole": false,
+                "supportsStore": false,
+                "maxTokensField": "max_tokens",
+                "thinkingFormat": "openai",
                 "supportsReasoningEffort": false,
-                "maxTokensField": "max_tokens"
+                "sendSessionAffinityHeaders": false
               },
               "models": [
                 {

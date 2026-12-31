@@ -24,7 +24,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ouroboric-dev/gleipnir/pi"
 	"github.com/ouroboric-dev/gleipnir/sandbox"
 	"github.com/ouroboric-dev/gungnir"
 	"github.com/ouroboric-dev/gungnir/agent"
@@ -92,25 +91,17 @@ func newSearchBox(t *testing.T) searchBox {
 
 func TestTheSearchToolsOfOpenCodeAndPiWorkWithNoNetwork(t *testing.T) {
 	b := newSearchBox(t)
-	const url = "http://127.0.0.1:8080/v1"
-	for name, make := range map[string]func(model string) (gungnir.Agent, error){
-		"opencode": func(model string) (gungnir.Agent, error) {
-			return spec(t, "opencode").Make(agent.Settings{}, agent.Place{Kind: agent.OwnEndpoint, Model: model, Context: 100000, Output: 8000}, agent.Env{})
-		},
-		"pi": func(model string) (gungnir.Agent, error) {
-			return pi.New("local/"+model, pi.Config{Price: &pi.Price{Input: 1, Output: 1}, Local: &pi.Local{BaseURL: url, Context: 100000, Output: 8000}})
-		},
-	} {
+	for _, name := range []string{"opencode", "pi"} {
 		// A read-only role has no shell, so these tools are all it can search with.
 		for role, readOnly := range map[string]bool{"reads": true, "writes": false} {
 			t.Run(name+" "+role, func(t *testing.T) {
 				id := name + "-" + role
-				a, err := make(id)
+				a, err := spec(t, name).Make(agent.Settings{}, agent.Place{Kind: agent.OwnEndpoint, Model: id, Context: 100000, Output: 8000}, agent.Env{})
 				if err != nil {
 					t.Fatal(err)
 				}
 				r, err := a.Run(t.Context(), gungnir.Task{Node: "n", Attempt: 1, Prompt: "Search.", ReadOnly: readOnly, MaxTurns: 10,
-					Timeout: 3 * time.Minute, Sandbox: b, TranscriptDir: t.TempDir(), Gateway: &gungnir.SessionGateway{URL: url, Placeholder: "made-up"}})
+					Timeout: 3 * time.Minute, Sandbox: b, TranscriptDir: t.TempDir(), Gateway: &gungnir.SessionGateway{URL: "http://127.0.0.1:8080/v1", Placeholder: "made-up"}})
 				if err != nil || r.Status != gungnir.StatusOK || r.Output != "ok" {
 					t.Fatalf("the session: %+v, %v", r, err)
 				}

@@ -3,8 +3,10 @@ package pi
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"strconv"
@@ -62,19 +64,21 @@ func newDriver(a *Agent, t gungnir.Task) *driver { return &driver{a: a, maxTurns
 // reads all of stdin before it starts, and hangs when stdin is an open pipe that never ends (pi#10415).
 func (d *driver) Command(t gungnir.Task) (runner.Command, error) {
 	a := d.a
-	ref := a.provider() + "/" + a.model
-	if t.Model != "" && t.Model != ref {
-		return runner.Command{}, fmt.Errorf("pi: the task's model %q isn't the adapter's %q", t.Model, ref)
+	if t.Gateway == nil || t.Gateway.URL == "" || t.Gateway.Placeholder == "" {
+		return runner.Command{}, errors.New("pi: the task has no gateway: a session reaches its endpoint through one, and gets no key")
+	}
+	if t.Model != "" && t.Model != a.place.Model {
+		return runner.Command{}, fmt.Errorf("pi: the task's model %q isn't the adapter's %q", t.Model, a.place.Model)
 	}
 	if len(t.Images) > 0 {
 		if err := t.CheckImages(); err != nil {
 			return runner.Command{}, fmt.Errorf("pi: %w", err)
 		}
-		if !a.cfg.Images {
-			return runner.Command{}, fmt.Errorf("pi: the task has images and the role's model %s does not read images: set images: true on the role, or choose a model that does", ref)
+		if !a.place.Images {
+			return runner.Command{}, fmt.Errorf("pi: the task has images and the model %s does not read images there: set images: true on the endpoint's model, or choose one that does", a.place.Model)
 		}
 	}
-	models, err := a.modelsJSON()
+	models, err := a.modelsJSON(*t.Gateway)
 	if err != nil {
 		return runner.Command{}, fmt.Errorf("pi: %w", err)
 	}
@@ -87,41 +91,23 @@ func (d *driver) Command(t gungnir.Task) (runner.Command, error) {
 		return runner.Command{}, fmt.Errorf("pi: %w", err)
 	}
 	env := map[string]string{modelsVar: models, settingsVar: settings}
-	if !a.local {
-		// The key reaches pi through the environment only: models.json names no key, and pi reads this variable for its
-		// openrouter provider.
-		key := a.getenv(KeyVar)
-		if key == "" {
-			return runner.Command{}, fmt.Errorf("pi: %s is not set; use a dedicated OpenRouter key with a credit limit", KeyVar)
-		}
-		env[KeyVar] = key
-	}
 	if t.Output != "" {
 		env[submit.ContractVar] = t.Output
 	}
 	for _, k := range t.EnvAllowlist {
-		if k == KeyVar || k == submit.ContractVar || strings.HasPrefix(k, "PI_") || strings.HasPrefix(k, "YGG_PI_") ||
+		if runner.NeverPassed(k) || k == submit.ContractVar || strings.HasPrefix(k, "PI_") || strings.HasPrefix(k, "YGG_PI_") ||
 			k == "ANTHROPIC_API_KEY" || k == "CLAUDE_CODE_OAUTH_TOKEN" {
-			return runner.Command{}, fmt.Errorf("pi: %s may not be on a task's allowlist: the adapter sets its own variables, and holds no Anthropic credential", k)
+			return runner.Command{}, fmt.Errorf("pi: %s may not be on a task's allowlist: a session gets no credential and no proxy, and the adapter sets pi's variables", k)
 		}
 		if v := a.getenv(k); v != "" {
 			env[k] = v
 		}
 	}
-	return runner.Command{Argv: args(t, ref, a.thinking()), Env: env, Stdin: strings.NewReader(t.Prompt)}, nil
+	return runner.Command{Argv: args(t, a.ref(), a.thinking()), Env: env, Stdin: strings.NewReader(t.Prompt)}, nil
 }
 
-// thinking is pi's --thinking level. A local model gets off: the server decides, and pi then sends no thinking field. An
-// OpenRouter model gets the role's reasoning, high when unset (spec §3.2).
-func (a *Agent) thinking() string {
-	switch {
-	case a.local:
-		return "off"
-	case a.cfg.Reasoning == "":
-		return "high"
-	}
-	return a.cfg.Reasoning
-}
+// thinking is pi's --thinking level: the effort of the place, or off when it has none (see compat).
+func (a *Agent) thinking() string { return cmp.Or(a.place.Effort, "off") }
 
 // args is the argv of a session: the script, its name and pi's flags (spec §3.2).
 func args(t gungnir.Task, ref, thinking string) []string {
@@ -173,9 +159,6 @@ type event struct {
 			Output     int64 `json:"output"`
 			CacheRead  int64 `json:"cacheRead"`
 			CacheWrite int64 `json:"cacheWrite"`
-			Cost       struct {
-				Total float64 `json:"total"`
-			} `json:"cost"`
 		} `json:"usage"`
 	} `json:"message"`
 	ToolResults []json.RawMessage `json:"toolResults"`
@@ -283,7 +266,6 @@ type parsed struct {
 	in, out     int64 // summed over the assistant messages
 	cacheRead   int64
 	cacheWrite  int64
-	cost        float64 // the sum of pi's own cost figures
 	turns       int64
 	compactions int64
 }
@@ -319,7 +301,6 @@ func parse(stream []byte) (p parsed, err error) {
 				p.out += u.Output
 				p.cacheRead += u.CacheRead
 				p.cacheWrite += u.CacheWrite
-				p.cost += u.Cost.Total
 			}
 			if inCompaction {
 				continue // the harness's own call: its tokens were spent, but it is no turn and no answer
@@ -338,22 +319,15 @@ func parse(stream []byte) (p parsed, err error) {
 }
 
 // usage is the session's usage (spec §3.5): cache reads stay apart from the other input, because they bill at another
-// rate. The cost is the price's when the role has one (a local model always), computed as opencode computes it, or the
-// sum of pi's own figures; either way it is an estimate, the provider's real bill is not in the events.
-func (d *driver) usage(p parsed) gungnir.Usage {
-	u := gungnir.Usage{InTok: p.in + p.cacheWrite, OutTok: p.out, CacheTok: p.cacheRead, Turns: p.turns, Compactions: p.compactions, CostEstimated: true}
-	if pr := d.a.cfg.Price; pr != nil {
-		u.CostUSD = (float64(p.in)*pr.Input + float64(p.out)*pr.Output + float64(p.cacheRead)*pr.CacheRead + float64(p.cacheWrite)*pr.CacheWrite) / 1e6
-	} else {
-		u.CostUSD = p.cost
-	}
-	return u
+// rate. There is no cost: pi knows no price under a provider name of ours, and the gateway counts the money.
+func (p parsed) usage() gungnir.Usage {
+	return gungnir.Usage{InTok: p.in + p.cacheWrite, OutTok: p.out, CacheTok: p.cacheRead, Turns: p.turns, Compactions: p.compactions}
 }
 
 // Usage is what the messages that finished in stream used.
 func (d *driver) Usage(stream []byte) gungnir.Usage {
 	p, _ := parse(stream)
-	return d.usage(p)
+	return p.usage()
 }
 
 // status is the HTTP status that pi prints at the start of an API error's text ("500: {...}", "429 Too Many Requests"),
@@ -374,7 +348,7 @@ func classify(msg string) gungnir.FailureKind {
 // after a run that failed, so the events decide: the first rule that does not hold is the failure.
 func (d *driver) Finish(ctx context.Context, t gungnir.Task, stream []byte, exit int, stderr string) (gungnir.Result, error) {
 	p, err := parse(stream)
-	used := d.usage(p)
+	used := p.usage()
 	sessionErr := func(kind gungnir.FailureKind, format string, a ...any) (gungnir.Result, error) {
 		return gungnir.Result{}, &gungnir.SessionError{Kind: kind, Usage: used, Err: fmt.Errorf("pi: "+format, a...)}
 	}

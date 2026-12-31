@@ -8,7 +8,7 @@
     "cache_tok": 0,
     "turns": 0,
     "cost_usd": 0,
-    "cost_estimated": true
+    "cost_estimated": false
   },
   "transcript": {
     "bytes": 70,
@@ -44,7 +44,7 @@
         "--no-mcp",
         "--no-approve",
         "--model",
-        "local/qwen3.8-27b",
+        "endpoint/qwen3.8-27b",
         "--thinking",
         "off",
         "--tools",
@@ -54,14 +54,17 @@
       "env": {
         "YGG_PI_MODELS": {
           "providers": {
-            "local": {
-              "baseUrl": "http://ygg-models:8089/v1",
+            "endpoint": {
+              "baseUrl": "http://ygg-gateway:8443",
               "api": "openai-completions",
-              "apiKey": "none",
+              "apiKey": "made-up-placeholder",
               "compat": {
                 "supportsDeveloperRole": false,
+                "supportsStore": false,
+                "maxTokensField": "max_tokens",
+                "thinkingFormat": "openai",
                 "supportsReasoningEffort": false,
-                "maxTokensField": "max_tokens"
+                "sendSessionAffinityHeaders": false
               },
               "models": [
                 {
