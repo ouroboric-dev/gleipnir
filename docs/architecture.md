@@ -64,6 +64,11 @@ The harness: agent adapters, the devcontainer sandbox driver, policies and the c
   money. `models.json` names one provider, `endpoint`, of pi's general kind for the OpenAI protocol, with one model and the
   facts of the place. `privacy: strict` is `compat.openRouterRouting`, at `openrouter` alone. pi is told what
   `modelfacts.ByMaker` knows; where the name shows no maker it is told nothing, and `Spec.Remarks` says so.
+- What the two programs really send is held by `adapters/integration_programs_test.go`, with the pinned programs in the
+  work image and a stand-in endpoint in a container with no network: both packages of opencode load, each request has the
+  chosen word of effort alone, none asks for a title, signed and encrypted reasoning comes back unchanged, and a picture
+  is sent as `data:`. It needs an engine, so CI does not run it. **Run it whenever the pin of opencode or of pi moves;**
+  its header has the command.
 - Hands a session's typed output back (change typed-boundaries). A task with `Output` set gets one MCP server,
   `ygg`: Claude Code through `--mcp-config` (with `--strict-mcp-config` kept, so a leaf's `.mcp.json` is never
   read), opencode through the `mcp` key of its configuration (with project configuration switched off). Both start
