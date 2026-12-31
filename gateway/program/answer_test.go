@@ -287,6 +287,61 @@ func TestAStreamIsHeldBackByTheCredentialAlone(t *testing.T) {
 	}
 }
 
+// Comments and pings show that a silent model lives, so they pass while a text waits.
+func TestSignsOfLifePassAtOnce(t *testing.T) {
+	made := "made-up-" + rand.Text()
+	text := chunk(`{"content":"a"}`)
+	for what, tc := range map[string]struct {
+		event string
+		now   bool
+	}{
+		"a comment":               {": OPENROUTER PROCESSING\n\n", true},
+		"a comment, with CR LF":   {": wait\r\n\r\n", true},
+		"two comments":            {": wait\n:\n\n", true},
+		"a ping":                  {"event: ping\ndata: {\"type\": \"ping\"}\n\n", true},
+		"a ping with no name":     {"data: {\"type\":\"ping\"}\n\n", true},
+		"a ping with more in it":  {"data: {\"type\":\"ping\",\"text\":\"made\"}\n\n", false},
+		"a text under that name":  {"event: ping\n" + text, false},
+		"a comment before a text": {": wait\n" + text, false},
+		"an id":                   {"id: made\n\n", false},
+		"the usage":               {usageChunk(`{}`), false},
+		"DONE":                    {allDone, false},
+	} {
+		e := &events{secret: made}
+		if pass, ok := e.take([]byte(text)); !ok || len(pass) != 0 {
+			t.Fatalf("control: the text passes as %q", pass)
+		}
+		pass, ok := e.take([]byte(tc.event))
+		if want := map[bool]string{true: tc.event}[tc.now]; !ok || string(pass) != want {
+			t.Errorf("%s: %q passes, want %q", what, pass, want)
+		}
+		if want := text + map[bool]string{false: tc.event}[tc.now]; string(e.rest()) != want {
+			t.Errorf("%s: what waited is not %q", what, want)
+		}
+	}
+	e := &events{secret: made}
+	e.take([]byte(text))
+	if _, ok := e.take([]byte(": " + made + "\n\n")); ok {
+		t.Error("a comment with the credential passes")
+	}
+
+	// A session sees them while the model is silent.
+	g, _, p := routed(t, func(w http.ResponseWriter, r *http.Request, _ []byte) {
+		streamed(w, text, ": wait\n\n")
+		<-r.Context().Done()
+	})
+	req, _ := http.NewRequest("POST", "http://"+g.address("127.0.0.1")+toRouter, strings.NewReader(aChat))
+	req.Header.Set("Authorization", "Bearer "+p)
+	res, err := (&http.Client{Timeout: 5 * time.Second}).Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	if line, err := bufio.NewReader(res.Body).ReadString('\n'); err != nil || line != ": wait\n" {
+		t.Errorf("the session read %q %v", line, err)
+	}
+}
+
 func TestTheCredentialInAHeader(t *testing.T) {
 	var s sayer
 	for _, kind := range []string{kindClaude, kindOpenRouter} {
