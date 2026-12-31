@@ -528,7 +528,7 @@ nothing else.
   the program would not take make no image. A start builds and pulls nothing.
 - **The start** (`gateway.Start`) runs `podman run -i` in the foreground with a new name, on the run's internal network
   under the name that sandboxes use, and on the engine's default network as the way out. The container has the label
-  `dev.ouroboric.ygg.gateway` with the run's id, no mount, no published port, no capability, no new privileges, a
+  `dev.ouroboric.ygg.gateway` with the run's id, no mount (but see the socket below), no published port, no capability, no new privileges, a
   read-only file system with no temporary one, the user 65534, at most 256 processes, a core limit of 0, no engine log,
   no proxy of the host, and of the environment only what the engine always sets (`HOME`, `HOSTNAME`). Its memory, swap
   included, is 128 MiB and 128 MiB for each session that can be live. The client gets the environment that the caller
@@ -538,6 +538,13 @@ nothing else.
   the address on the run's network, which a later start takes again. `Remove` closes the input before it removes the container, so a gateway that
   the engine makes after it ends by itself. The errors of `Start`, `Build`, `Address` and `Remove` hold the engine's
   text.
+- **With a socket** (`Spec.Socket`, for a server on the operator's machine) the container joins the run's internal
+  network alone, and has one mount, that socket, read-only, at `/endpoint.sock`. All else is the same. `Start` refuses a
+  path that is not absolute and clean, or holds a comma, a quote or a control character, which could make a second mount
+  of it; anything there but a socket, a link too; a folder of the socket that is not the caller's with mode 0700; and a
+  path with a link in it, or that another user can change. So nobody else can put another file there between the check
+  and the mount. The mount asks for a private SELinux label, as a leaf's does; no machine that enforces SELinux was
+  tried. No message of this check holds the path.
 - **Why it ended** is the exit code (0 closed input, 1 a failure, 2 the arguments; other codes are the engine's) and the
   last line of standard error, of which 4 KiB are kept. It is shown when it is one of the program's reasons, and as
   `unknown reason` when it is anything else.

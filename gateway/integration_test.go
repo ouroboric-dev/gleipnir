@@ -33,12 +33,15 @@ import (
 	"image/png"
 	"io"
 	"math/big"
+	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -142,6 +145,11 @@ func (r *rig) image(link string) string {
 	r.t.Helper()
 	in := built()
 	in.link = link
+	return r.imageOf(in)
+}
+
+func (r *rig) imageOf(in inputs) string {
+	r.t.Helper()
 	if _, err := r.engine.run(r.ctx, "image", "exists", in.tag()); err == nil {
 		return in.tag()
 	}
@@ -228,6 +236,13 @@ type fed struct {
 // gateway starts a gateway of image, gives it the token and the addresses, and waits until it is ready.
 func (r *rig) gateway(image, address string, spec Spec) *fed {
 	r.t.Helper()
+	return r.feed(image, spec, map[string]any{"endpoint": map[string]any{"kind": "claude", "credential": r.token, "strict": false}},
+		map[string]any{"addresses": []string{address}})
+}
+
+// feed starts a gateway of image, gives it its first lines, and waits until it is ready.
+func (r *rig) feed(image string, spec Spec, first ...map[string]any) *fed {
+	r.t.Helper()
 	spec.Run, spec.Network, spec.Name, spec.Port = r.run, r.network, "ygg-gateway", gatewayPort
 	g, err := start(r.ctx, r.engine, image, spec)
 	if err != nil {
@@ -248,8 +263,9 @@ func (r *rig) gateway(image, address string, spec Spec) *fed {
 			f.mu.Unlock()
 		}
 	}()
-	f.say(map[string]any{"endpoint": map[string]any{"kind": "claude", "credential": r.token, "strict": false}})
-	f.say(map[string]any{"addresses": []string{address}})
+	for _, line := range first {
+		f.say(line)
+	}
 	go func() {
 		for {
 			f.say(map[string]any{"beat": true})
@@ -744,5 +760,119 @@ func TestRemoveRightAfterTheStart(t *testing.T) {
 	}
 	if left := r.podman("ps", "-a", "-q", "--filter", "name="+g.Name); left != "" {
 		t.Errorf("a container is left: %s", left)
+	}
+}
+
+// ownLists let OpenCode send one plain message to an own endpoint. The recorded ones are not needed here: what passes is
+// the program's to test.
+const ownLists = `{"version":"1","program":"opencode","endpoint":"own","parts":{"provider":"1","stand-in":"1"},"signed_reasoning":false,
+"roles":{"user":"both"},"headers":{},"fields":{"model":"both","messages":"both","messages[].role":"both","messages[].content":"both"},
+"types":{},"free":{}}`
+
+// A server that listens on 127.0.0.1 of this machine alone is reached by a session through the gateway and its socket,
+// and by nothing else that the session has (change model-endpoints, R21).
+func TestAGatewayWithASocket(t *testing.T) {
+	r := newRig(t)
+	if _, err := r.engine.run(r.ctx, "image", "exists", r.work); err != nil {
+		t.Skipf("the factory's work image %s is not there; build it with `ygg sandbox build`", r.work)
+	}
+	server, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close()
+	var asked atomic.Int32
+	go func() {
+		_ = http.Serve(server, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			asked.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprintf(w, `{"id":"x","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"made up at %s"},"finish_reason":"stop"}]}`, req.URL.Path)
+		}))
+	}()
+	// What Odin's relay does, in short.
+	path := socketIn(t)
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	socket, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer socket.Close()
+	if err := os.Chmod(path, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		for {
+			c, err := socket.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer c.Close()
+				s, err := net.Dial("tcp4", server.Addr().String())
+				if err != nil {
+					return
+				}
+				defer s.Close()
+				go func() { _, _ = io.Copy(s, c); _ = s.Close() }()
+				_, _ = io.Copy(c, s)
+			}()
+		}
+	}()
+
+	in := built()
+	in.lists["opencode-own.json"] = ownLists
+	g := r.feed(r.imageOf(in), Spec{Sessions: 1, Socket: path}, map[string]any{"endpoint": map[string]any{
+		"kind": "own", "credential": nil, "strict": true, "socket": map[string]any{"path": "/v1"}}})
+	placeholder := "made-up-placeholder-" + random(16)
+	g.say(map[string]any{"begin": map[string]any{"placeholder": placeholder, "name": "s1", "program": "opencode", "models": []string{"made-up-model"}}})
+	g.await(`{"begun":{"name":"s1"`)
+
+	answer := r.node(r.network, `fetch("http://ygg-gateway:8443/v1/chat/completions", {method: "POST", headers: {authorization: "Bearer `+placeholder+`",
+	  "content-type": "application/json"}, body: JSON.stringify({model: "made-up-model", messages: [{role: "user", content: "hello"}]})})
+	  .then(async (a) => console.log(a.status, await a.text()))`)
+	if !strings.HasPrefix(answer, "200 ") || !strings.Contains(answer, "made up at /v1/chat/completions") || asked.Load() != 1 {
+		t.Errorf("a session gets %s, and the server had %d requests", answer, asked.Load())
+	}
+
+	var c []struct {
+		Mounts []struct {
+			Type, Source, Destination string
+			RW                        bool
+		}
+		HostConfig      struct{ ReadonlyRootfs bool }
+		EffectiveCaps   []string
+		NetworkSettings struct {
+			Networks map[string]struct{ IPAddress, Gateway string }
+		}
+	}
+	inspect := r.podman("inspect", g.Name)
+	if err := json.Unmarshal([]byte(inspect), &c); err != nil || len(c) != 1 {
+		t.Fatalf("podman inspect: %v", err)
+	}
+	if m := c[0].Mounts; len(m) != 1 || m[0].Type != "bind" || m[0].Source != path || m[0].Destination != socketFile || m[0].RW {
+		t.Errorf("the mounts are %+v, want the socket alone, read-only", m)
+	}
+	networks := c[0].NetworkSettings.Networks
+	if len(networks) != 1 || networks[r.network].IPAddress == "" || !c[0].HostConfig.ReadonlyRootfs || len(c[0].EffectiveCaps) != 0 {
+		t.Errorf("the container is not as R21 says: %s", inspect)
+	}
+
+	// A session's container has no socket, and no address leads it to the server.
+	_, port, _ := net.SplitHostPort(server.Addr().String())
+	reached := r.node(r.network, `const net = require("net"), fs = require("fs"), dns = require("dns").promises;
+	  const via = (o) => new Promise((done) => { const s = net.connect(o); const end = (w) => { s.destroy(); done(w); };
+	    s.setTimeout(3000, () => end(false)); s.on("error", () => end(false)); s.on("close", () => end(false));
+	    s.on("data", () => end(true)); s.on("connect", () => s.write("GET / HTTP/1.1\r\nHost: x\r\n\r\n")); });
+	  (async () => {
+	    const gateway = (await dns.lookup("ygg-gateway")).address;
+	    const hosts = ["127.0.0.1", gateway, "`+networks[r.network].Gateway+`", "169.254.1.2", "10.0.2.2", "host.containers.internal"].filter((h) => h);
+	    const got = [fs.existsSync("`+socketFile+`"), await via({path: "`+socketFile+`"})];
+	    for (const host of hosts) got.push(await via({host, port: `+port+`}));
+	    if (!await via({host: gateway, port: 8443})) return console.log("the probe finds nothing, not even the gateway");
+	    console.log(got.includes(true) ? "reached: " + got : "nothing of " + got.length); })()`)
+	if !strings.HasPrefix(reached, "nothing of ") || asked.Load() != 1 {
+		t.Errorf("a session's container by itself: %s, and the server had %d requests", reached, asked.Load())
 	}
 }
