@@ -1,0 +1,153 @@
+{
+  "endpoint": "openrouter",
+  "fields": {
+    "max_tokens": "both",
+    "messages": "both",
+    "messages[].content": "both",
+    "messages[].content[]<image_url>.image_url": "both",
+    "messages[].content[]<image_url>.image_url.url": "both",
+    "messages[].content[]<image_url>.type": "both",
+    "messages[].content[]<text>.cache_control": "stand-in",
+    "messages[].content[]<text>.cache_control<ephemeral>.type": "stand-in",
+    "messages[].content[]<text>.text": "both",
+    "messages[].content[]<text>.type": "both",
+    "messages[].reasoning": "stand-in",
+    "messages[].reasoning_content": "both",
+    "messages[].reasoning_details": "both",
+    "messages[].reasoning_details[]<reasoning.encrypted>.data": "stand-in",
+    "messages[].reasoning_details[]<reasoning.encrypted>.format": "stand-in",
+    "messages[].reasoning_details[]<reasoning.encrypted>.id": "stand-in",
+    "messages[].reasoning_details[]<reasoning.encrypted>.index": "stand-in",
+    "messages[].reasoning_details[]<reasoning.encrypted>.type": "stand-in",
+    "messages[].reasoning_details[]<reasoning.summary>.format": "stand-in",
+    "messages[].reasoning_details[]<reasoning.summary>.id": "stand-in",
+    "messages[].reasoning_details[]<reasoning.summary>.index": "stand-in",
+    "messages[].reasoning_details[]<reasoning.summary>.summary": "stand-in",
+    "messages[].reasoning_details[]<reasoning.summary>.type": "stand-in",
+    "messages[].reasoning_details[]<reasoning.text>.format": "both",
+    "messages[].reasoning_details[]<reasoning.text>.id": "stand-in",
+    "messages[].reasoning_details[]<reasoning.text>.index": "both",
+    "messages[].reasoning_details[]<reasoning.text>.signature": "stand-in",
+    "messages[].reasoning_details[]<reasoning.text>.text": "both",
+    "messages[].reasoning_details[]<reasoning.text>.type": "both",
+    "messages[].reasoning_opaque": "stand-in",
+    "messages[].reasoning_text": "stand-in",
+    "messages[].role": "both",
+    "messages[].tool_call_id": "both",
+    "messages[].tool_calls": "both",
+    "messages[].tool_calls[]<function>.function": "both",
+    "messages[].tool_calls[]<function>.function.arguments": "both",
+    "messages[].tool_calls[]<function>.function.name": "both",
+    "messages[].tool_calls[]<function>.id": "both",
+    "messages[].tool_calls[]<function>.type": "both",
+    "model": "both",
+    "provider": "both",
+    "provider.allow_fallbacks": "both",
+    "provider.data_collection": "both",
+    "provider.zdr": "both",
+    "reasoning": "both",
+    "reasoning.effort": "both",
+    "stream": "both",
+    "stream_options": "both",
+    "stream_options.include_usage": "both",
+    "tools": "both",
+    "tools[]<function>.cache_control": "stand-in",
+    "tools[]<function>.cache_control<ephemeral>.type": "stand-in",
+    "tools[]<function>.function": "both",
+    "tools[]<function>.function.description": "both",
+    "tools[]<function>.function.name": "both",
+    "tools[]<function>.function.parameters": "both",
+    "tools[]<function>.type": "both"
+  },
+  "free": {
+    "messages[].tool_calls[]<function>.function.arguments": "both",
+    "tools[]<function>.function.parameters": "both"
+  },
+  "headers": {
+    "accept": "both",
+    "accept-encoding": "both",
+    "accept-language": "both",
+    "authorization": "both",
+    "connection": "both",
+    "content-length": "both",
+    "content-type": "both",
+    "host": "both",
+    "user-agent": "both",
+    "x-session-id": "both",
+    "x-stainless-arch": "both",
+    "x-stainless-lang": "both",
+    "x-stainless-os": "both",
+    "x-stainless-package-version": "both",
+    "x-stainless-retry-count": "both",
+    "x-stainless-runtime": "both",
+    "x-stainless-runtime-version": "both",
+    "x-stainless-timeout": "both"
+  },
+  "parts": {
+    "provider": "1.10.0",
+    "stand-in": "1.10.0"
+  },
+  "program": "pi",
+  "roles": {
+    "assistant": "both",
+    "system": "both",
+    "tool": "both",
+    "user": "both"
+  },
+  "signed_reasoning": true,
+  "types": {
+    "messages[]": {
+      "(no type)": "both"
+    },
+    "messages[].content": {
+      "(a string)": "both",
+      "(null)": "both"
+    },
+    "messages[].content[]": {
+      "image_url": "both",
+      "text": "both"
+    },
+    "messages[].content[]<image_url>.image_url": {
+      "(no type)": "both"
+    },
+    "messages[].content[]<text>.cache_control": {
+      "ephemeral": "stand-in"
+    },
+    "messages[].reasoning_details[]": {
+      "reasoning.encrypted": "stand-in",
+      "reasoning.summary": "stand-in",
+      "reasoning.text": "both"
+    },
+    "messages[].reasoning_details[]<reasoning.text>.id": {
+      "(null)": "stand-in"
+    },
+    "messages[].reasoning_details[]<reasoning.text>.signature": {
+      "(null)": "stand-in"
+    },
+    "messages[].tool_calls[]": {
+      "function": "both"
+    },
+    "messages[].tool_calls[]<function>.function": {
+      "(no type)": "both"
+    },
+    "provider": {
+      "(no type)": "both"
+    },
+    "reasoning": {
+      "(no type)": "both"
+    },
+    "stream_options": {
+      "(no type)": "both"
+    },
+    "tools[]": {
+      "function": "both"
+    },
+    "tools[]<function>.cache_control": {
+      "ephemeral": "stand-in"
+    },
+    "tools[]<function>.function": {
+      "(no type)": "both"
+    }
+  },
+  "version": "1.10.0"
+}

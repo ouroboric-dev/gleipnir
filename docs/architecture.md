@@ -402,22 +402,28 @@ nothing else.
   reasoning detail back as it came. So when a server puts a key of its own on one, the next request of pi has a field
   that no list holds, and that request and each later one of the session are refused.
 - **The lists of openai** are made from the records alone. Those at `own` come from a `llama-server` and a stand-in.
-  Those at `openrouter` are not there yet: they need the recording against OpenRouter itself, which costs. Until then a
-  gateway for `openrouter` ends at its first line with "it has no lists for this kind of endpoint". The records are in
-  `gateway/program/testdata/recording`, also those of the stand-in at `openrouter`, whose requests the tests run through
-  the check on lists of their own. `TestTheListsAreOfTheRecords` works the lists out of the records again, so an entry
-  that was changed by hand fails it, and so does a whole recording with no lists or lists with half a recording.
-  `TestTheChatRecordingPasses` passes each recorded request, and refuses it with one more field in any object. A move of
-  the pin of OpenCode or pi fails `TestTheListsNameThePinnedVersion` until the lists are new. To make them again, or
-  to add those at `openrouter`:
-  1. Record in yggdrasil as its `scripts/README.md` says ("When the pin of OpenCode or pi moves").
-  2. For each folder of the records, make one of the same name here in place of the old one, with `about.json`,
-     `recording.jsonl` and `sessions.jsonl` (`cat session-*.json >sessions.jsonl`). A program at a kind of endpoint
-     needs both parts: `provider` and `stand-in`.
+  Those at `openrouter` come from OpenRouter itself and a stand-in. The recording at OpenRouter holds no signed or
+  encrypted reasoning, so the entries for that (`signature`, `reasoning.summary`, `reasoning.encrypted`) and for the
+  marks of a cache (`cache_control`) have the origin `stand-in` alone: they were not seen with OpenRouter. The
+  recording showed no place there that the stand-in had not. A gateway for a kind of endpoint without lists ends at its
+  first line with "it has no lists for this kind of endpoint". The records are in `gateway/program/testdata/recording`.
+  `TestTheListsAreOfTheRecords` works the lists out of the records again, so an entry that was changed by hand fails it,
+  and so does a program at a kind of endpoint with no lists or with half a recording. `TestTheChatRecordingPasses` passes
+  each recorded request, and refuses it with one more field in any object, and in a strict run without one of the three
+  settings. A move of the pin of OpenCode or pi fails `TestTheListsNameThePinnedVersion` until the lists are new. To
+  make them again:
+  1. Record in yggdrasil as its `scripts/README.md` says ("When the pin of OpenCode or pi moves"). A person runs the
+     part at `openrouter`, since it costs. A program at a kind of endpoint needs both parts, `provider` and `stand-in`,
+     and a part may be in more than one folder.
+  2. Remove the program's old folders in `gateway/program/testdata/recording`. For each folder of the records make one of
+     the same name there, with `about.json`, `recording.jsonl` and `sessions.jsonl`
+     (`cat session-*.json >sessions.jsonl`).
   3. For each program and kind, run `scripts/ygg-gateway-record.sh --lists FILE --program PROGRAM --endpoint KIND` of
-     yggdrasil. FILE is `gateway/lists/PROGRAM-KIND.json` here, removed first, so that nothing old stays in it.
+     the yggdrasil checkout that holds the records. FILE is the full path of `gateway/lists/PROGRAM-KIND.json` here.
+     Remove that file first, so that nothing old stays in it.
   4. Read the difference, since the lists are the guard, and run `go test ./gateway/...`. The build and the start take
-     each file in `lists/`, so a new one needs no other change but the names in their tests.
+     each file in `lists/`. A file with a new name goes into `TestTheTag`, `TestTheArgumentsOfTheStart` and
+     `TestGatewayHoldsTheTokenAlone` (an engine) too.
 - **What no list opens there:** a field for other models or a route to them, `plugins`, a search of the web,
   `extra_body` and the options of a provider; a tool that is not of the type `function`, under any name that ends in
   `tools`; a picture or a file that is not `data:`, by an address or a path; and a model's name that lets the provider
