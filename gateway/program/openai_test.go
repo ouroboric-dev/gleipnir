@@ -462,3 +462,17 @@ func TestLoadRefusesListsOfOpenAI(t *testing.T) {
 		t.Error("what the lists say of signed reasoning is lost")
 	}
 }
+
+// Each session is checked by the lists of the program that its begin gave.
+func TestEachSessionHasTheListsOfItsProgram(t *testing.T) {
+	g, _, pi := gate(t, "", aReply)
+	const opencode = "made-up-placeholder-opencode-0000000000"
+	g.send("begin", map[string]any{"placeholder": opencode, "name": "o", "program": "opencode", "models": []string{chatModel}})
+	g.begun("o")
+	for program, p := range map[string]string{"pi": pi, "opencode": opencode} {
+		r := g.post(p, toChat, strings.Replace(aChat, "{", `{"novel":1,`, 1))
+		if want := "(lists for " + program + " 1.2.3 at own)"; r.status != 403 || !strings.Contains(r.body, want) {
+			t.Errorf("%s: %d %s, want a refusal with %q", program, r.status, r.body, want)
+		}
+	}
+}

@@ -278,7 +278,7 @@ func (g *gateway) pass(ctx context.Context, w http.ResponseWriter, r *http.Reque
 	if _, ok := req.Header["User-Agent"]; !ok {
 		req.Header.Set("User-Agent", "") // or Go puts its own
 	}
-	res, err := g.transport.RoundTrip(req) // it follows no redirect
+	res, err := g.way().RoundTrip(req) // it follows no redirect
 	if err != nil {
 		broken()
 	}
@@ -375,10 +375,10 @@ func ratelimit(value string) string {
 	return "other"
 }
 
-// transport returns the way to the endpoint: through the socket, or to the addresses that g was given and no other.
+// transport returns the way to the endpoint: through the socket, or to these addresses and no other.
 // It has no proxy and no name server. Over https the certificate has to be the endpoint's name's, and nothing in the
 // program switches that check off.
-func (e *endpoint) transport(g *gateway) *http.Transport {
+func (e *endpoint) transport(addresses []netip.Addr) *http.Transport {
 	port := e.port
 	if portOverride != "" && e.kind != kindOwn {
 		port = portOverride
@@ -405,9 +405,6 @@ func (e *endpoint) transport(g *gateway) *http.Transport {
 			if e.socket {
 				return dialer.DialContext(ctx, "unix", socket)
 			}
-			g.mu.Lock()
-			addresses := g.addresses
-			g.mu.Unlock()
 			err := errors.New("no address")
 			for _, a := range addresses {
 				var c net.Conn
@@ -420,13 +417,22 @@ func (e *endpoint) transport(g *gateway) *http.Transport {
 	}
 }
 
-// setProvider takes new addresses. A connection to an old one that waits to be used again is closed.
+// way returns the transport for a new request.
+func (g *gateway) way() *http.Transport {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.transport
+}
+
+// setProvider takes new addresses. They get a transport of their own, so that no later request takes a connection to an
+// old one. An answer that is open ends on the old transport, whose connections close once they are idle.
 func (g *gateway) setProvider(addresses []netip.Addr) {
 	g.mu.Lock()
-	same := slices.Equal(g.addresses, addresses)
-	g.addresses = addresses
-	g.mu.Unlock()
-	if !same {
-		g.transport.CloseIdleConnections()
+	defer g.mu.Unlock()
+	if slices.Equal(g.addresses, addresses) {
+		return
 	}
+	old := g.transport
+	g.addresses, g.transport = addresses, g.endpoint.transport(addresses)
+	old.CloseIdleConnections()
 }

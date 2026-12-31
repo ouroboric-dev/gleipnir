@@ -51,7 +51,7 @@ func (g *gateway) askProvider(c *confirmation, model string) {
 	req.Header.Set("Anthropic-Version", "2023-06-01")
 	req.Header.Set("Anthropic-Beta", g.listsOf("claude-code").oauth(pathCount))
 	req.Header.Set("User-Agent", "ygg-gateway")
-	res, err := g.transport.RoundTrip(req)
+	res, err := g.way().RoundTrip(req)
 	if err != nil {
 		return
 	}

@@ -350,11 +350,16 @@ func TestFeed(t *testing.T) {
 		t.Error("it listens before the first line")
 	}
 	g.send("endpoint", claude("made-up-"+rand.Text()))
+	g.send("beat", true)
+	time.Sleep(200 * time.Millisecond)
+	if g.listens() {
+		t.Error("it listens at a beat before the addresses")
+	}
 	g.send("addresses", []string{"127.0.0.1", "127.0.0.3"})
 	g.sendBegin("given-before-ready") // a restarted gateway gets the live sessions before it says ready
 	time.Sleep(200 * time.Millisecond)
 	if g.listens() {
-		t.Error("it listens before the first beat")
+		t.Error("it listens before a beat after the addresses")
 	}
 	g.send("beat", true)
 	if l := g.line(); l != `{"ready":{}}` {

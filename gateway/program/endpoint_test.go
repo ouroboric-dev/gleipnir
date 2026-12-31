@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"crypto/rand"
 	"crypto/tls"
@@ -154,15 +155,13 @@ func TestTheFirstLineNamesAnEndpoint(t *testing.T) {
 			`"models.example/x"`, `"models.example?x"`, `"models.example#x"`, `"models example"`, `"models.example\r\nx"`, `"models%2eexample"`, `"modèles.example"`,
 			`"::1"`, `"[fd00::5]"`, `"::ffff:192.0.2.7"`, `"127.1"`, `"2130706433"`, `"0x7f000001"`, `"0300.0.2.7"`, `"-models.example"`, `"` + strings.Repeat("a", 64) + `"`,
 			`"` + strings.Repeat("a.", 127) + `a"`},
-		"port": {`0`, `-1`, `65536`, `443.5`, `"443"`, `null`},
+		"port": {`8443.0`, `8.443e3`, `1e400`, `0`, `-1`, `65536`, `443.5`, `"443"`, `null`},
 		"path": {`"/"`, `"/v1/"`, `"v1"`, `"//v1"`, `"/v1//x"`, `"/."`, `"/v1/../x"`, `"/v1?x=1"`, `"/v1#x"`, `"/%2e%2e"`, `"/v 1"`, `"/v1\r\nx"`, `null`, `1`},
 	} {
 		for _, v := range values {
 			cases[field+" "+v] = wrong{badPlace, []string{address(field, v)}}
 		}
 	}
-	// A number that no float holds is no JSON of ours.
-	cases["port 1e400"] = wrong{badShape, []string{address("port", `1e400`)}}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -310,7 +309,7 @@ func passed(t *testing.T, g *gateway, placeholder string) (res *httptest.Respons
 // plain is a stand-in for a server without TLS.
 func plain(t *testing.T, l net.Listener, a behaviour) *standIn {
 	t.Helper()
-	s := &standIn{}
+	s := &standIn{address: l.Addr().String()}
 	srv := &http.Server{ErrorLog: log.New(io.Discard, "", 0), Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		s.Lock()
@@ -468,5 +467,45 @@ func TestTheCertificateOfAnOwnEndpoint(t *testing.T) {
 		} else if !strings.HasSuffix(f, "_test.go") && strings.Contains(string(b), "InsecureSkipVerify") {
 			t.Errorf("%s can switch the check of the certificate off", f)
 		}
+	}
+}
+
+// Once the addresses changed, no new request takes a connection to an old one, also not one whose answer was open when
+// they changed. That answer still comes whole.
+func TestNoRequestGoesToAnAddressThatWasReplaced(t *testing.T) {
+	release := make(chan struct{})
+	g, old, p := gate(t, "", func(w http.ResponseWriter, r *http.Request, body []byte) {
+		if strings.Contains(string(body), `"stream":true`) {
+			inTwo(release)(w, r, body)
+			return
+		}
+		aReply(w, r, body)
+	})
+	_, port, _ := net.SplitHostPort(old.address)
+	now := plain(t, listen(t, "tcp", "127.0.0.2:"+port), aReply)
+	open := bufio.NewReader(chatStream(t, g, p).Body)
+	if first, err := open.ReadString('\n'); err != nil || first != "data: one\n" {
+		t.Fatalf("the first piece: %q, %v", first, err)
+	}
+	g.next("answered")
+	g.send("addresses", []string{"127.0.0.2"})
+	q := g.beginChat("b", chatModel) // the line before it was taken
+	ask := func() {
+		t.Helper()
+		if r := g.post(q, toChat, aChat); r.status != 200 {
+			t.Fatalf("got %+v", r)
+		}
+		g.next("answered")
+	}
+	ask() // while the old answer is open
+	close(release)
+	if rest, err := io.ReadAll(open); err != nil || string(rest) != "\ndata: two\n\n" {
+		t.Errorf("the rest of the open answer: %q, %v", rest, err)
+	}
+	for range 3 {
+		ask()
+	}
+	if len(old.took()) != 1 || len(now.took()) != 4 {
+		t.Errorf("the old address took %d requests and the new one %d, want 1 and 4", len(old.took()), len(now.took()))
 	}
 }
