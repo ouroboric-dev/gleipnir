@@ -13,7 +13,7 @@ func imagesAgent(t *testing.T) *Agent {
 	t.Helper()
 	place := own
 	place.Images = true
-	return agentAt(t, place, Config{})
+	return agentAt(t, place, agent.Env{})
 }
 
 func TestImagesAreAtArguments(t *testing.T) {
@@ -44,7 +44,7 @@ func TestImagesAreAtArguments(t *testing.T) {
 
 func TestImagesAreRefusedAtAPlaceThatReadsNone(t *testing.T) {
 	for _, place := range []agent.Place{own, atOpenRouter} {
-		_, _, _, err := command(t, agentAt(t, place, Config{}), func(tk *gungnir.Task) { tk.Model, tk.Images = place.Model, []string{"a.png"} })
+		_, _, _, err := command(t, agentAt(t, place, agent.Env{}), func(tk *gungnir.Task) { tk.Model, tk.Images = place.Model, []string{"a.png"} })
 		want := "pi: the task has images and the model " + place.Model + " does not read images there: set images: true on the endpoint's model, or choose one that does"
 		if err == nil || err.Error() != want {
 			t.Errorf("%s: error = %v, want %q", place.Kind, err, want)
