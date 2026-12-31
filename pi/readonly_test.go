@@ -22,7 +22,7 @@ func TestReadOnlyToolList(t *testing.T) {
 		{`{"type":"object"}`, "read,grep,find,ls,ygg_submit,ygg_check"},
 		{"", "read,grep,find,ls"},
 	} {
-		_, argv, _, err := command(t, localAgent(t), func(tk *gungnir.Task) { tk.ReadOnly, tk.Output = true, c.output })
+		_, argv, _, err := command(t, ownAgent(t), func(tk *gungnir.Task) { tk.ReadOnly, tk.Output = true, c.output })
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -37,7 +37,7 @@ func TestWritableToolList(t *testing.T) {
 		{`{"type":"object"}`, "read,bash,edit,write,grep,find,ls,ygg_submit,ygg_check"},
 		{"", "read,bash,edit,write,grep,find,ls"},
 	} {
-		_, argv, _, err := command(t, localAgent(t), func(tk *gungnir.Task) { tk.Output = c.output })
+		_, argv, _, err := command(t, ownAgent(t), func(tk *gungnir.Task) { tk.Output = c.output })
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -49,7 +49,7 @@ func TestWritableToolList(t *testing.T) {
 
 func TestNoBridgeWithoutAnOutput(t *testing.T) {
 	for _, ro := range []bool{false, true} {
-		_, argv, env, err := command(t, localAgent(t), func(tk *gungnir.Task) { tk.ReadOnly = ro })
+		_, argv, env, err := command(t, ownAgent(t), func(tk *gungnir.Task) { tk.ReadOnly = ro })
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -60,7 +60,7 @@ func TestNoBridgeWithoutAnOutput(t *testing.T) {
 			t.Errorf("read-only %v: YGG_OUTPUT_CONTRACT is set without an output", ro)
 		}
 	}
-	_, argv, env, err := command(t, localAgent(t), func(tk *gungnir.Task) { tk.ReadOnly, tk.Output = true, `{}` })
+	_, argv, env, err := command(t, ownAgent(t), func(tk *gungnir.Task) { tk.ReadOnly, tk.Output = true, `{}` })
 	if err != nil {
 		t.Fatal(err)
 	}

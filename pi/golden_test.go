@@ -167,73 +167,78 @@ func TestGoldenOutcomes(t *testing.T) {
 	}{
 		{"success", func(t *testing.T) (context.Context, *Agent, gungnir.Task) {
 			f := &fake{stdout: fixture(t, "stream-text.jsonl")}
-			return context.Background(), localAgent(t), task(f, t)
+			return context.Background(), ownAgent(t), task(f, t)
 		}},
 		{"tool-call", func(t *testing.T) (context.Context, *Agent, gungnir.Task) {
 			f := &fake{stdout: fixture(t, "stream-tool.jsonl")}
-			return context.Background(), localAgent(t), task(f, t)
+			return context.Background(), ownAgent(t), task(f, t)
 		}},
 		{"submit", func(t *testing.T) (context.Context, *Agent, gungnir.Task) {
 			f := &fake{stdout: fixture(t, "stream-submit.jsonl")}
-			return context.Background(), localAgent(t), withOutput(task(f, t))
+			return context.Background(), ownAgent(t), withOutput(task(f, t))
 		}},
 		{"submit-never-called", func(t *testing.T) (context.Context, *Agent, gungnir.Task) {
 			f := &fake{stdout: fixture(t, "stream-text.jsonl")}
-			return context.Background(), localAgent(t), withOutput(task(f, t))
+			return context.Background(), ownAgent(t), withOutput(task(f, t))
 		}},
 		{"token-cap", func(t *testing.T) (context.Context, *Agent, gungnir.Task) {
 			tk := task(&fake{}, t)
 			tk.Sandbox, tk.MaxTokens = &live{turn: stubborn}, 300
-			return context.Background(), localAgent(t), tk
+			return context.Background(), ownAgent(t), tk
 		}},
 		{"turn-cap", func(t *testing.T) (context.Context, *Agent, gungnir.Task) {
 			tk := withOutput(task(&fake{}, t))
 			tk.Sandbox, tk.MaxTurns = &live{turn: stubborn}, 2
-			return context.Background(), localAgent(t), tk
+			return context.Background(), ownAgent(t), tk
 		}},
 		{"quota", func(t *testing.T) (context.Context, *Agent, gungnir.Task) {
 			f := &fake{stdout: fixture(t, "stream-quota.jsonl")}
-			return context.Background(), localAgent(t), task(f, t)
+			return context.Background(), ownAgent(t), task(f, t)
 		}},
 		{"error-stop-reason", func(t *testing.T) (context.Context, *Agent, gungnir.Task) {
 			f := &fake{stdout: fixture(t, "stream-error.jsonl")}
-			return context.Background(), localAgent(t), task(f, t)
+			return context.Background(), ownAgent(t), task(f, t)
 		}},
 		{"aborted-stop-reason", func(t *testing.T) (context.Context, *Agent, gungnir.Task) {
 			// pi 1.10.0 prints this when a run is aborted; the stream is the recorded answer with its stop reason changed.
 			f := &fake{stdout: strings.Replace(fixture(t, "stream-text.jsonl"), `"stopReason":"stop"`, `"stopReason":"aborted"`, 1)}
-			return context.Background(), localAgent(t), task(f, t)
+			return context.Background(), ownAgent(t), task(f, t)
 		}},
 		{"length-stop-reason", func(t *testing.T) (context.Context, *Agent, gungnir.Task) {
 			f := &fake{stdout: fixture(t, "stream-length.jsonl")}
-			return context.Background(), localAgent(t), task(f, t)
+			return context.Background(), ownAgent(t), task(f, t)
 		}},
 		{"never-settles", func(t *testing.T) (context.Context, *Agent, gungnir.Task) {
 			s := fixture(t, "stream-text.jsonl")
 			f := &fake{stdout: s[:strings.Index(s, `{"type":"agent_settled"`)]}
-			return context.Background(), localAgent(t), task(f, t)
+			return context.Background(), ownAgent(t), task(f, t)
 		}},
 		{"transient-crash", func(t *testing.T) (context.Context, *Agent, gungnir.Task) {
 			f := &fake{stderr: "sh: 1: pi: not found", exit: 127}
-			return context.Background(), localAgent(t), task(f, t)
+			return context.Background(), ownAgent(t), task(f, t)
 		}},
 		{"infra-error", func(t *testing.T) (context.Context, *Agent, gungnir.Task) {
 			f := &fake{err: errors.New("podman exec: no such container")}
-			return context.Background(), localAgent(t), task(f, t)
+			return context.Background(), ownAgent(t), task(f, t)
 		}},
 		{"truncated-output", func(t *testing.T) (context.Context, *Agent, gungnir.Task) {
 			ctx, cancel := context.WithCancel(context.Background())
 			cancel()
 			cut := fixture(t, "stream-tool.jsonl") + `{"type":"message_start","message":{"role":"assistant"}}` + "\n" + `{"type":"message_update","assistantMessageEvent":{"delta":"half a th`
 			f := &fake{stdout: cut, err: ctx.Err()}
-			return ctx, localAgent(t), task(f, t)
+			return ctx, ownAgent(t), task(f, t)
 		}},
 		{"no-sandbox", func(t *testing.T) (context.Context, *Agent, gungnir.Task) {
-			return context.Background(), localAgent(t), gungnir.Task{Node: "review", Attempt: 1, TranscriptDir: t.TempDir()}
+			return context.Background(), ownAgent(t), gungnir.Task{Node: "review", Attempt: 1, TranscriptDir: t.TempDir()}
+		}},
+		{"openrouter-strict", func(t *testing.T) (context.Context, *Agent, gungnir.Task) {
+			tk := task(&fake{stdout: fixture(t, "stream-text.jsonl")}, t)
+			tk.Model = atOpenRouter.Model
+			return context.Background(), agentAt(t, atOpenRouter, Config{Privacy: "strict"}), tk
 		}},
 		{"inactivity", func(t *testing.T) (context.Context, *Agent, gungnir.Task) {
 			p := &paced{steps: []pace{{0, header}}, hold: 10 * time.Second}
-			tk := gungnir.Task{Node: "design", Attempt: 1, Prompt: "Design it.", Model: localModel, Sandbox: p, TranscriptDir: t.TempDir(), Timeout: time.Minute}
+			tk := gungnir.Task{Node: "design", Attempt: 1, Prompt: "Design it.", Model: own.Model, Gateway: madeUpGateway, Sandbox: p, TranscriptDir: t.TempDir(), Timeout: time.Minute}
 			return context.Background(), agentWith(t, dur(150*time.Millisecond)), tk
 		}},
 		{"inactivity-30m", func(t *testing.T) (context.Context, *Agent, gungnir.Task) {
@@ -254,7 +259,7 @@ func TestGoldenOutcomes(t *testing.T) {
 		maxStream = 300
 		defer func() { maxStream = old }()
 		f := &fake{stdout: fixture(t, "stream-text.jsonl") + strings.Repeat("noise\n", 200)}
-		golden(t, "stream-bound", outcomeOf(context.Background(), localAgent(t), task(f, t)))
+		golden(t, "stream-bound", outcomeOf(context.Background(), ownAgent(t), task(f, t)))
 	})
 }
 
@@ -264,7 +269,7 @@ func TestEveryGoldenFileHasACase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(entries) != 18 {
-		t.Errorf("%d golden files, want 18: one for each case of TestGoldenOutcomes", len(entries))
+	if len(entries) != 19 {
+		t.Errorf("%d golden files, want 19: one for each case of TestGoldenOutcomes", len(entries))
 	}
 }
