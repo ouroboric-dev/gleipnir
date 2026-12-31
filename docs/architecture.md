@@ -438,18 +438,19 @@ nothing else.
   It looks up no name and uses no proxy.
 - **The answer.** Its status and headers go back, but for the headers of the connection and those that name an address:
   `location`, `content-location`, `refresh` and `alt-svc`. No trailer goes back. The gateway asks for no compressed
-  answer and refuses one. It cuts an answer that holds the credential in a header or in the body, plain or as JSON may
-  write it, before a byte of it passes. The lines of one header count as one, also a folded one. A body that is no
-  `text/event-stream` is read whole first, up to 32 MiB. A stream passes event by event, and the texts of the pieces are
-  read as one, so that a credential in two of them is found. One that a server splits over two events outside a text of
-  the model, such as an error's message or an id, is not looked for: no event holds the whole of it, and only a server
-  that does this on purpose sends it so, and that server has it anyway. So an event waits until its text went on for as
-  long as the credential is, until another text began, or until the end. It waits whatever it holds: a wait for the
-  credential's beginning alone would tell a session whether a guess is right. Comments and pings pass at once, after the
-  search for the credential, so that a session sees a silent model live. At `openai` an answer with a 2xx is whole when
-  a stream had `[DONE]`, or a `finish_reason` and then its end, or when a body is one JSON object. Any other end is a
-  `cut`. A session reads one of a few fixed texts, with the status 502, when nothing of the answer passed yet; else its
-  connection breaks.
+  answer and refuses one, also one that does not say so: with a credential an answer that is not UTF-8, or holds a zero
+  byte, is cut. It cuts an answer that holds the credential in a header or in the body, plain or as JSON may write it,
+  before a byte of it passes. The lines of one header count as one, also a folded one. A body that is no
+  `text/event-stream` is read whole first, up to 4 MiB, and of a stream no more than that is held. A stream passes event
+  by event, and the texts of the pieces are read as one, so that a credential in two of them is found. One that a server
+  splits over two events outside a text of the model, such as an error's message or an id, is not looked for: no event
+  holds the whole of it, and only a server that does this on purpose sends it so, and that server has it anyway. So an
+  event waits until its text went on for as long as the credential is, until another text began, or until the end. It
+  waits whatever it holds: a wait for the credential's beginning alone would tell a session whether a guess is right.
+  Comments and pings pass at once, after the search for the credential, so that a session sees a silent model live. At
+  `openai` an answer with a 2xx is whole when a stream had `[DONE]`, or a `finish_reason` and then its end, or when a
+  body is one JSON object. Any other end is a `cut`. A session reads one of a few fixed texts, with the status 502, when
+  nothing of the answer passed yet; else its connection breaks.
 - **Refusals** have the form of an error that the endpoint's protocol has, and a text that begins with `ygg-gateway
   refused`: 401 for the placeholder, 403 for a method, path, query, upgrade, encoding or what the check finds, 400 for a
   body that is not such JSON, 408 for a body that takes more than 60 seconds, 413 for a body over 32 MiB or a check over
