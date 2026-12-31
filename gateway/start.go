@@ -7,20 +7,28 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"net/netip"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
+	"unicode"
 )
 
 // Label marks a gateway's container, with the run's id. It is not the label of a sandbox.
 const Label = "dev.ouroboric.ygg.gateway"
 
-// wayOut is the engine's default network, on which the gateway reaches the provider.
+// wayOut is the engine's default network, on which the gateway reaches a provider or a server on another machine.
 const wayOut = "podman"
+
+// socketFile is where the program finds the socket of a server on this machine (program/endpoint.go).
+const socketFile = "/endpoint.sock"
 
 // The exit codes of the program (program/main.go). The engine's own codes are others.
 const (
@@ -61,6 +69,7 @@ type Spec struct {
 	Port     int
 	Sessions int    // how many sessions can be live at once: it sets the limit on memory
 	Address  string // empty, or the address on Network that an earlier gateway of this run had
+	Socket   string // empty, or the path of the socket that leads to a server on this machine
 }
 
 var plainName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*$`)
@@ -74,7 +83,41 @@ func (s Spec) check() error {
 	if s.Port < 1 || s.Port > 65535 || s.Sessions < 1 {
 		return fmt.Errorf("the gateway needs a port and at least one session, not port %d and %d sessions", s.Port, s.Sessions)
 	}
+	if s.Socket != "" {
+		return checkSocket(s.Socket)
+	}
 	return nil
+}
+
+// checkSocket refuses anything but a socket in a private folder of this user, on a path that no other user can change.
+// So what is there when the engine mounts it, after this check, is what was checked. No message holds the path.
+func checkSocket(path string) error {
+	// A comma or a quote would give the engine's option --mount more than one path.
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path || strings.ContainsFunc(path, func(r rune) bool { return r == ',' || r == '"' || unicode.IsControl(r) }) {
+		return errors.New("the gateway's socket needs a clean, absolute path with no comma, quote or control character")
+	}
+	st, err := os.Lstat(path)
+	if err != nil || st.Mode().Type() != fs.ModeSocket {
+		return errors.New("the gateway's socket is not there, or is no socket")
+	}
+	for dir := filepath.Dir(path); ; dir = filepath.Dir(dir) {
+		st, err := os.Lstat(dir)
+		if err != nil || !st.IsDir() { // a link is none
+			return errors.New("a part of the path of the gateway's socket is a link, or no folder")
+		}
+		owner, ok := st.Sys().(*syscall.Stat_t)
+		own := ok && int64(owner.Uid) == int64(os.Geteuid())
+		if dir == filepath.Dir(path) && (!own || st.Mode().Perm() != 0o700) {
+			return errors.New("the folder of the gateway's socket is not this user's alone, with mode 0700")
+		}
+		// Where all may write, as in /tmp, the sticky bit keeps each from the folders of others.
+		if !ok || !own && owner.Uid != 0 || st.Mode().Perm()&0o022 != 0 && st.Mode()&fs.ModeSticky == 0 {
+			return errors.New("another user can change the path of the gateway's socket")
+		}
+		if dir == filepath.Dir(dir) {
+			return nil
+		}
+	}
 }
 
 // arguments is the whole command of the start. The credential, the placeholders and the endpoint's addresses are not in it:
@@ -86,6 +129,10 @@ func arguments(name, image, subnet string, s Spec) []string {
 	}
 	// 128 MiB, and 128 MiB for each session that can be live: a session's bodies are at most 32 MiB at once.
 	memory := strconv.Itoa(128+128*s.Sessions) + "m"
+	way := []string{"--network", wayOut}
+	if s.Socket != "" { // instead of a way out, and the only thing of this machine that the container gets
+		way = []string{"--mount", "type=bind,src=" + s.Socket + ",dst=" + socketFile + ",ro=true,relabel=private"}
+	}
 	var lists []string // of every program: which one a session has is known when it begins
 	for _, name := range slices.Sorted(maps.Keys(listFiles())) {
 		lists = append(lists, "-lists", "/lists/"+name)
@@ -93,7 +140,7 @@ func arguments(name, image, subnet string, s Spec) []string {
 	return slices.Concat([]string{
 		"run", "--rm", "-i", "--pull=never", "--name", name,
 		"--label", Label + "=" + s.Run,
-		"--network", network, "--network", wayOut,
+		"--network", network}, way, []string{
 		"--http-proxy=false", "--unsetenv-all",
 		"--user", "65534:65534", "--cap-drop", "all", "--security-opt", "no-new-privileges",
 		"--read-only", "--read-only-tmpfs=false",

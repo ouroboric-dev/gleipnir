@@ -2,8 +2,10 @@ package gateway
 
 import (
 	"context"
+	"errors"
 	"io"
 	"maps"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -139,6 +141,17 @@ func TestTheArgumentsOfTheStart(t *testing.T) {
 	if got := arguments("NAME", Image(), "10.89.7.0/24", again); !slices.Contains(got, "ygg-gw-net:alias=ygg-gateway,ip=10.89.7.9") {
 		t.Errorf("a start on an address: %q", got)
 	}
+	// With a socket the way out goes and one mount comes. Everything else is the same.
+	withSocket := spec
+	withSocket.Socket = "/run/user/1000/a b/socket"
+	i := slices.Index(want, "podman")
+	want = slices.Concat(want[:i-1], []string{"--mount", "type=bind,src=/run/user/1000/a b/socket,dst=/endpoint.sock,ro=true,relabel=private"}, want[i+1:])
+	if got := arguments("NAME", Image(), "10.89.7.0/24", withSocket); !slices.Equal(got, want) {
+		t.Errorf("with a socket the arguments are\n%q\nwant\n%q", got, want)
+	}
+	if source := built().program["endpoint.go"]; !strings.Contains(source, `const socketFile = "`+socketFile+`"`) {
+		t.Errorf("the program does not look for its socket at %s", socketFile)
+	}
 
 	// What Start runs is that, with a new name each time, and nothing that the input of the gateway holds.
 	const made = "made-up-token-0123456789"
@@ -187,6 +200,80 @@ cat >/dev/null`)
 	} {
 		if _, err := Start(context.Background(), e, s); err == nil {
 			t.Errorf("%s: Start() took it", what)
+		}
+	}
+}
+
+// socketIn makes a socket in a folder of its own, as Odin does, and returns its path.
+func socketIn(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "gw") // t.TempDir is too long for a socket
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	path := filepath.Join(dir, "own", "s")
+	if err := os.Mkdir(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	return path
+}
+
+func TestWhatIsMounted(t *testing.T) {
+	start := func(path string) (string, error) {
+		e, ran := fake(t, "cat >/dev/null")
+		s := spec
+		s.Socket = path
+		g, err := Start(context.Background(), e, s)
+		if err != nil {
+			return ran(), err
+		}
+		_ = g.Stdin.Close()
+		_, _ = io.Copy(io.Discard, g.Stdout)
+		g.Wait()
+		return ran(), nil
+	}
+	good := socketIn(t)
+	if ran, err := start(good); err != nil || strings.Count(ran, "--mount\n") != 1 || !strings.Contains(ran, "src="+good+",dst=/endpoint.sock,") {
+		t.Errorf("a socket: %v, ran %q", err, ran)
+	}
+	for what, change := range map[string]func(path, dir string) (string, error){
+		"a folder":         func(_, dir string) (string, error) { return dir, nil },
+		"nothing there":    func(path, _ string) (string, error) { return path + "x", nil },
+		"a file":           func(path, _ string) (string, error) { return path + "f", os.WriteFile(path+"f", nil, 0o666) },
+		"a pipe":           func(path, _ string) (string, error) { return path + "p", syscall.Mkfifo(path+"p", 0o666) },
+		"a link to it":     func(path, _ string) (string, error) { return path + "l", os.Symlink(path, path+"l") },
+		"a relative path":  func(_, dir string) (string, error) { t.Chdir(dir); return "s", nil },
+		"a path not clean": func(path, dir string) (string, error) { return dir + "/../own/s", nil },
+		"a folder that is a link": func(_, dir string) (string, error) {
+			return filepath.Join(dir+"l", "s"), os.Symlink(dir, dir+"l")
+		},
+		"a second mount": func(path, dir string) (string, error) {
+			to := path + ",src=" + filepath.Dir(dir) // it is there, so its form alone refuses it
+			return to, errors.Join(os.MkdirAll(filepath.Dir(to), 0o700), os.Rename(path, to))
+		},
+		"a quote":                       func(path, _ string) (string, error) { return path + `"`, os.Rename(path, path+`"`) },
+		"a line feed":                   func(path, _ string) (string, error) { return path + "\n", os.Rename(path, path+"\n") },
+		"a folder that others may read": func(path, dir string) (string, error) { return path, os.Chmod(dir, 0o755) },
+		"a folder above that others may write in": func(path, dir string) (string, error) {
+			return path, os.Chmod(filepath.Dir(dir), 0o777)
+		},
+	} {
+		path := socketIn(t)
+		path, err := change(path, filepath.Dir(path))
+		if err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+		ran, err := start(path)
+		if err == nil || ran != "" {
+			t.Errorf("%s: %v, and it ran %q", what, err, ran)
+		} else if path != "s" && strings.Contains(err.Error(), path) {
+			t.Errorf("%s: the message holds the path: %v", what, err)
 		}
 	}
 }
