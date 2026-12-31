@@ -458,6 +458,18 @@ nothing else.
   `anthropic-ratelimit-unified-status`), `refused`, `cut` (the answer broke off, or may not pass) and, after `end` and
   the session's requests, `ended` with the session's counts and last answer. No request of the session is sent after
   `ended`. For a session it does not know, `ended` says `unknown` and holds neither.
+- **Reports of openai.** Each request that was sent gives one line, when all is over: `cut` (with `cut: true`) for an
+  answer that is not whole or may not pass, else `answered`, also when the session ended or went away before the answer
+  did. Both hold the status, when one came, the `size` of the request in bytes, and `spent`: the `tokens` (`input`, of
+  which `cached` and `cache_write` are parts, and `output`) and the `cost` in dollars that the endpoint reported. Each
+  is null when it reported none, or something that is no number from 0 up, and when the answer was not whole. With a key
+  of the operator's own at the provider the cost is the fee and the upstream part, and null without that part. Of a
+  usage that comes more than once the largest counts. An error inside an answer with a 2xx is `error`, with its `code`
+  from 400 to 599 or null. `ended` holds the sum in `spent`. A request for which no connection was made gives a `cut`
+  with none of these. No line holds a word of an answer.
+- **Signed reasoning.** Where the lists say that the program does not send it back, the first answer that holds an entry
+  of `reasoning_details` with a `signature`, or of the type `reasoning.encrypted`, gives `signed-reasoning` with the
+  session's name, once and before the answer passes. Each further request of that session gets a 403.
 - **A rejected token.** At a 401 of `claude` the program counts the tokens of one word itself, at most once a minute. A
   401 to that request, and nothing else, makes it say `rejected`.
 - **The end.** The program ends, and so cuts what is open, when its standard input closes or when no line came for

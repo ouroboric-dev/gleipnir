@@ -11,10 +11,12 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/netip"
 	"os"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -32,6 +34,7 @@ const (
 	aRequest        = "a method, path or query"
 	anEncoding      = "an encoding"
 	noLists         = "a program that has no lists here"
+	signedBefore    = "a request after signed reasoning, which its program would not send back"
 	anUpgrade       = "an upgrade"
 	aLargeBody      = "a body over 32 MiB"
 	aSlowBody       = "a body that took more than 60 seconds"
@@ -117,6 +120,9 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	case lists == nil:
 		deny(403, noLists, s.program, "")
+		return
+	case g.hadSigned(s):
+		deny(403, signedBefore, "", "")
 		return
 	case upgrade != "":
 		deny(403, anUpgrade, upgrade, "")
@@ -248,27 +254,62 @@ func (l *Lists) oauth(path string) string {
 }
 
 // pass sends the checked body to the provider, and the answer to the session.
+//
+// It reports a request to claude as "answered" when its status comes, and as "cut" too when the answer then broke. A
+// request to openai that was sent gives one line, when all is over: "cut" for an answer that is not whole or may not
+// pass, else "answered", also when the session ended or went away before the answer did.
 func (g *gateway) pass(ctx context.Context, w http.ResponseWriter, r *http.Request, s *session, path string, body []byte) {
 	var said struct{ Model string }
 	json.Unmarshal(body, &said) // the check took it: the model is one of the session's
 	a := answer{Name: s.name, Path: path, Model: said.Model}
+	claude, lists, target := g.endpoint.kind == kindClaude, g.listsOf(s.program), path
 	begun := false // the session has the status
+	var sent atomic.Bool
+	var figures *account
+	if !claude {
+		figures = &account{signed: func() {
+			if !lists.signed {
+				g.sawSigned(s)
+			}
+		}}
+	}
+	// over reports a request of openai.
+	over := func(kind string, whole bool) {
+		if !sent.Load() {
+			if kind == "cut" {
+				g.report(kind, a) // no connection was made
+			}
+			return
+		}
+		a.Size, a.Spent, a.Failed = len(body), &spent{}, figures.failed
+		if whole {
+			a.Spent = &figures.spent
+		}
+		a.Cut = kind == "cut"
+		g.note(s, a, true)
+		g.report(kind, a)
+	}
 	// broken reports an answer that did not come whole or may not pass. The session gets fixed words, or its connection
 	// breaks when a part of the answer is with it.
 	broken := func(why string) {
-		if ctx.Err() == nil {
+		switch gone := ctx.Err() != nil; {
+		case !claude && gone:
+			over("answered", false)
+		case !claude:
+			over("cut", false)
+		case !gone:
 			g.report("cut", answer{Name: a.Name, Path: a.Path, Model: a.Model})
-			if !begun {
-				g.refuse(w, http.StatusBadGateway, "ygg-gateway: "+why)
-				return
-			}
+		}
+		if ctx.Err() == nil && !begun {
+			g.refuse(w, http.StatusBadGateway, "ygg-gateway: "+why)
+			return
 		}
 		panic(http.ErrAbortHandler)
 	}
-	claude, lists, target := g.endpoint.kind == kindClaude, g.listsOf(s.program), path
 	if claude {
 		target += "?beta=true"
 	}
+	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { sent.Store(true) }})
 	req, err := g.request(ctx, target, body)
 	if err != nil {
 		broken(aBreak)
@@ -294,44 +335,52 @@ func (g *gateway) pass(ctx context.Context, w http.ResponseWriter, r *http.Reque
 	defer res.Body.Close()
 	a.Status = res.StatusCode
 	bad := badHeader(g.endpoint.credential, res.Header)
-	if res.StatusCode >= 400 && bad == "" {
-		start, err := io.ReadAll(io.LimitReader(res.Body, errorBytes))
-		if err != nil {
-			bad = aBreak
+	if claude {
+		if res.StatusCode >= 400 && bad == "" {
+			start, err := io.ReadAll(io.LimitReader(res.Body, errorBytes))
+			if err != nil {
+				bad = aBreak
+			}
+			a.Type = errorType(start)
+			res.Body = struct {
+				io.Reader
+				io.Closer
+			}{io.MultiReader(bytes.NewReader(start), res.Body), res.Body}
 		}
-		a.Type = errorType(start)
-		res.Body = struct {
-			io.Reader
-			io.Closer
-		}{io.MultiReader(bytes.NewReader(start), res.Body), res.Body}
-	}
-	if claude && res.StatusCode == http.StatusTooManyRequests {
-		a.Ratelimit = ratelimit(res.Header.Get("Anthropic-Ratelimit-Unified-Status"))
-	}
-	g.note(s, a, true)
-	g.report("answered", a)
-	if claude && res.StatusCode == http.StatusUnauthorized {
-		g.ask(s, said.Model)
+		if res.StatusCode == http.StatusTooManyRequests {
+			a.Ratelimit = ratelimit(res.Header.Get("Anthropic-Ratelimit-Unified-Status"))
+		}
+		g.note(s, a, true)
+		g.report("answered", a)
+		if res.StatusCode == http.StatusUnauthorized {
+			g.ask(s, said.Model)
+		}
 	}
 	if bad != "" {
 		broken(bad)
 		return
 	}
 	control := http.NewResponseController(w)
-	why, gone := g.relay(res, !claude && res.StatusCode/100 == 2, func(b []byte) error {
+	well := res.StatusCode/100 == 2
+	why, ended := g.relay(res, figures, !claude && well, func(b []byte) error {
 		if !begun {
 			begun = true
 			passHeaders(w.Header(), res.Header)
 			w.WriteHeader(res.StatusCode)
 		}
 		if _, err := w.Write(b); len(b) > 0 && err != nil {
-			return errGone
+			return err
 		}
-		control.Flush() // a streamed answer goes on as it comes
-		return nil
+		return control.Flush() // a streamed answer goes on as it comes
 	})
-	if gone == nil && why != "" {
+	if !claude && !well {
+		figures.failed = nil // the status says it
+	}
+	switch {
+	case why != "":
 		broken(why)
+	case !claude:
+		over("answered", ended)
 	}
 }
 

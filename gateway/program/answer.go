@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"mime"
@@ -285,102 +284,91 @@ func ofAnswer(place string) bool {
 	return strings.Contains(place, ".delta.") && name != "role" && name != "type" && name != "id" && name != "format"
 }
 
-// lastWords is what was seen of the end of a stream of openai.
-type lastWords struct{ reason, done bool }
-
-func (e *lastWords) see(raw []byte) {
-	said := data(raw)
-	if strings.TrimSpace(said) == "[DONE]" {
-		e.done = true
-		return
-	}
-	v, _ := readObject([]byte(said))
-	choices, _ := v["choices"].([]any)
-	for _, c := range choices {
-		m, _ := c.(map[string]any)
-		if reason, _ := m["finish_reason"].(string); reason != "" {
-			e.reason = true
-		}
-	}
-}
-
 func isStream(h http.Header) bool {
 	kind, _, _ := mime.ParseMediaType(h.Get("Content-Type"))
 	return kind == "text/event-stream"
 }
 
-// errGone says that the session took no more.
-var errGone = errors.New("the session is gone")
-
-// relay passes the body of an answer to send, and returns why it stopped before the end, or "". whole says that only a
-// whole answer of openai is one (R18). What is no stream is read to its end before a byte of it passes.
-func (g *gateway) relay(res *http.Response, whole bool, send func([]byte) error) (string, error) {
+// relay passes the body of an answer to send. It returns why the answer may not pass as whole, or "", and whether its
+// end came. a reads an answer of openai, and is nil for claude. strictly says that only a whole answer of openai is one
+// (R18). What is no stream is read to its end before a byte of it passes.
+func (g *gateway) relay(res *http.Response, a *account, strictly bool, send func([]byte) error) (why string, ended bool) {
 	secret := g.endpoint.credential
 	if !isStream(res.Header) {
 		b, err := io.ReadAll(io.LimitReader(res.Body, maxAnswer+1))
 		if err != nil {
-			return aBreak, nil
+			return aBreak, false
 		}
 		if len(b) > maxAnswer {
-			return aLargeReply, nil
+			return aLargeReply, false
 		}
 		if found, _ := seek(secret, string(b)); found {
-			return aLeak, nil
+			return aLeak, false
 		}
-		if _, ok := readObject(b); whole && !ok {
-			return notWhole, nil
+		if a != nil {
+			v, ok := readObject(b)
+			if strictly && !ok {
+				return notWhole, false
+			}
+			a.read(v)
 		}
-		return "", send(b)
+		send(b)
+		return "", true
 	}
-	stream, end := &events{secret: secret}, &lastWords{}
+	stream := &events{secret: secret}
 	piece := make([]byte, 32<<10)
 	for {
 		n, err := res.Body.Read(piece)
 		ready := stream.split(piece[:n])
 		if err == io.EOF && len(stream.part) > 0 { // the last event may lack its empty line
 			ready = append(ready, stream.part)
-			if text := strings.TrimSpace(data(stream.part)); whole && text != "" && text != "[DONE]" {
+			if text := strings.TrimSpace(data(stream.part)); strictly && text != "" && text != isDone {
 				if _, ok := readObject([]byte(text)); !ok {
-					return notWhole, nil
+					return notWhole, false
 				}
 			}
 			stream.part = nil
 		}
 		var pass []byte
+		done := false
 		for _, raw := range ready {
-			if whole {
-				end.see(raw)
-			}
 			now, ok := stream.take(raw)
 			if !ok {
-				return aLeak, nil
+				return aLeak, false
 			}
-			if pass = append(pass, now...); end.done {
+			pass = append(pass, now...)
+			if a == nil {
+				continue
+			}
+			text := data(raw)
+			if done = strings.TrimSpace(text) == isDone; done {
 				break
 			}
+			v, _ := readObject([]byte(text))
+			a.read(v)
 		}
-		if end.done || err == io.EOF {
-			if whole && !end.done && !end.reason {
-				return notWhole, nil
+		if done || err == io.EOF {
+			if strictly && !done && !a.reason {
+				return notWhole, false
 			}
-			if gone := send(append(pass, stream.rest()...)); gone != nil || err == io.EOF {
-				return "", gone
+			if send(append(pass, stream.rest()...)) == nil && done {
+				// The end of the body is close, and the connection then serves the next request. Nobody waits for it for long.
+				defer time.AfterFunc(afterDone, func() { res.Body.Close() }).Stop()
+				io.CopyN(io.Discard, res.Body, errorBytes)
 			}
-			// The end of the body is close, and the connection then serves the next request. Nobody waits for it for long.
-			defer time.AfterFunc(afterDone, func() { res.Body.Close() }).Stop()
-			io.CopyN(io.Discard, res.Body, errorBytes)
-			return "", nil
+			return "", true
 		}
-		if len(pass) > 0 {
-			if gone := send(pass); gone != nil {
-				return "", gone
-			}
+		if len(pass) > 0 && send(pass) != nil {
+			return "", false
 		}
 		if err != nil {
-			return aBreak, nil
+			return aBreak, false
 		}
 		if len(stream.part)+stream.size > maxAnswer {
-			return aLargeReply, nil
+			return aLargeReply, false
 		}
 	}
 }
+
+// isDone is the data of the last event of a stream of openai.
+const isDone = "[DONE]"

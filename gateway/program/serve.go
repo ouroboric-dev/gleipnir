@@ -62,6 +62,8 @@ type session struct {
 	held     int64 // the bytes of those bodies
 	counts   map[tally]int
 	last     *answer
+	spent    spent // the sum of what its answers of openai cost
+	signed   bool  // an answer held signed reasoning that its program would not send back
 }
 
 func newGateway(network netip.Prefix, port uint16, lists []*Lists, out io.Writer) *gateway {
@@ -119,9 +121,12 @@ func (g *gateway) endSession(name string) {
 	go func() {
 		s.handlers.Wait()
 		g.mu.Lock()
-		counts, last := s.counted(), s.last
+		said := map[string]any{"name": name, "counts": s.counted(), "last": s.last}
+		if g.endpoint.kind != kindClaude {
+			said["spent"] = s.spent
+		}
 		g.mu.Unlock()
-		g.report("ended", map[string]any{"name": name, "counts": counts, "last": last})
+		g.report("ended", said)
 	}()
 }
 

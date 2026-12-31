@@ -489,7 +489,6 @@ func TestNoRequestGoesToAnAddressThatWasReplaced(t *testing.T) {
 	if first, err := open.ReadString('\n'); err != nil || first != "data: one\n" {
 		t.Fatalf("the first piece: %q, %v", first, err)
 	}
-	g.next("answered")
 	g.send("addresses", []string{"127.0.0.2"})
 	q := g.beginChat("b", chatModel) // the line before it was taken
 	ask := func() {
@@ -504,6 +503,7 @@ func TestNoRequestGoesToAnAddressThatWasReplaced(t *testing.T) {
 	if rest, err := io.ReadAll(open); err != nil || string(rest) != "\ndata: two\n\n"+allDone {
 		t.Errorf("the rest of the open answer: %q, %v", rest, err)
 	}
+	g.next("answered")
 	for range 3 {
 		ask()
 	}
