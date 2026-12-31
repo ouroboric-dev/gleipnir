@@ -1,12 +1,13 @@
-// Command ygg-gateway is the gateway of Claude Code (change credential-gateway-claude-code). It runs outside the
-// sandbox, holds the token and checks what a session sends. It uses the standard library only: its source is what
+// Command ygg-gateway is the gateway of one endpoint, where a run's models are served (changes
+// credential-gateway-claude-code and model-endpoints). It runs outside the sandbox, holds the endpoint's credential and
+// checks what a session sends. It uses the standard library only: its source is what
 // the image is built from.
 //
 //	ygg-gateway -network <the run's internal network, such as 10.89.3.0/24> -port <port> -lists <the lists file>
 //
-// It is fed over standard input and answers over standard output, one JSON object a line (feed.go). The token comes
-// there and nowhere else. A request of a live session whose body is on the lists goes to the provider with the token
-// (pass.go). The provider's name and port are fixed.
+// It is fed over standard input and answers over standard output, one JSON object a line (feed.go). The first
+// line names the endpoint and holds its credential (endpoint.go), which comes there and nowhere else. A request of a
+// live session whose body is on the lists goes to the endpoint with the credential (pass.go).
 package main
 
 import (
@@ -26,9 +27,12 @@ const (
 	badArguments = "the arguments are wrong: they are -network, an IPv4 network, -port and -lists"
 	badLists     = "the lists cannot be loaded"
 	openMemory   = "its memory cannot be closed to other processes"
-	badFirst     = "the first line is not the token"
-	badToken     = "credentials.claude is not a token: it needs at least 20 printable ASCII characters and no space"
-	secondToken  = "a second token"
+	badFirst     = "the first line is not an endpoint"
+	badToken     = "the endpoint's credential is not one: it needs at least 20 printable ASCII characters and no space"
+	badAddress   = "the endpoint's address is not in its one form"
+	knownAddress = "an address for an endpoint that the program knows"
+	plainAddress = "an address without https, for a credential or in a strict run"
+	secondFirst  = "a second endpoint"
 	badLine      = "a line that is not one of the protocol's"
 	usedAgain    = "a placeholder that was used"
 	liveAgain    = "a session that is there already"
@@ -41,16 +45,10 @@ const (
 // silence is how long the program waits for a line before it ends.
 const silence = 8 * time.Second
 
-// The provider. No flag, variable or line changes its name or its port.
-const (
-	providerName = "api.anthropic.com"
-	providerPort = "443"
-)
-
 // These are empty in every build of the image. A test sets them at link time (-X main.silenceOverride=700ms), and no
-// flag, variable or line can. The times can only be made shorter. A stand-in takes the provider's place with another
-// port and an authority of its own, a certificate in base64.
-var silenceOverride, bodyOverride, checkOverride, headerOverride, portOverride, authorityOverride string
+// flag, variable or line can. The times can only be made shorter. A stand-in takes the place of a known
+// endpoint with another port, and of any with an authority of its own, a certificate in base64, or with another socket.
+var silenceOverride, bodyOverride, checkOverride, headerOverride, portOverride, authorityOverride, socketOverride string
 
 func shorten(override string, d time.Duration) time.Duration {
 	if o, err := time.ParseDuration(override); err == nil && o > 0 && o < d {

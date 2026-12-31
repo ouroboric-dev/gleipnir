@@ -366,10 +366,12 @@ Two things are written for `pi` alone and a second adapter that needs them shoul
 
 ## Gateway
 
-The gateway of Claude Code (change credential-gateway-claude-code) holds the token outside the sandbox and checks what a
-session sends. The folder `gateway/` is guarded. It holds `lists/claude-code.json`, the program in `program/` (the
-standard library only, so that the image is built from its source) and the package that starts it, which shares no code
-with the program. The program passes the requests of a live session to the provider, and nothing else.
+The gateway (changes credential-gateway-claude-code and model-endpoints) holds the credential of one endpoint outside
+the sandbox and checks what a session sends. An endpoint is where models are served. Today only sessions of Claude Code
+pass: a request to any other endpoint is refused with 403 until the path of `openai` is there. The folder `gateway/` is
+guarded. It holds `lists/claude-code.json`, the program in `program/` (the standard library only, so that the image is
+built from its source) and the package that starts it, which shares no code with the program. The program passes the
+requests of a live session to its endpoint, and nothing else.
 
 - **The lists** say, for each path (`/v1/messages` and `/v1/messages/count_tokens`), the query, the request headers, the
   values of `anthropic-beta`, the fields and types by place and the places of free data. They also hold the full name of
@@ -389,25 +391,33 @@ with the program. The program passes the requests of a live session to the provi
   can name no other place.
 - **The ways out** are refused whatever the lists say, and lists that hold one do not load: a tool with a type other
   than none or `custom`, the fields `container` and `mcp_servers`, and a `source` of the type `url` or `file`.
-- **Feeding.** The program is started as `ygg-gateway -network <the run's internal network> -port <port>`, and reads
-  one JSON object a line from standard input, each with one key: `token` (the first line, once), `addresses` (IPv4),
-  `begin` (`placeholder`, `name`, `models`), `end` (`name`) and `beat`. It writes `{"ready":{}}`,
-  `{"begun":{"name":...}}` once a request with the placeholder of that `begin` is accepted, so who sends a `begin`
-  waits for it before the session starts, and `{"ended":{"name":...}}`. A token has at least 20 printable ASCII
-  characters and no space; a placeholder 22 to 256 characters of base64url, and it is taken once. A line that is none
-  of these, or breaks one of these rules, ends the program. It gives a reason of its own on standard error and quotes
-  nothing of the line.
-- **Listening.** At the first beat after the token and the addresses it listens on the machine's one address in the
+- **Feeding.** The program is started as `ygg-gateway -network <the run's internal network> -port <port>`, and reads one
+  JSON object a line from standard input, each with one key: `endpoint` (the first line, once), `addresses` (IPv4),
+  `begin` (`placeholder`, `name`, `program`, `models`), `end` (`name`) and `beat`. `program` is `claude-code` at
+  `claude`, and `opencode` or `pi` at the others. It writes `{"ready":{}}`, `{"begun":{"name":...}}` once a request with
+  the placeholder of that `begin` is accepted, so who sends a `begin` waits for it before the session starts, and
+  `{"ended":{"name":...}}`. A credential has at least 20 printable ASCII characters and no space; a placeholder 22 to
+  256 characters of base64url, and it is taken once. A line that is none of these, or breaks one of these rules, ends
+  the program. It gives a reason of its own on standard error and quotes nothing of the line.
+- **The endpoint** has a `kind`, a `credential` (`null` says that there is none) and `strict`, whether the run is; a
+  line that leaves one out is refused. The kinds `claude` and `openrouter` need a credential and take no address: the
+  program has their two addresses, on port 443. The kind `own` has either `address` (`scheme`, `name`, `port`, `path`)
+  or `socket` (`path`), which says that the endpoint is reached through the socket at `/endpoint.sock`, over http, with
+  `localhost` as its host; it then takes no `addresses`. An address is taken in the one form that Gungnir gives a `url`:
+  a name in lower case with no dot at its end, or an IPv4 address in full, and a path with no slash at its end. The name
+  of a known endpoint is refused, at any port. An `http` address is refused with a credential, and in a strict run.
+- **Listening.** At the first beat after the endpoint and its addresses it listens on the machine's one address in the
   network, and closes a connection from outside it with no answer. So a gateway that is started again takes the live
   sessions before it says `ready`. A request without the placeholder of a live session, as `Bearer` in
   `authorization`, gets 401 before any of its body is read. The comparison takes constant time. `end` cuts the
   session's open requests. Go's server answers some malformed requests itself (400, 417, 431, 501, 505) with fixed
   texts, before the placeholder is looked at, and closes the connection.
 - **Passing.** It passes `POST /v1/messages` and `POST /v1/messages/count_tokens` with the query `beta=true`, when the
-  check takes the body. The request to the provider has the token, the body's bytes, the headers of the list,
-  `content-type: application/json` of the gateway's own and the `oauth-` value of `anthropic-beta`. The answer's
-  status, headers and body go back as they come; no redirect is followed. It dials only the addresses that were given,
-  on port 443, takes a certificate of `api.anthropic.com` alone, and uses no proxy.
+  check takes the body. The request to the provider has the endpoint's credential, or no `authorization` when there is
+  none, the body's bytes, the headers of the list, `content-type: application/json` of the gateway's own and the
+  `oauth-` value of `anthropic-beta`. The answer's status, headers and body go back as they come; no redirect is
+  followed. It dials only the socket, or the addresses that were given on the endpoint's port. Over https it takes a
+  certificate of the endpoint's name alone, which nothing switches off. It looks up no name and uses no proxy.
 - **Refusals** have the provider's form of an error and a text that begins with `ygg-gateway refused`: 401 for the
   placeholder, 403 for a method, path, query, upgrade, encoding or what the check finds, 400 for a body that is not
   such JSON, 408 for a body that takes more than 60 seconds, 413 for a body over 32 MiB or a check over 30 seconds,

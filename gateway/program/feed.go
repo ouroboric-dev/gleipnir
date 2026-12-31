@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/netip"
+	"slices"
 	"strings"
 	"time"
 )
@@ -13,9 +14,9 @@ import (
 // maxLine is the longest line of the input. The longest that ygg writes is far below it.
 const maxLine = 1 << 20
 
-// feed reads the lines, each an object with one key that says what it is: token, addresses, begin, end or beat. It
-// returns the exit code and the reason when the program has to end. The program listens once it has the token and
-// addresses and a beat comes, so a gateway that was started again takes the live sessions before it says ready.
+// feed reads the lines, each an object with one key that says what it is: endpoint, addresses, begin, end or beat.
+// It returns the exit code and the reason when the program has to end. The program listens once it has the endpoint
+// and its addresses and a beat comes, so a gateway that was started again takes the live sessions before it says ready.
 func (g *gateway) feed(in io.Reader, window time.Duration) (int, string) {
 	// The watch runs by itself, so that the program ends also while a write to standard output waits.
 	quiet := time.AfterFunc(window, func() { end(1, silent) })
@@ -28,7 +29,7 @@ func (g *gateway) feed(in io.Reader, window time.Duration) (int, string) {
 		}
 	}
 	switch err := lines.Err(); {
-	case errors.Is(err, bufio.ErrTooLong) && g.token == "":
+	case errors.Is(err, bufio.ErrTooLong) && g.endpoint == nil:
 		return 1, badFirst
 	case errors.Is(err, bufio.ErrTooLong):
 		return 1, badLine
@@ -47,20 +48,19 @@ func (g *gateway) line(line []byte) string {
 		for key, value = range m {
 		}
 	}
-	if g.token == "" {
-		if key != "token" {
+	if g.endpoint == nil {
+		if key != "endpoint" {
 			return badFirst
 		}
-		token, ok := value.(string)
-		if !ok || !isToken(token) {
-			return badToken
+		e, reason := readEndpoint(value)
+		if reason == "" {
+			g.endpoint, g.transport = e, e.transport(g)
 		}
-		g.token = token
-		return ""
+		return reason
 	}
 	switch key {
-	case "token":
-		return secondToken
+	case "endpoint":
+		return secondFirst
 	case "beat":
 		if value != true {
 			return badLine
@@ -113,7 +113,7 @@ func texts(v any, ok func(string) bool) ([]string, bool) {
 
 func (g *gateway) setAddresses(v any) string {
 	list, ok := texts(v, func(s string) bool { a, err := netip.ParseAddr(s); return err == nil && a.Is4() })
-	if !ok {
+	if !ok || g.endpoint.socket { // which is the only way of an endpoint that has one
 		return badLine
 	}
 	addresses := make([]netip.Addr, len(list))
@@ -125,17 +125,18 @@ func (g *gateway) setAddresses(v any) string {
 }
 
 func (g *gateway) begin(v any) string {
-	m, err := keyed(v, "begin", "placeholder", "name", "models")
+	m, err := keyed(v, "begin", "placeholder", "name", "program", "models")
 	if err != nil {
 		return badLine
 	}
 	placeholder, ok1 := m["placeholder"].(string)
 	name, ok2 := m["name"].(string)
+	program, _ := m["program"].(string)
 	models, ok3 := texts(m["models"], isName)
-	if !ok1 || !ok2 || !ok3 || !isPlaceholder(placeholder) || !isName(name) {
+	if !ok1 || !ok2 || !ok3 || !slices.Contains(programs[g.endpoint.kind], program) || !isPlaceholder(placeholder) || !isName(name) {
 		return badLine
 	}
-	return g.beginSession(name, placeholder, models)
+	return g.beginSession(name, placeholder, program, models)
 }
 
 // report writes one line of the output.

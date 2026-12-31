@@ -12,7 +12,7 @@ const (
 	askTime  = 15 * time.Second // for its answer: ygg waits 20 seconds for "ended" at most
 )
 
-// confirmation is one request of the gateway's own, which asks whether the token itself is rejected (R12).
+// confirmation is one request of the gateway's own, which asks whether the credential itself is rejected (R12).
 type confirmation struct {
 	at   time.Time
 	done chan struct{}
@@ -44,7 +44,7 @@ func (g *gateway) askProvider(c *confirmation, model string) {
 	if err != nil {
 		return
 	}
-	req, err := g.request(ctx, pathCount, body)
+	req, err := g.request(ctx, pathCount+"?beta=true", body)
 	if err != nil {
 		return
 	}

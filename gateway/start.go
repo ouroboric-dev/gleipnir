@@ -35,9 +35,12 @@ var reasons = map[string]bool{
 	"the arguments are wrong: they are -network, an IPv4 network, -port and -lists": true,
 	"the lists cannot be loaded":                     true,
 	"its memory cannot be closed to other processes": true,
-	"the first line is not the token":                true,
-	"credentials.claude is not a token: it needs at least 20 printable ASCII characters and no space": true,
-	"a second token": true,
+	"the first line is not an endpoint":              true,
+	"the endpoint's credential is not one: it needs at least 20 printable ASCII characters and no space": true,
+	"the endpoint's address is not in its one form":                                                      true,
+	"an address for an endpoint that the program knows":                                                  true,
+	"an address without https, for a credential or in a strict run":                                      true,
+	"a second endpoint":                             true,
 	"a line that is not one of the protocol's":      true,
 	"a placeholder that was used":                   true,
 	"a session that is there already":               true,
@@ -71,7 +74,7 @@ func (s Spec) check() error {
 	return nil
 }
 
-// arguments is the whole command of the start. The token, the placeholders and the provider's addresses are not in it:
+// arguments is the whole command of the start. The credential, the placeholders and the endpoint's addresses are not in it:
 // they go to the program on its standard input.
 func arguments(name, image, subnet string, s Spec) []string {
 	network := s.Network + ":alias=" + s.Name
