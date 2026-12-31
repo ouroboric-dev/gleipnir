@@ -31,8 +31,8 @@ const (
 type gateway struct {
 	network   netip.Prefix
 	port      uint16
-	lists     *Lists
-	endpoint  *endpoint // set by the first line, before the program listens, as is the way to it
+	lists     map[string]*Lists // by the kind of the endpoint and the program
+	endpoint  *endpoint         // set by the first line, before the program listens, as is the way to it
 	transport *http.Transport
 	listening bool // of the reader of the input alone
 
@@ -64,8 +64,12 @@ type session struct {
 	last     *answer
 }
 
-func newGateway(network netip.Prefix, port uint16, lists *Lists, out io.Writer) *gateway {
-	return &gateway{network: network, port: port, lists: lists, out: out, live: map[string]*session{}, used: map[[sha256.Size]byte]bool{}}
+func newGateway(network netip.Prefix, port uint16, lists []*Lists, out io.Writer) *gateway {
+	g := &gateway{network: network, port: port, lists: map[string]*Lists{}, out: out, live: map[string]*session{}, used: map[[sha256.Size]byte]bool{}}
+	for _, l := range lists {
+		g.lists[l.kind+" "+l.program] = l
+	}
+	return g
 }
 
 // beginSession adds a session. A placeholder serves one try of one session, so none is taken twice. It says "begun"
@@ -280,12 +284,19 @@ func (g *gateway) server() *http.Server {
 	}
 }
 
-// refuse answers in the provider's form of an error, and closes the connection.
-func refuse(w http.ResponseWriter, status int, message string) {
+// listsOf returns the lists of a program at the gateway's endpoint, or nil when there are none.
+func (g *gateway) listsOf(program string) *Lists { return g.lists[g.endpoint.kind+" "+program] }
+
+// refuse answers in the form of an error that the endpoint's protocol has, and closes the connection.
+func (g *gateway) refuse(w http.ResponseWriter, status int, message string) {
 	kind := map[int]string{400: "invalid_request_error", 401: "authentication_error", 403: "permission_error",
 		408: "timeout_error", 413: "request_too_large", 503: "overloaded_error"}[status]
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Connection", "close")
 	w.WriteHeader(status)
-	json.NewEncoder(w).Encode(map[string]any{"type": "error", "error": map[string]string{"type": kind, "message": message}})
+	body := map[string]any{"error": map[string]any{"message": message, "type": kind, "param": nil, "code": nil}}
+	if g.endpoint.kind == kindClaude {
+		body = map[string]any{"type": "error", "error": map[string]string{"type": kind, "message": message}}
+	}
+	json.NewEncoder(w).Encode(body)
 }

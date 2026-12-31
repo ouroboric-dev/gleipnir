@@ -24,25 +24,24 @@ const (
 	aModel    = "a model"
 	aValue    = "a value at"
 	aString   = "(a string)" // the lists' word for a place whose value may be a string
+	aNull     = "(null)"     // for one that may be null where it also holds a list or an object
 	noType    = "(no type)"  // and for a block that has no type
 	maxNested = 128          // the recorded places go 8 deep; a tool's input and schema add their own
 	// maxMembers is the most members of an object outside free data. An object of the recording has at most a dozen.
 	maxMembers = 64
 )
 
-var roles = []string{"user", "assistant", "system"}
-
 // Refusal says why a body does not pass.
 type Refusal struct {
-	Status  int    // 400 for a body that is not such JSON, else 403
-	Kind    string // what was refused
-	Name    string // which: it may come from the session, so it is quoted wherever it is shown
-	Note    string // what the gateway adds from its own knowledge, shown whole
-	Version string // the version of the lists
+	Status int    // 400 for a body that is not such JSON, else 403
+	Kind   string // what was refused
+	Name   string // which: it may come from the session, so it is quoted wherever it is shown
+	Note   string // what the gateway adds from its own knowledge, shown whole
+	Lists  string // which lists refused
 }
 
 func (r *Refusal) Error() string {
-	return fmt.Sprintf("ygg-gateway refused %s: %s (lists for Claude Code %s)", r.Kind, strconv.Quote(r.Name)+r.Note, r.Version)
+	return fmt.Sprintf("ygg-gateway refused %s: %s (lists for %s)", r.Kind, strconv.Quote(r.Name)+r.Note, r.Lists)
 }
 
 // Check says whether the body of a request to path may pass, for a session that may ask for models. beta holds the
@@ -57,22 +56,28 @@ func (r *Refusal) Error() string {
 // the body is refused for the field or the type.
 // The check ends when ctx does, and the body is then refused: who calls it gives it the time that a check may take.
 func (l *Lists) Check(ctx context.Context, path string, beta, models []string, body []byte) *Refusal {
-	refusal := func(status int, kind, name string) *Refusal {
-		return &Refusal{Status: status, Kind: kind, Name: name, Version: l.version}
-	}
-	late := func() *Refusal { return refusal(413, tooSlow, "the body") }
 	p := l.paths[path]
 	if p == nil {
-		return refusal(403, aPath, path)
+		return l.refusal(403, aPath, path)
 	}
 	for _, line := range beta {
 		for _, v := range strings.Split(line, ",") {
 			// Of space and tab alone, as a header is: the value goes on as it came.
 			if v = strings.Trim(v, " \t"); v != "" && !p.beta[v] {
-				return refusal(403, aBeta, v)
+				return l.refusal(403, aBeta, v)
 			}
 		}
 	}
+	return l.checkBody(ctx, path, models, body)
+}
+
+func (l *Lists) refusal(status int, kind, name string) *Refusal {
+	return &Refusal{Status: status, Kind: kind, Name: name, Lists: l.title()}
+}
+
+func (l *Lists) checkBody(ctx context.Context, path string, models []string, body []byte) *Refusal {
+	refusal := l.refusal
+	late := func() *Refusal { return refusal(413, tooSlow, "the body") }
 	switch {
 	case !utf8.Valid(body):
 		return refusal(400, notJSON, "bytes that are not UTF-8")
@@ -84,7 +89,7 @@ func (l *Lists) Check(ctx context.Context, path string, beta, models []string, b
 	if ctx.Err() != nil {
 		return late()
 	}
-	w := &walker{ctx: ctx, p: p, b: body, models: models}
+	w := &walker{ctx: ctx, l: l, p: l.paths[path], b: body, models: models}
 	at := w.space(0)
 	if body[at] != '{' {
 		return refusal(400, notJSON, "not an object")
@@ -98,7 +103,7 @@ func (l *Lists) Check(ctx context.Context, path string, beta, models []string, b
 	case w.out != "":
 		return refusal(403, wayOut, w.out)
 	case w.first != nil:
-		w.first.Version = l.version
+		w.first.Lists = l.title()
 		return w.first
 	case !w.model:
 		return refusal(403, aModel, "no model")
@@ -146,6 +151,7 @@ func stringEnd(b []byte, i int) int {
 type walker struct {
 	ctx    context.Context
 	steps  int // the things read, to look at ctx from time to time
+	l      *Lists
 	p      *pathLists
 	b      []byte
 	models []string
@@ -290,7 +296,8 @@ func (w *walker) typed(place string, i int) (string, bool) {
 	known := w.p.types[place]
 	if i < 0 {
 		last := place[strings.LastIndexByte(place, '.')+1:]
-		needs := len(known) > 0 || last == "tools[]" || last == "system[]" || last == "content[]" || last == "source"
+		needs := len(known) > 0 || last == "tools[]" || last == "system[]" || last == "content[]" || last == "source" ||
+			last == "tool_calls[]" || last == "reasoning_details[]"
 		if needs && !known[noType] {
 			w.refuse(missing, place)
 		}
@@ -347,7 +354,7 @@ func (w *walker) field(place, at string, m member) {
 		w.model = true
 		return
 	case place == "messages[]" && m.key == "role":
-		if role, ok := w.text(m.at); !ok || !slices.Contains(roles, role) {
+		if role, ok := w.text(m.at); !ok || !w.l.roles[role] {
 			w.refuse(aValue, p+" = "+role)
 		}
 	case place == "" && m.key == "stream":
@@ -379,6 +386,10 @@ func (w *walker) value(i int, p string) {
 				w.object(i, p+"[]")
 			case '[':
 				w.refuse(aValue, p+" (a list in a list)")
+			case '"':
+				if !w.p.types[p+"[]"][aString] {
+					w.refuse(aValue, p+" (an element that is no object)")
+				}
 			default:
 				w.refuse(aValue, p+" (an element that is no object)")
 			}
@@ -391,7 +402,7 @@ func (w *walker) value(i int, p string) {
 			w.refuse(aValue, p+" (a string)")
 		}
 	default:
-		if list || object {
+		if (list || object) && !(w.b[i] == 'n' && w.p.types[p][aNull]) {
 			w.refuse(aValue, p+" (no list and no object)")
 		}
 	}
