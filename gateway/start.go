@@ -69,7 +69,7 @@ type Spec struct {
 	Port     int
 	Sessions int    // how many sessions can be live at once: it sets the limit on memory
 	Address  string // empty, or the address on Network that an earlier gateway of this run had
-	Socket   string // empty, or the path of the socket that leads to a server on this machine
+	Socket   string // empty, or the path of the socket of a relay of this run (Odin's internal/relay)
 }
 
 var plainName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*$`)
@@ -84,14 +84,20 @@ func (s Spec) check() error {
 		return fmt.Errorf("the gateway needs a port and at least one session, not port %d and %d sessions", s.Port, s.Sessions)
 	}
 	if s.Socket != "" {
-		return checkSocket(s.Socket)
+		return checkSocket(s.Socket, s.Run)
 	}
 	return nil
 }
 
-// checkSocket refuses anything but a socket in a private folder of this user, on a path that no other user can change.
+// checkSocket refuses anything but the socket of a relay of run, in a private folder of this user, on a path that no
+// other user can change. The names of the folder and the socket belong together with those that Odin's internal/relay
+// makes: change both.
 // So what is there when the engine mounts it, after this check, is what was checked. No message holds the path.
-func checkSocket(path string) error {
+func checkSocket(path, run string) error {
+	relay := regexp.MustCompile("^ygg-relay-" + regexp.QuoteMeta(run) + "-[0-9a-f]{8}$")
+	if filepath.Base(path) != "socket" || !relay.MatchString(filepath.Base(filepath.Dir(path))) {
+		return errors.New("the gateway's socket is not one that a relay of its run made")
+	}
 	// A comma or a quote would give the engine's option --mount more than one path.
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path || strings.ContainsFunc(path, func(r rune) bool { return r == ',' || r == '"' || unicode.IsControl(r) }) {
 		return errors.New("the gateway's socket needs a clean, absolute path with no comma, quote or control character")
