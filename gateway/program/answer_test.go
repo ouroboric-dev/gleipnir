@@ -287,6 +287,65 @@ func TestAStreamIsHeldBackByTheCredentialAlone(t *testing.T) {
 	}
 }
 
+// No sign of the credential passes, also when each comes in an event of its own, and when texts take turns.
+func TestNoSignOfTheCredentialPasses(t *testing.T) {
+	made := "made-up-" + rand.Text()
+	content := func(i int, s string) string { return chunk(`{"content":` + quoted(s) + `}`) }
+	call := func(n int, s string) string {
+		return `{"index":` + strconv.Itoa(n) + `,"function":{"arguments":` + quoted(s) + `}}`
+	}
+	x := strings.Repeat("x", len(made))
+	for what, each := range map[string]func(i int, s string) string{
+		"a text": content,
+		"a text with its role and a type": func(i int, s string) string {
+			return chunk(`{"role":"assistant","type":"text","id":"m","format":"f","content":` + quoted(s) + `}`)
+		},
+		"a call, and another one in the same event": func(i int, s string) string {
+			return chunk(`{"tool_calls":[` + call(0, s) + `,` + call(1, "y") + `]}`)
+		},
+		"two calls that change places": func(i int, s string) string {
+			calls := []string{call(0, s), call(1, "y")}
+			return chunk(`{"tool_calls":[` + calls[i%2] + `,` + calls[1-i%2] + `]}`)
+		},
+		"a comment after each": func(i int, s string) string { return content(i, s) + ": wait\n\n" },
+	} {
+		e := &events{secret: made}
+		var out strings.Builder
+		found := false
+		for i, sign := range strings.Split(x+made, "") {
+			for _, raw := range e.split([]byte(each(i, sign))) {
+				pass, ok := e.take(raw)
+				found = found || !ok
+				out.Write(pass)
+			}
+			if found {
+				if i != len(x+made)-1 {
+					t.Errorf("%s: found after %d signs", what, i+1)
+				}
+				break
+			}
+		}
+		if !found {
+			t.Errorf("%s: the credential is not found", what)
+		}
+		// Control: the text before it did pass, but for its last sign, which waits for the event that is cut.
+		texts := map[string]string{}
+		for _, raw := range (&events{}).split([]byte(out.String())) {
+			v, _ := readObject([]byte(data(raw)))
+			textsOf(v, "", texts)
+		}
+		passed := ""
+		for place, text := range texts {
+			if strings.HasSuffix(place, ".content") || strings.Contains(place, "#0.function") {
+				passed += text
+			}
+		}
+		if passed != x[1:] {
+			t.Errorf("%s: %q passed, want %q", what, passed, x[1:])
+		}
+	}
+}
+
 // Comments and pings show that a silent model lives, so they pass while a text waits.
 func TestSignsOfLifePassAtOnce(t *testing.T) {
 	made := "made-up-" + rand.Text()
