@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/ouroboric-dev/gungnir"
+	"github.com/ouroboric-dev/gungnir/agent"
 )
 
 // silent is a tool that prints the lines given, each after its pause, then waits for its end: a stand-in model server
@@ -116,5 +117,15 @@ func TestANegativeInactivityIsRefused(t *testing.T) {
 	_, err := New(gpt, Config{Privacy: "standard", Inactivity: dur(-time.Second)})
 	if err == nil {
 		t.Fatal("a negative inactivity time was accepted")
+	}
+}
+
+func TestTheInactivityOfTheSettingsReachesTheSession(t *testing.T) {
+	a, err := Spec().Make(agent.Settings{Inactivity: "90s"}, gpt, agent.Env{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := a.(*Agent).inactivity(); got != 90*time.Second {
+		t.Errorf("inactivity = %v, want 90s", got)
 	}
 }

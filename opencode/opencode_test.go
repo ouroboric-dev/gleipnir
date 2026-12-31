@@ -469,3 +469,29 @@ func TestImagesAreAttachedOrTheSessionIsRefused(t *testing.T) {
 		})
 	}
 }
+
+// A listed OPENCODE_CONFIG_CONTENT would take the place of the adapter's configuration, with the address in it.
+func TestTheAllowlistReachesOpenCodeExceptWhatTheAdapterOwns(t *testing.T) {
+	host := map[string]string{"A_MADE_UP_NAME": "of-the-host", "EMPTY": ""}
+	a := agentAt(t, gpt, agent.Env{Getenv: func(k string) string { return host[k] }})
+	tk := task(&fake{}, t)
+	tk.EnvAllowlist = []string{"A_MADE_UP_NAME", "EMPTY", "NOT_SET"}
+	cmd, err := newDriver(a, tk).Command(tk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cmd.Env["A_MADE_UP_NAME"] != "of-the-host" {
+		t.Errorf("A_MADE_UP_NAME = %q, want the host's value", cmd.Env["A_MADE_UP_NAME"])
+	}
+	for _, k := range []string{"EMPTY", "NOT_SET"} {
+		if _, has := cmd.Env[k]; has {
+			t.Errorf("%s is in the environment though the host has no value for it", k)
+		}
+	}
+	for _, k := range []string{"OPENCODE_CONFIG_CONTENT", "OPENCODE_ANYTHING", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"} {
+		tk.EnvAllowlist = []string{k}
+		if _, err := newDriver(a, tk).Command(tk); err == nil || !strings.HasPrefix(err.Error(), "opencode: "+k) {
+			t.Errorf("allowlist %s: error = %v, want a refusal that names it", k, err)
+		}
+	}
+}

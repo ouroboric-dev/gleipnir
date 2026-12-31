@@ -157,9 +157,6 @@ func TestOneEffort(t *testing.T) {
 			if c.effort != "" {
 				place.Efforts = []string{c.effort}
 			}
-			if c.effort != "" {
-				place.Efforts = []string{c.effort}
-			}
 			_, conf := sessionAt(t, place, "standard")
 			m := conf.Provider["endpoint"].Models[c.model]
 			if len(m.Options)+len(c.want) > 0 && !reflect.DeepEqual(m.Options, c.want) {
