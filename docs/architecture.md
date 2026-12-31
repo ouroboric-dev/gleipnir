@@ -474,10 +474,11 @@ nothing else.
   and else the word that the server gets) asks for one, once the endpoint has its addresses. At `claude` it counts the
   tokens of one word. At `openai` it is one word and one tool, with an answer of at most one token, or of 16 at
   `openrouter`, where some models take no less, and with the strict settings in a strict run. It may take five minutes
-  in all; a 429 and a 503 are tried again after five seconds each. They go one after the other. The answer `small` holds
-  the three words, `passed`, the `status` when one came, and `error`, `size` and `spent` as above, the last as the sum
-  of the tries. `signed_reasoning` says that the answer held some that the program would not send back. It passed when a
-  200 came with one whole answer and no error in it.
+  in all; a 429 and a 503 are tried again after five seconds each, and count when no later try gets a status. They go
+  one after the other. The answer `small` holds the three words, `passed`, the `status` when one came, and `error`,
+  `size` and `spent` as above, the last as the sum of the tries, or null when the last try may have cost something and
+  did not say it. `signed_reasoning` says that the answer held some that the program would not send back. It passed when
+  a 200 came with one whole answer and no error in it.
 - **A rejected credential.** At a 401 to a session the program sends the small request itself, with that session's model
   and no effort: at most once a minute, with one try and 15 seconds. A 401 to that request, and nothing else, makes it
   say `rejected`. No other act of a session causes one. At `openai` it can cost some tokens, so a `small` with

@@ -47,11 +47,15 @@ func (g *gateway) askSmall(v any) string {
 		defer g.asking.Unlock()
 		ctx, cancel := context.WithTimeout(context.Background(), shorten(smallOverride, smallTime))
 		defer cancel()
-		all := &spent{}
+		all, last := &spent{}, small{}
 		for {
 			a := g.small(ctx, model, program, effort)
 			all.add(a.Spent)
+			if a.Spent != nil && a.Status < 400 && *a.Spent == (spent{}) {
+				all = &spent{} // the figures of the tries before are none of one that may have cost more
+			}
 			if a.Status == http.StatusTooManyRequests || a.Status == http.StatusServiceUnavailable {
+				last = a
 				select {
 				case <-time.After(shorten(againOverride, againAfter)):
 					if ctx.Err() == nil {
@@ -60,8 +64,10 @@ func (g *gateway) askSmall(v any) string {
 				case <-ctx.Done():
 				}
 			}
-			// The figures of an earlier try are none of a last one that may have cost more.
-			if a.Spent != nil && (a.Status >= 400 || *a.Spent != spent{}) {
+			if a.Status == 0 && last.Status != 0 {
+				a = last // the time cut this try, or the server is gone: what it said before is the reason
+			}
+			if a.Spent != nil {
 				a.Spent = all
 			}
 			g.report("small", a)
