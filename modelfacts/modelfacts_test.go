@@ -16,6 +16,10 @@ func TestTheMaker(t *testing.T) {
 		{"z-ai/glm-5.3-flash", Facts{}, true},
 		{"someone/deepseek-v4-tuned", Facts{}, true},
 		{"someone/claude-like-7b", Facts{}, true},
+		{"deepseek-ai/DeepSeek-V4", Facts{}, true},
+		// OpenRouter's "~" marks a name that moves on to newer models, not another maker.
+		{"~anthropic/claude-haiku-latest", claude, true},
+		{"~deepseek/deepseek-v4-flash-latest", deepSeek, true},
 		// With no "/", the start of the name says it, in capitals too.
 		{"deepseek-v4-pro", deepSeek, true},
 		{"DeepSeek-V4", deepSeek, true},
@@ -40,7 +44,11 @@ func TestWhereOpenCodeAddsAnEffort(t *testing.T) {
 		{"anthropic/claude-haiku-5.5", "", ""},
 		{"z-ai/glm-5.3-flash", "", ""},
 		// The edges of the conditions in OpenCode's source.
+		{"google/gemini-3-flash-preview", "reasoning.effort", ""},
 		{"gpt-5.2-codex", "reasoningEffort", "reasoning_effort"},
+		{"openai/gpt-5-nano", "reasoningEffort", "reasoning_effort"},
+		{"openai/gpt-5.2-chat", "reasoningEffort", "reasoning_effort"},
+		{"my-gpt-5", "reasoningEffort", "reasoning_effort"},
 		{"openai/gpt-5-chat", "", ""},
 		{"openai/gpt-5-pro", "", ""},
 		{"openai/gpt-5.2-pro", "reasoningEffort", "reasoning_effort"},
