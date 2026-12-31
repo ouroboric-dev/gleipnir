@@ -127,7 +127,7 @@ printf '%s' "$YGG_PI_SETTINGS" > "$dir/settings.json"
 PI_CODING_AGENT_DIR="$dir" PI_OFFLINE=1 exec pi "$@"
 `
 	const wantModels = `{"providers":{"endpoint":{"baseUrl":"http://ygg-gateway:8443","api":"openai-completions","apiKey":"made-up-placeholder","compat":{"supportsDeveloperRole":false,"supportsStore":false,"maxTokensField":"max_tokens","thinkingFormat":"openai","supportsReasoningEffort":false,"sendSessionAffinityHeaders":false},"models":[{"id":"qwen3.8-27b","name":"qwen3.8-27b","reasoning":true,"input":["text"],"contextWindow":102400,"maxTokens":32768}]}}}`
-	const wantSettings = `{"compaction":{"enabled":false},"retry":{"enabled":true,"maxRetries":3}}`
+	const wantSettings = `{"compaction":{"enabled":false},"retry":{"enabled":true,"maxRetries":3},"httpIdleTimeoutMs":0}`
 	flags := []string{"--mode", "json", "--no-session", "--no-context-files", "--no-extensions", "--no-skills", "--no-prompt-templates", "--no-mcp", "--no-approve",
 		"--model", "endpoint/qwen3.8-27b", "--thinking", "off", "--tools"}
 	a := ownAgent(t)
@@ -287,26 +287,19 @@ func TestInactivityDefaultsToFiveMinutes(t *testing.T) {
 	}
 }
 
-func TestSettingsCarryTheIdleTimeoutOfTheRole(t *testing.T) {
-	const base = `{"compaction":{"enabled":false},"retry":{"enabled":true,"maxRetries":3}`
-	for _, c := range []struct {
-		name       string
-		inactivity *time.Duration
-		want       string
-	}{
-		{"nil", nil, base + `}`},
-		{"zero", dur(0), base + `}`},
-		{"2m is raised to the default", dur(2 * time.Minute), base + `,"httpIdleTimeoutMs":300000}`},
-		{"30m", dur(30 * time.Minute), base + `,"httpIdleTimeoutMs":1800000}`},
-	} {
-		t.Run(c.name, func(t *testing.T) {
+// The adapter's guard alone ends a silent session. A limit of pi's own, also one of the same length, can end a request
+// first, and pi then sends it again.
+func TestPiHasNoLimitOfItsOwnForASilentServer(t *testing.T) {
+	const want = `{"compaction":{"enabled":false},"retry":{"enabled":true,"maxRetries":3},"httpIdleTimeoutMs":0}`
+	for name, inactivity := range map[string]*time.Duration{"nil": nil, "zero": dur(0), "2m": dur(2 * time.Minute), "30m": dur(30 * time.Minute)} {
+		t.Run(name, func(t *testing.T) {
 			tk := task(&fake{}, t)
-			cmd, err := newDriver(agentWith(t, c.inactivity), tk).Command(tk)
+			cmd, err := newDriver(agentWith(t, inactivity), tk).Command(tk)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := cmd.Env["YGG_PI_SETTINGS"]; got != c.want {
-				t.Errorf("settings.json = %s, want %s", got, c.want)
+			if got := cmd.Env["YGG_PI_SETTINGS"]; got != want {
+				t.Errorf("settings.json = %s, want %s", got, want)
 			}
 		})
 	}
