@@ -398,7 +398,9 @@ nothing else.
   back (`signed_reasoning`), and by place the headers, fields, types and free data. A type `(a string)` or `(null)` says
   that a place with a list or an object may hold one, and `(a string)` at a place that ends in `[]` says that it is a
   list of strings. The check is that of the lists of Claude Code, with one model for a session. Free data is the
-  `parameters` of a function, which must be an object, and the `arguments` of a call, which must be a string.
+  `parameters` of a function, which must be an object, and the `arguments` of a call, which must be a string. pi sends a
+  reasoning detail back as it came. So when a server puts a key of its own on one, the next request of pi has a field
+  that no list holds, and that request and each later one of the session are refused.
 - **The lists of openai** are made from the records alone. Those at `own` come from a `llama-server` and a stand-in.
   Those at `openrouter` are not there yet: they need the recording against OpenRouter itself, which costs. Until then a
   gateway for `openrouter` ends at its first line with "it has no lists for this kind of endpoint". The records are in
