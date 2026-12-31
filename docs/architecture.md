@@ -400,13 +400,14 @@ nothing else.
   list of strings. The check is that of the lists of Claude Code, with one model for a session. Free data is the
   `parameters` of a function and the `arguments` of a call.
 - **What no list opens there:** a field for other models or a route to them, `plugins`, a search of the web,
-  `extra_body` and the options of a provider; a tool that is not of the type `function`; a picture or a file that is not
-  `data:`; and a model's name that lets the provider choose (`openrouter/auto`, all of `openrouter/` at `openrouter`, a
-  preset) or that ends in `:online`, also when `begin` gave it. A name counts in any letter case and joint, such as
-  `webSearchOptions`. A name that the check goes by, such as `type` or `provider`, passes in its own spelling alone, and
-  a key that is there twice in two letter cases is a key twice. Two efforts that differ are refused wherever they are,
-  and an effort is a string. In a strict run a request to `openrouter` needs `provider` with `data_collection: "deny"`,
-  `zdr: true` and `allow_fallbacks: false`.
+  `extra_body` and the options of a provider; a tool that is not of the type `function`, under any name that ends in
+  `tools`; a picture or a file that is not `data:`, by an address or a path; and a model's name that lets the provider
+  choose (`openrouter/auto`, all of `openrouter/` at `openrouter`, a preset) or that ends in `:online`, also when
+  `begin` gave it. A name counts in any letter case and joint, such as `webSearchOptions`. These are words, so they hold
+  no name that nobody thought of: who reads new lists is the guard for those. A name that the check goes by, such as
+  `type` or `provider`, passes in its own spelling alone, and a key that is there twice in two letter cases is a key
+  twice. Two efforts that differ are refused wherever they are, and an effort is a string. In a strict run a request to
+  `openrouter` needs `provider` with `data_collection: "deny"`, `zdr: true` and `allow_fallbacks: false`.
 - **Feeding.** The program is started as `ygg-gateway -network <the run's internal network> -port <port>`, and reads one
   JSON object a line from standard input, each with one key: `endpoint` (the first line, once), `addresses` (IPv4),
   `begin` (`placeholder`, `name`, `program`, `models`; one model but at `claude`), `end` (`name`) and `beat`. `program`

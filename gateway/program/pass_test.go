@@ -253,6 +253,9 @@ func (g *program) rawRequest(request string) reply {
 	io.WriteString(c, request)
 	method, _, _ := strings.Cut(request, " ")
 	res, err := http.ReadResponse(c.r, &http.Request{Method: method})
+	if err == nil && res.StatusCode == http.StatusContinue {
+		res, err = http.ReadResponse(c.r, &http.Request{Method: method})
+	}
 	if err != nil {
 		return reply{err: err}
 	}

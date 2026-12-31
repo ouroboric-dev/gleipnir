@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"regexp"
@@ -149,13 +150,13 @@ func closedChatField(name string) string {
 	switch p {
 	case "route", "routes", "router", "routing", "preset", "presets":
 		return "a route to other models"
-	case "search", "enablesearch", "searchparameters", "container", "mcpservers":
+	case "container", "mcpservers":
 		return "what the provider runs"
 	case "extrabody", "provideroptions":
 		return "fields for the provider that nobody checks"
 	}
 	for _, part := range []struct{ holds, why string }{
-		{"model", "a name of another model"}, {"fallback", "a route to other models"}, {"plugin", "what the provider runs"}, {"websearch", "what the provider runs"},
+		{"model", "a name of another model"}, {"fallback", "a route to other models"}, {"plugin", "what the provider runs"}, {"search", "what the provider runs"},
 	} {
 		if strings.Contains(p, part.holds) && name != "model" {
 			return part.why
@@ -167,26 +168,27 @@ func closedChatField(name string) string {
 // closedChatType says why an object of the type value at place is a way out, whatever the lists say. The two words for a
 // string and for no type count too: a tool is an object, and says that it is a function.
 func closedChatType(place, value string) string {
-	switch last := place[strings.LastIndexByte(place, '.')+1:]; last {
-	case "tools", "tools[]", "tool_calls[]", "tool_choice":
-		plainly := value == aString || value == noType || value == aNull
-		if value != "function" && !(plainly && last[:5] != "tools") {
-			return "a tool that is no function"
-		}
+	last := place[strings.LastIndexByte(place, '.')+1:]
+	name := bare(strings.TrimSuffix(last, "[]"))
+	tools := strings.HasSuffix(name, "tools") || name == "functions" || name == "toolchoice" && strings.HasSuffix(last, "[]")
+	call := name == "toolcalls" || name == "toolchoice" // which can be a word, or an object with no type
+	switch {
+	case !tools && !call, value == "function", !tools && (value == aString || value == noType || value == aNull):
+		return ""
 	}
-	return ""
+	return "a tool that is no function"
 }
 
 // choosesModel says whether a provider reads the model's name as a choice of its own, or as a search of the web beside
 // the model. Every name under openrouter/ at OpenRouter is a router, or a model whose maker is not told.
 func choosesModel(kind, name string) bool {
-	name = strings.ToLower(name)
+	name = strings.TrimLeft(strings.ToLower(name), "~") // which marks a name that moves
 	return name == "auto" || name == "openrouter/auto" || strings.Contains(name, "@preset/") || strings.Contains(name+":", ":online:") ||
 		kind == kindOpenRouter && strings.HasPrefix(name, "openrouter/")
 }
 
 // linked finds the fields that hold a picture, a sound or a file, or the address of one.
-var linked = regexp.MustCompile(`((url|uri)s?|^(input)?(image|file|document|audio|video|picture|media)(s|data|ids?)?)$`)
+var linked = regexp.MustCompile(`((url|uri)s?|^(src|href|path|link|attachment)s?|^(input)?(image|file|document|audio|video|picture|media)(s|data|ids?)?)$`)
 
 // textFields are the fields of a part of a content whose string is a text, which may hold an address.
 var textFields = map[string]bool{"text": true, "refusal": true, "thinking": true, "signature": true}
@@ -233,9 +235,27 @@ func (w *walker) chatString(p string, i int) {
 	if !k.link && !k.media {
 		return
 	}
-	if text, _ := w.text(i); !strings.HasPrefix(text, "data:") && (k.link || strings.Contains(text, "://")) {
+	if text, _ := w.text(i); !strings.HasPrefix(text, "data:") && (k.link || strings.Contains(text, "://") || k.media && leads(p, text)) {
 		w.way("a picture or a file that is not data: at " + p)
 	}
+}
+
+// scheme is the start of an address, also one that has a slash less than it should.
+var scheme = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*:`)
+
+// leads says whether a string of a part that is no text is an address or a path. The name of a file may look like one,
+// and so may the bytes of a sound in base64, which can begin with a slash.
+func leads(p, text string) bool {
+	switch bare(p[strings.LastIndexByte(p, '.')+1:]) {
+	case "filename":
+		return false
+	case "data":
+		if _, err := base64.StdEncoding.DecodeString(text); err == nil {
+			return false
+		}
+	}
+	text = strings.TrimLeftFunc(text, func(r rune) bool { return r <= ' ' })
+	return scheme.MatchString(text) || strings.HasPrefix(text, "/") || strings.HasPrefix(text, `\`)
 }
 
 func (w *walker) chatKind(p string) chatPlaceKind {
