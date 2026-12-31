@@ -11,7 +11,6 @@
       "cost_estimated": true
     },
     "transcript_file": "review-1.jsonl",
-    "provider": "local",
     "cli_version": "1.10.0",
     "failure": "",
     "output": "The tool printed hello-from-tool.",

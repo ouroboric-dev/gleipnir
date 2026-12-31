@@ -395,7 +395,7 @@ func (d *driver) Finish(ctx context.Context, t gungnir.Task, stream []byte, exit
 	if p.last == nil {
 		return sessionErr(gungnir.FailureAgent, "the session ended without an assistant message (exit %d; stderr: %s)", exit, tail(stderr))
 	}
-	res := gungnir.Result{Status: gungnir.StatusFailed, Usage: used, Provider: d.a.provider(), CLIVersion: d.version, Output: strings.TrimSpace(p.answer)}
+	res := gungnir.Result{Status: gungnir.StatusFailed, Usage: used, CLIVersion: d.version, Output: strings.TrimSpace(p.answer)}
 	failed := func(kind gungnir.FailureKind, summary string) (gungnir.Result, error) {
 		res.Failure, res.Summary = kind, clip(summary)
 		return res, res.Validate()

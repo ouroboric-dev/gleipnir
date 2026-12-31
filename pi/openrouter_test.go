@@ -8,8 +8,6 @@ import (
 	"testing"
 
 	"github.com/ouroboric-dev/gungnir"
-	"github.com/ouroboric-dev/gungnir/agent"
-	"github.com/ouroboric-dev/gungnir/schema"
 )
 
 const orModel = "openrouter/openai/gpt-4o-mini"
@@ -193,16 +191,12 @@ func (a *Agent) driverUsage(t *testing.T, stream string) gungnir.Usage {
 	return newDriver(a, task(&fake{}, t)).Usage([]byte(stream))
 }
 
-func TestAnOpenRouterRunReportsItsProvider(t *testing.T) {
+func TestAnOpenRouterRunGetsTheKey(t *testing.T) {
 	f := &fake{stdout: orStream(t)}
 	tk := task(f, t)
 	tk.Model = orModel
-	r, err := orAgent(t, orConfig()).Run(context.Background(), tk)
-	if err != nil {
+	if _, err := orAgent(t, orConfig()).Run(context.Background(), tk); err != nil {
 		t.Fatal(err)
-	}
-	if r.Provider != "openrouter" {
-		t.Errorf("Provider = %q", r.Provider)
 	}
 	var env map[string]string
 	for _, c := range f.calls {
@@ -212,38 +206,5 @@ func TestAnOpenRouterRunReportsItsProvider(t *testing.T) {
 	}
 	if env[KeyVar] != orKey {
 		t.Error("the session did not get the key")
-	}
-}
-
-func TestHostsForAnOpenRouterRole(t *testing.T) {
-	s := Spec()
-	for _, r := range []schema.Role{{Agent: "pi", Model: orModel}, {Agent: "pi", Model: "openrouter/anthropic/claude-x"}} {
-		if got := s.Hosts(r); !slices.Equal(got, []string{"openrouter.ai"}) {
-			t.Errorf("Hosts(%v) = %v", r.Model, got)
-		}
-	}
-	// The registry's own answer for a local model is none.
-	if got := agent.Hosts(agent.Registry{s}, schema.Role{Agent: "pi", Model: "local/qwen"}); len(got) != 0 {
-		t.Errorf("Hosts of a local role = %v", got)
-	}
-}
-
-func TestAnOpenRouterRoleSetsNoLocal(t *testing.T) {
-	role := schema.Role{Agent: "pi", Model: orModel, Price: &schema.Price{Input: 1, Output: 2}}
-	g, err := Spec().New(role, agent.Env{Getenv: func(string) string { return orKey }})
-	if err != nil {
-		t.Fatal(err)
-	}
-	a := g.(*Agent)
-	if a.cfg.Local != nil || a.local {
-		t.Errorf("an OpenRouter role has Local = %+v, local = %v", a.cfg.Local, a.local)
-	}
-	if a.cfg.Price == nil || a.cfg.Price.Output != 2 {
-		t.Errorf("Price = %+v, want the role's", a.cfg.Price)
-	}
-	// A role with no price has none: pi's own cost is used.
-	g, err = Spec().New(schema.Role{Agent: "pi", Model: orModel}, agent.Env{Getenv: func(string) string { return orKey }})
-	if err != nil || g.(*Agent).cfg.Price != nil {
-		t.Errorf("New without a price = %v, %v", g, err)
 	}
 }

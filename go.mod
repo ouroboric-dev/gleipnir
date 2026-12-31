@@ -3,7 +3,7 @@ module github.com/ouroboric-dev/gleipnir
 go 1.26.0
 
 require (
-	github.com/ouroboric-dev/gungnir v0.0.0-20261225200403-2ef261b80911
+	github.com/ouroboric-dev/gungnir v0.1.1-0.20261231222855-0071f6f98bf1
 	go.yaml.in/yaml/v3 v3.0.5
 )
 

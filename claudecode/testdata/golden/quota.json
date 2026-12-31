@@ -11,7 +11,6 @@
       "cost_estimated": false
     },
     "transcript_file": "build-1.jsonl",
-    "provider": "anthropic",
     "cli_version": "2.1.284",
     "failure": "quota",
     "output": "Claude usage limit reached. Your limit will reset at 3pm.",

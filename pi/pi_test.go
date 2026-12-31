@@ -278,8 +278,8 @@ func TestTheVersionIsAskedOnceInTheSandbox(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r.CLIVersion != "1.10.0" || r.Provider != "local" {
-		t.Errorf("CLIVersion = %q, Provider = %q; want 1.10.0 and local", r.CLIVersion, r.Provider)
+	if r.CLIVersion != "1.10.0" {
+		t.Errorf("CLIVersion = %q; want 1.10.0", r.CLIVersion)
 	}
 	var probes int
 	for _, c := range f.calls {

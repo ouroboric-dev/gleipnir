@@ -27,8 +27,8 @@ The harness: agent adapters, the devcontainer sandbox driver, policies and the c
   whose tool never signals a start (`opencode` does not) is guarded on output alone. `session.ParseInactivity` reads a
   role's `inactivity` (30 seconds to 1 hour).
 - Lists the adapters in `adapters.All`, in the order `claude-code`, `opencode`, `pi`, `scripted`. Each entry is the adapter's
-  `Spec()`: its name, how to build it from a role, and what it is (paid, local, sandbox only, firewall hosts, the shape
-  of its `options:`). A new adapter is a new package with a spec and a driver, and one entry in the list.
+  `Spec()`: its name, the protocol it speaks, the program it runs, how to build it from its settings and one place
+  (`agent.Place`), whether it runs only in a sandbox, and the shape of its `options:`. It names no host and no price. A new adapter is a new package with a spec and a driver, and one entry in the list.
 - Guards a `claude-code` session against silence when its role sets `inactivity` (`Agent.Inactivity`). It is off
   unless the role sets it; a pointer to 0 or no value means no guard. The runner applies it, and holds it while a tool
   runs.
@@ -37,9 +37,7 @@ The harness: agent adapters, the devcontainer sandbox driver, policies and the c
   (`Task.Gateway`), beside the variables that the task allows, and the adapter reads no token. A task without a gateway
   is refused before anything starts. A task's list may name no variable that begins with `ANTHROPIC_` or `CLAUDE_`,
   not `OPENROUTER_API_KEY`, and no proxy variable (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` and `NO_PROXY`, in either
-  case). The adapter names no host for the firewall. It names what a role
-  reaches through the gateway (`Spec.Gateway`): `anthropic`, and the one full name of the role's model by the
-  gateway's lists, so a model that they lack is refused.
+  case). `gateway.Models` gives the full name of a role's model by the gateway's lists, and refuses one that they lack.
 - Reads the script of a `scripted` role from its `options.script`, the path of the script file.
 - The `opencode` adapter names a reasoning effort on every request of a role: `Config.Reasoning` is `low`,
   `medium` or `high`, and unset means `high`. `off` names none, so the model runs on its own default effort;
@@ -268,10 +266,11 @@ it found hard.
 
 ### The parts
 
-- The spec, `Spec()` of the package, returns a `gungnir/agent.Spec`: the adapter's name, `New` (builds the adapter from a
-  role and an `agent.Env`), `ReadsImages`, `Paid`, `RunsLocal`, `SandboxOnly`, `Hosts` (the firewall hosts a role needs),
-  `Doctor` (warnings, each `<what>: <message>`) and `Options` (the shape of the role's `options:`, nil when there are
-  none).
+- The spec, `Spec()` of the package, returns a `gungnir/agent.Spec`: the adapter's name, `API` (the protocol it
+  speaks, empty when it asks no model), `Program` (the name that the gateway's lists have for its program), `New` (builds
+  the adapter from `agent.Settings`, one `agent.Place` and an `agent.Env`; its error refuses a run before it starts),
+  `ReadsImages`, `SandboxOnly`, `Options` (the shape of the role's `options:`, nil when there are none), `Remarks` (what a
+  person should know of a place before a run) and `Doctor` (warnings on the machine, each `<what>: <message>`).
 - The driver implements `session.Driver`, four methods, for one session: `Command` (checks the task and builds the
   command, so a refused task leaves no transcript), `Observe` (reads one output line and returns a `session.Signal`
   with tokens, a turn, a turn-cap hit, and a tool's start and end), `Usage` (what a stream used so far, which may end mid
@@ -285,11 +284,10 @@ it found hard.
 ### The stand-in
 
 `gungnir/schema/schematest.Adapters` is what loaders and tests use when they cannot import `adapters`. It holds the
-adapter's name in `Names`, and its answers: `Known`, `Paid`, `RunsLocal`, `SandboxOnly` and `CheckOptions`. Change it in
+adapter's name in `Names`, and its answers: `Known`, `SandboxOnly` and `CheckOptions`. Change it in
 gungnir, in the same task as the adapter, and re-pin gungnir in gleipnir. `TestStandInMatchesTheRegistry` in `adapters`
-keeps the two equal: for each name in `All.Names()` (and one unknown name) and a table of roles, it asks both and fails
-on any difference. `pi`'s `Paid` is true for every model, as opencode's is, because `schema.PaidModel` already says false
-for a local one and the stand-in says true.
+keeps the two equal: for each name in `All.Names()` (and one unknown name) and a table of options, it asks both and fails
+on any difference.
 
 ### The goldens
 

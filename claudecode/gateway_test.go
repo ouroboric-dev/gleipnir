@@ -174,28 +174,8 @@ func TestTheTokenVariableIsRefused(t *testing.T) {
 	}
 }
 
-func TestTheModelsOfARole(t *testing.T) {
-	spec := Spec()
-	if got := spec.Hosts(schema.Role{Agent: "claude-code", Model: "sonnet"}); len(got) != 0 {
-		t.Errorf("Hosts = %v: the session reaches the gateway, and no host", got)
-	}
-	if spec.Gateway == nil {
-		t.Fatal("the adapter names no gateway")
-	}
-	for model, full := range map[string]string{"sonnet": "claude-sonnet-5-5", "opus": "claude-opus-5-5",
-		"claude-sonnet-5": "claude-sonnet-5", "claude-sonnet-5-5": "claude-sonnet-5-5", "claude-opus-5-5": "claude-opus-5-5"} {
-		need, err := gagent.Registry{spec}.Gateway(schema.Role{Agent: "claude-code", Model: model})
-		if err != nil || need == nil || need.Provider != "anthropic" || !slices.Equal(need.Models, []string{full}) {
-			t.Errorf("%s: %+v, %v; want anthropic and %s", model, need, err, full)
-		}
-	}
-	need, err := spec.Gateway(schema.Role{Agent: "claude-code", Model: "haiku"})
-	if need != nil || err == nil {
-		t.Fatalf("haiku: %+v, %v; want a refusal", need, err)
-	}
-	for _, name := range []string{"haiku", "sonnet", "opus", "claude-sonnet-5", "claude-sonnet-5-5", "claude-opus-5-5"} {
-		if !strings.Contains(err.Error(), name) {
-			t.Errorf("the refusal %q does not name %s", err, name)
-		}
+func TestTheSpecOfTheAdapter(t *testing.T) {
+	if s := Spec(); s.API != schema.APIAnthropic || s.Program != "claude-code" || !s.NeedsPlace() || !s.SandboxOnly || !s.ReadsImages(gagent.Place{}) {
+		t.Errorf("Spec = %+v", s)
 	}
 }
