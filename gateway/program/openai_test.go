@@ -197,6 +197,13 @@ func TestWhatNoListCanAllow(t *testing.T) {
 	} {
 		add("the field "+key, false, top(key, value))
 	}
+	for key, value := range map[string]string{
+		"search_web": `true`, "search_mode": `"web"`, "live_search": `{}`, "useSearch": `true`, "search_context_size": `"low"`,
+		"server_tools": `[{"type":"web_search"}]`, "builtin_tools": `["web_search"]`, "extraTools": `[{"name":"x"}]`, "functions": `[{"type":"web_search"}]`,
+	} {
+		add("the field "+key, false, top(key, value))
+	}
+	add("tool_choice as a list", false, top("tool_choice", `[{"type":"web_search"}]`))
 	add("models in provider", false, top("provider", `{"models":["x"]}`))
 	add("extra_body in provider", false, top("provider", `{"extra_body":{"a":1}}`))
 	add("plugins in a message", false, func(m object) { in(m, "messages", 0)["plugins"] = []any{} })
@@ -238,11 +245,20 @@ func TestWhatNoListCanAllow(t *testing.T) {
 		"a file that is kept there":   `{"type":"file","file":{"file_id":"file-1"}}`,
 		"a file by a word of its own": `{"type":"file","file":{"where":"https://example.invalid/x.pdf"}}`,
 		"a part with no type":         `{"where":"https://example.invalid/x.png"}`,
+		"a file by its path":          `{"type":"file","file":{"path":"/etc/passwd"}}`,
+		"a path under another name":   `{"type":"file","file":{"where":"/etc/passwd"}}`,
+		"a path of Windows":           `{"type":"file","file":{"where":"\\\\host\\x"}}`,
+		"an address with one slash":   `{"type":"file","file":{"where":"https:/example.invalid/x"}}`,
+		"a space before a path":       `{"type":"file","file":{"where":" /etc/passwd"}}`,
+		"a sound by its path":         `{"type":"input_audio","input_audio":{"data":"/etc/passwd","format":"wav"}}`,
 		"a sound":                     `{"type":"input_audio","input_audio":{"data":"https://example.invalid/x.wav","format":"wav"}}`,
 		"a film":                      `{"type":"video_url","video_url":{"url":"https://example.invalid/x.mp4"}}`,
 	} {
 		add("a picture or file, "+what, true, part(s))
 	}
+	add("an attachment of a message", true, func(m object) {
+		in(m, "messages", 1)["attachments"] = []any{object{"src": "https://example.invalid/x"}}
+	})
 	add("a picture beside the content", true, func(m object) {
 		in(m, "messages", 2)["images"] = []any{decode(t, `{"type":"image_url","image_url":{"url":"https://x"}}`)}
 	})
@@ -284,7 +300,7 @@ func TestWhatNoListCanAllow(t *testing.T) {
 	for name, at := range map[string]string{
 		"openrouter/auto": "both", "OpenRouter/Auto": "both", "auto": "both", "@preset/mine": "both", "maker/model@preset/mine": "both",
 		"maker/model:online": "both", "maker/model:Online": "both", "maker/model:free:online": "both", "openrouter/free": kindOpenRouter, "openrouter/fusion": kindOpenRouter,
-		"openrouter/maker/model": kindOpenRouter, "maker/model:free": "", "~maker/model-latest": "", "maker/automatic": "", "maker/auto": "",
+		"openrouter/maker/model": kindOpenRouter, "~openrouter/auto": "both", "~openrouter/x-latest": kindOpenRouter, "maker/model:free": "", "~maker/model-latest": "", "maker/automatic": "", "maker/auto": "",
 	} {
 		for _, kind := range []string{kindOwn, kindOpenRouter} {
 			m := decode(t, goodChat)
@@ -474,5 +490,62 @@ func TestEachSessionHasTheListsOfItsProgram(t *testing.T) {
 		if want := "(lists for " + program + " 1.2.3 at own)"; r.status != 403 || !strings.Contains(r.body, want) {
 			t.Errorf("%s: %d %s, want a refusal with %q", program, r.status, r.body, want)
 		}
+	}
+}
+
+// What the two programs send in earnest passes once its fields are on the lists: no closed name hits it.
+func TestAnHonestBodyPasses(t *testing.T) {
+	for what, s := range map[string]string{
+		"reasoning that is sent back": `{"model":"maker/model-7b","store":false,"prompt_cache_key":"k","max_completion_tokens":9,"reasoning_effort":"high","messages":[
+			{"role":"system","content":[{"type":"text","text":"see https://example.invalid/","cache_control":{"type":"ephemeral"}}]},
+			{"role":"assistant","content":null,"reasoning":"r","reasoning_content":"r","reasoning_details":[
+				{"type":"reasoning.text","text":"/etc/passwd","signature":"s","format":"anthropic-claude-v1","index":0},
+				{"type":"reasoning.encrypted","data":"/9j/","id":"i","index":1},{"type":"reasoning.summary","summary":"https://x","index":2}]}]}`,
+		"the settings of OpenRouter": `{"model":"maker/model-7b","top_k":40,"usage":{"include":true},"provider":{"data_collection":"deny","zdr":true,"allow_fallbacks":false},
+			"reasoning":{"effort":"low"},"reasoningEffort":"low","chat_template_kwargs":{"enable_thinking":true},"messages":[{"role":"user","content":"hi"}]}`,
+		"tools": `{"model":"maker/model-7b","tool_choice":{"type":"function","function":{"name":"t"}},"tools":[{"type":"function","function":{"name":"t","description":"/x",
+			"parameters":{"$schema":"https://json-schema.org/draft/2020-12/schema","properties":{"model":{"type":"string"},"url":{"type":"string"},"web_search":{},"path":{"type":"string"}}}}}],
+			"messages":[{"role":"assistant","content":"","tool_calls":[{"id":"i","type":"function","function":{"name":"web_search","arguments":""}}]},
+			{"role":"tool","tool_call_id":"i","name":"t","content":"half \ud800 of a pair"}]}`,
+		"pictures, files and sounds": `{"model":"maker/model-7b","messages":[{"role":"tool","tool_call_id":"i","content":[{"type":"text","text":"/etc/passwd"},
+			{"type":"image_url","image_url":{"url":"data:image/jpeg;base64,/9j/","detail":"auto"}}]},
+			{"role":"user","content":[{"type":"file","file":{"filename":"/work/x.pdf","file_data":"data:application/pdf;base64,eA=="}},
+			{"type":"input_audio","input_audio":{"data":"//uQxAAA","format":"mp3"}}]}]}`,
+	} {
+		m := decode(t, s)
+		file := chatLists("opencode", kindOpenRouter)
+		grow(file, m, "")
+		if r := chatCheck(t, loaded(t, file), what == "the settings of OpenRouter", []byte(s)); r != nil {
+			t.Errorf("%s: %v", what, r)
+		}
+	}
+}
+
+// parsed are lists that Load never saw, with all that the body holds.
+func parsed(t *testing.T, m object) *Lists {
+	t.Helper()
+	file := chatLists("pi", kindOpenRouter)
+	grow(file, m, "")
+	l, err := parse(body(t, file))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return l
+}
+
+func TestAStrictSettingCountsUnderProviderAlone(t *testing.T) {
+	for _, s := range []string{`"usage":{"zdr":true},"provider":{"data_collection":"deny","allow_fallbacks":false}`,
+		`"zdr":true,"provider":{"data_collection":"deny","allow_fallbacks":false}`,
+		`"usage":{"provider":{"zdr":true}},"provider":{"data_collection":"deny","allow_fallbacks":false}`} {
+		m := decode(t, strings.Replace(goodChat, "{", "{"+s+",", 1))
+		refused(t, s, chatCheck(t, parsed(t, m), true, body(t, m)), 403, "provider.zdr")
+	}
+}
+
+func TestAModelInAnotherObject(t *testing.T) {
+	for _, s := range []string{`{"model":"maker/other"}`, `{"model":"maker/model-7b"}`} {
+		m := decode(t, goodChat)
+		m["provider"] = decode(t, s)
+		refused(t, s, chatCheck(t, parsed(t, m), false, body(t, m)), 403, "provider.model")
 	}
 }

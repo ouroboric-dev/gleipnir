@@ -21,7 +21,8 @@ import (
 //
 //	TestModelGatePassesTheAllowedModel       TestGatePassesTheModel
 //	TestModelGateStreams                     TestGateStreams
-//	TestModelGateRefuses                     TestGateRefuses
+//	TestModelGateRefuses                     TestGateRefuses; no allow file and an empty one: none, begin gives the model and
+//	                                         holds at least one with a name (TestTheFirstLineNamesAnEndpoint)
 //	TestModelGatePassesAnIdentityBody        TestGatePassesAnIdentityBody
 //	TestModelGateRereadsTheAllowFile         TestGateKnowsTheModelOfEachSession: there is no file, begin gives the model
 //	TestModelGateNeedsItsFlags               none: the endpoint comes on the first line (TestTheFirstLineNamesAnEndpoint),
@@ -232,6 +233,9 @@ func TestGateRefuses(t *testing.T) {
 		{"the metrics", "GET", "/metrics", "", "", 403},
 		{"the props", "GET", "/props", "", "", 403},
 		{"the model list", "GET", "/v1/models", "", "", 403},
+		{"the model list of the server", "GET", "/models", "", "", 403},
+		{"a client that waits, on another path", "POST", "/slots", "Expect: 100-continue\r\n", aChat, 403},
+		{"a client that waits, for another model", "POST", toChat, "Expect: 100-continue\r\n", strings.Replace(aChat, "7b", "8b", 1), 403},
 		{"the responses", "POST", "/v1/responses", "", aChat, 403},
 		{"the older completions", "POST", "/v1/completions", "", aChat, 403},
 		{"the messages of Claude", "POST", toMessages, "", aChat, 403},
@@ -470,5 +474,39 @@ func TestGateRefusesAStalledBodyPromptly(t *testing.T) {
 	close(release)
 	for range maxRequests {
 		<-done
+	}
+}
+
+func TestAProgramWithoutLists(t *testing.T) {
+	l := listen(t, "tcp", "127.0.0.1:0")
+	server := plain(t, l, aReply)
+	port := freePort(t)
+	g := run(t, command(build(t, ""), "127.0.0.1/32", port), port) // with the lists of Claude Code alone
+	g.raw(own("null", "address", atPort("http", l.Addr())))
+	g.send("addresses", []string{"127.0.0.1"})
+	g.send("beat", true)
+	g.next("ready")
+	g.beats(200 * time.Millisecond)
+	if r := g.post(g.beginChat("a", chatModel), "/base"+pathChat, aChat); r.status != 403 || !strings.Contains(openAIRefusal(t, r), noLists) {
+		t.Errorf("got %+v", r)
+	}
+	if n := len(server.took()); n != 0 {
+		t.Errorf("the server took %d requests", n)
+	}
+}
+
+func TestTwoFilesForOneProgram(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "lists.json")
+	if err := os.WriteFile(file, body(t, chatLists("pi", kindOwn)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, twice := range []string{file, listsFile} {
+		port := freePort(t)
+		cmd := command(build(t, ""), "127.0.0.1/32", port)
+		cmd.Args = append(cmd.Args, "-lists", file, "-lists", twice)
+		g := run(t, cmd, port)
+		if code := g.wait(); code != 1 || !strings.Contains(g.stderr.String(), badLists) {
+			t.Errorf("exit %d, %q", code, g.stderr.String())
+		}
 	}
 }

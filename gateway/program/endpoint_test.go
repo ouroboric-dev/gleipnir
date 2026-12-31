@@ -146,6 +146,8 @@ func TestTheFirstLineNamesAnEndpoint(t *testing.T) {
 		"a socket with a bad path":      {badPlace, []string{own("null", "socket", `{"path":"/v1/"}`)}},
 
 		"addresses beside a socket": {"a line that is not one of the protocol's", []string{own("null", "socket", aSocket), addresses}},
+		"a model with no name":      {"a line that is not one of the protocol's", []string{own("null", "address", atHome), strings.Replace(begin("pi"), `["m"]`, `[""]`, 1)}},
+		"no model":                  {"a line that is not one of the protocol's", []string{own("null", "address", atHome), strings.Replace(begin("pi"), `["m"]`, `[]`, 1)}},
 		"two models at an own one":  {"a line that is not one of the protocol's", []string{own("null", "address", atHome), strings.Replace(begin("pi"), `["m"]`, `["m","n"]`, 1)}},
 		"claude-code at an own one": {"a line that is not one of the protocol's", []string{own("null", "address", atHome), begin("claude-code")}},
 	}
