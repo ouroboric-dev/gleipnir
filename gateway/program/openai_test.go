@@ -479,6 +479,29 @@ func TestLoadRefusesListsOfOpenAI(t *testing.T) {
 	}
 }
 
+// Free data is not looked into, but it is of the one kind that both programs send: a text, and an object.
+func TestFreeDataOfOpenAIHasOneKind(t *testing.T) {
+	kinds := map[string]string{"text": `"{\"model\":\"x\"}"`, "empty text": `""`, "object": `{"model":"x","url":"https://x"}`, "empty object": `{}`,
+		"list": `[1]`, "number": `1`, "null": `null`, "true": `true`}
+	for _, l := range everyChatList(t) {
+		for what, value := range kinds {
+			for place, wanted := range map[string]string{"messages[].tool_calls[]<function>.function.arguments": "text", "tools[]<function>.function.parameters": "object"} {
+				s := strings.Replace(goodChat, `"parameters":{"type":"object","required":["a"]}`, `"parameters": `+value, 1)
+				if wanted == "text" {
+					s = strings.Replace(goodChat, `"arguments":"{\"model\":\"x\",\"a\":1,\"a\":2}"`, `"arguments": `+value, 1)
+				}
+				if s == goodChat {
+					t.Fatal("control: the value is not in the body")
+				}
+				r := chatCheck(t, l, false, []byte(s))
+				if strings.HasSuffix(what, wanted) != (r == nil) || r != nil && (r.Status != 403 || !strings.Contains(r.Error(), place)) {
+					t.Errorf("%s as %s = %s: %v", l.title(), place, value, r)
+				}
+			}
+		}
+	}
+}
+
 // Each session is checked by the lists of the program that its begin gave.
 func TestEachSessionHasTheListsOfItsProgram(t *testing.T) {
 	g, _, pi := gate(t, "", aReply)

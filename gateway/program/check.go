@@ -357,7 +357,13 @@ func (w *walker) field(place, at string, m member) {
 		w.refuse(aModel, p)
 	}
 	// What is under a field that the lists do not have is skipped as one value. json.Valid took it with the rest.
-	if !listed || w.p.free[p] {
+	if !listed {
+		return
+	}
+	if w.p.free[p] {
+		if w.chat != nil {
+			w.chatFree(p, m.at)
+		}
 		return
 	}
 	switch {
