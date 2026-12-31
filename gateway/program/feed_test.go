@@ -8,8 +8,10 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
+	mathrand "math/rand/v2"
 	"net"
 	"net/http"
 	"os"
@@ -18,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -117,12 +120,52 @@ type program struct {
 
 func freePort(t *testing.T) int {
 	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
+	port, err := nextPort()
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer l.Close()
-	return l.Addr().(*net.TCPAddr).Port
+	return port
+}
+
+// lastPort is where nextPort goes on. It begins at random, since the tests can run twice at once on a machine.
+var lastPort atomic.Int32
+
+func init() { lastPort.Store(int32(12000 + mathrand.IntN(15000))) }
+
+// nextPort returns a port on which nobody listens, and each one once. It is below those that Linux gives to whoever asks
+// for any: one of these can be another's before the program listens on it.
+func nextPort() (int, error) {
+	var err error
+	for range 1000 {
+		port := int(lastPort.Add(1))
+		var l net.Listener
+		if l, err = net.Listen("tcp", "127.0.0.1:"+strconv.Itoa(port)); err == nil {
+			return port, l.Close()
+		}
+	}
+	return 0, err
+}
+
+// Linux gives a port of its range to whoever asks for any, such as each connection that a test makes.
+func TestNobodyIsGivenAFreePort(t *testing.T) {
+	b, err := os.ReadFile("/proc/sys/net/ipv4/ip_local_port_range")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var low, high int
+	if _, err := fmt.Sscan(string(b), &low, &high); err != nil {
+		t.Fatal(err)
+	}
+	if low < 32768 {
+		t.Skipf("this machine gives ports from %d", low)
+	}
+	seen := map[int]bool{}
+	for _, port := range []int{standPort, freePort(t), freePort(t)} {
+		if port >= low && port <= high || seen[port] {
+			t.Errorf("port %d is within %d to %d, or was taken before", port, low, high)
+		}
+		seen[port] = true
+	}
 }
 
 // run starts cmd as a gateway and reads what it writes.

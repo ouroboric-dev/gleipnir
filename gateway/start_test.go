@@ -5,11 +5,14 @@ import (
 	"io"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -64,6 +67,39 @@ func TestTheTag(t *testing.T) {
 	}
 }
 
+// program writes a script that can be run. No other test starts a program meanwhile: that one would hold this file open
+// for writing until it runs, and Linux runs no file that is open so ("text file busy").
+func program(t *testing.T, path, script string) {
+	t.Helper()
+	syscall.ForkLock.RLock()
+	defer syscall.ForkLock.RUnlock()
+	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A script runs at once, also while other tests start programs.
+func TestAScriptRunsAtOnce(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	var others sync.WaitGroup
+	for range 8 {
+		others.Go(func() {
+			for ctx.Err() == nil {
+				_ = exec.Command("true").Run()
+			}
+		})
+	}
+	defer others.Wait()
+	defer cancel()
+	for i := range 500 {
+		path := filepath.Join(t.TempDir(), "script")
+		program(t, path, "#!/bin/sh\n")
+		if err := exec.Command(path).Run(); err != nil {
+			t.Fatalf("script %d: %v", i, err)
+		}
+	}
+}
+
 // fake returns an engine whose client is a shell script that notes its arguments, one a line, and then runs body.
 func fake(t *testing.T, body string) (Engine, func() string) {
 	t.Helper()
@@ -72,9 +108,7 @@ func fake(t *testing.T, body string) (Engine, func() string) {
 	script := "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done >>" + log + "\n" +
 		"if [ \"$1 $2\" = 'network inspect' ]; then echo '10.89.7.0/24 '; exit 0; fi\n" + body + "\n"
 	path := filepath.Join(dir, "podman")
-	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	program(t, path, script)
 	return Engine{Podman: path, Work: dir, Env: []string{"CONTAINER_HOST=unix:///made-up"}}, func() string { b, _ := os.ReadFile(log); return string(b) }
 }
 
@@ -319,9 +353,7 @@ func TestStartAndBuildRefuse(t *testing.T) {
 	if _, err := Start(cancelled, e, spec); err == nil || ran() != "" {
 		t.Errorf("a start whose context is cancelled: %v, ran %q", err, ran())
 	}
-	if err := os.WriteFile(e.Podman, []byte("#!/bin/sh\n[ \"$1\" = network ] && echo '10.89.7.0/24 10.89.8.0/24 '\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	program(t, e.Podman, "#!/bin/sh\n[ \"$1\" = network ] && echo '10.89.7.0/24 10.89.8.0/24 '\n")
 	if _, err := Start(ctx, e, spec); err == nil || !strings.Contains(err.Error(), "2 IPv4 subnets") {
 		t.Errorf("a network with two subnets: %v", err)
 	}

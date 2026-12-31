@@ -83,12 +83,11 @@ func (a authority) leaf(name string) tls.Certificate {
 
 func setUpTheStandIn() {
 	testAuthority = newAuthority()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
+	port, err := nextPort()
 	if err != nil {
 		panic(err)
 	}
-	standPort = l.Addr().(*net.TCPAddr).Port
-	l.Close()
+	standPort = port
 	testLinks = " -X main.portOverride=" + strconv.Itoa(standPort) + " -X main.authorityOverride=" + base64.StdEncoding.EncodeToString(testAuthority.pem)
 }
 
