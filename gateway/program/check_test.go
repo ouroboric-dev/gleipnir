@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -429,6 +430,27 @@ func TestTheWaysOutAreClosed(t *testing.T) {
 				r := l.Check(context.Background(), path, betas(t, path), []string{sonnet}, body(t, m))
 				if r == nil || r.Kind != wayOut {
 					t.Errorf("%s, on the lists: %v; want the refusal of a way out", what, r)
+				}
+			}
+		}
+	}
+
+	// Those of openai, on lists that hold each at the place where it is added.
+	for _, steps := range [][]any{nil, {"messages", 0}, {"messages", 1, "content", 0}, {"messages", 2, "tool_calls", 0, "function"}} {
+		for _, way := range []string{`{"models":["x"]}`, `{"route":"fallback"}`, `{"plugins":[{"id":"web"}]}`, `{"web_search_options":{}}`, `{"extra_body":{"a":1}}`,
+			`{"provider_options":{"a":1}}`, `{"container":"c"}`, `{"mcp_servers":[]}`, `{"tools":[{"type":"web_search"}]}`, `{"tool_choice":{"type":"web_search"}}`,
+			`{"image_url":{"url":"https://example.invalid/x"}}`, `{"file":{"file_data":"https://example.invalid/x"}}`} {
+			for _, kind := range []string{kindOpenRouter, kindOwn} {
+				m := decode(t, goodChat)
+				maps.Copy(in(m, steps...), decode(t, way))
+				file := chatLists("pi", kind)
+				grow(file, m, "")
+				l, err := parse(body(t, file))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if r := l.CheckChat(context.Background(), false, chatModel, body(t, m)); r == nil || r.Kind != wayOut {
+					t.Errorf("%s in %v at %s: %v; want the refusal of a way out", way, steps, kind, r)
 				}
 			}
 		}
