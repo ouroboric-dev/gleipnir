@@ -60,9 +60,9 @@ var (
 	chatRole = regexp.MustCompile(`^(system|developer|user|assistant|tool)$`)
 	// chatName is a field's name, with no letter that another reader could take for another one.
 	chatName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
-	// chatFree are the places that the lists may name as free data. Every other text of R15's is a string, and no string
+	// chatFreeData are the places that the lists may name as free data. Every other text of R15's is a string, and no string
 	// is ever looked into.
-	chatFree = regexp.MustCompile(`^(tools\[\]<function>\.function\.parameters|messages\[\]\.tool_calls\[\]<function>\.function\.arguments)$`)
+	chatFreeData = regexp.MustCompile(`^(tools\[\]<function>\.function\.parameters|messages\[\]\.tool_calls\[\]<function>\.function\.arguments)$`)
 )
 
 // closedChat refuses lists that would open what R15 closes.
@@ -81,7 +81,7 @@ func (l *Lists) closedChat() error {
 		}
 	}
 	for place := range p.free {
-		if !chatFree.MatchString(place) {
+		if !chatFreeData.MatchString(place) {
 			return fmt.Errorf("%s is not free data", place)
 		}
 	}
@@ -222,6 +222,18 @@ func (w *walker) chatField(p string, i int) {
 		if p == "provider."+s.name && string(w.b[i:w.skip(i)]) == s.value {
 			w.chat.strict[s.name] = true
 		}
+	}
+}
+
+// chatFree looks at free data, whose value starts at i, for its kind alone: both programs send the arguments of a call as
+// a text and the schema of a tool as an object.
+func (w *walker) chatFree(p string, i int) {
+	first, kind := byte('{'), "object"
+	if strings.HasSuffix(p, ".arguments") {
+		first, kind = '"', "string"
+	}
+	if w.b[i] != first {
+		w.refuse(aValue, p+" (no "+kind+")")
 	}
 }
 

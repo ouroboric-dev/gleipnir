@@ -49,7 +49,7 @@ func TestTheEnvironmentNamesNoAuthority(t *testing.T) {
 			g := run(t, cmd, port)
 			g.ready()
 			g.beats(200 * time.Millisecond)
-			if r := g.post(g.begin("a"), toMessages, good); r.err == nil {
+			if r := g.post(g.begin("a"), toMessages, good); r.status != 502 {
 				t.Errorf("the authority that the environment names is trusted: %d %s", r.status, r.body)
 			}
 			g.next("cut")

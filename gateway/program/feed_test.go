@@ -116,6 +116,8 @@ type program struct {
 	stopBeats      func()
 	token          string
 	answers        buffer // everything that a session was answered
+	chat           bool   // its sessions are those of openai
+	sessions       int    // that finishAndBegin began
 }
 
 func freePort(t *testing.T) int {
@@ -219,7 +221,9 @@ func start(t *testing.T, ldflags string) *program {
 func startOn(t *testing.T, ldflags, network string) *program {
 	t.Helper()
 	port := freePort(t)
-	return run(t, command(build(t, ldflags), network, port), port)
+	cmd := command(build(t, ldflags), network, port)
+	cmd.Args = append(cmd.Args, chatFiles(t)...) // so that it takes an endpoint of each kind
+	return run(t, cmd, port)
 }
 
 func command(bin, network string, port int) *exec.Cmd {

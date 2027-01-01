@@ -17,8 +17,13 @@ type answer struct {
 	Status    int    `json:"status,omitempty"` // none when the connection to the provider broke
 	Type      string `json:"type,omitempty"`   // of the provider's error
 	Ratelimit string `json:"ratelimit,omitempty"`
-	Kind      string `json:"kind,omitempty"`    // of a refusal
-	Refused   string `json:"refused,omitempty"` // and what was refused
+	// The next four are of openai alone, and only when the request was sent.
+	Size    int      `json:"size,omitempty"`    // of its body, in bytes
+	Spent   *spent   `json:"spent,omitempty"`   // nothing for an answer that the session or the gateway did not take whole
+	Failed  *failure `json:"error,omitempty"`   // inside an answer with a 2xx
+	Cut     bool     `json:"cut,omitempty"`     // it was not whole, or could not pass
+	Kind    string   `json:"kind,omitempty"`    // of a refusal
+	Refused string   `json:"refused,omitempty"` // and what was refused
 }
 
 // tally is one line of a session's counts.
@@ -46,9 +51,28 @@ func (g *gateway) note(s *session, a answer, last bool) {
 		}
 		s.counts[k]++
 	}
+	s.spent.add(a.Spent)
 	if last && a.Path != pathCount {
 		s.last = &a
 	}
+}
+
+// sawSigned reports, once for a session, that an answer to it held signed reasoning that its program would not send back.
+// It returns before the answer passes, so no later request of the session is taken.
+func (g *gateway) sawSigned(s *session) {
+	g.mu.Lock()
+	before := s.signed
+	s.signed = true
+	g.mu.Unlock()
+	if !before {
+		g.report("signed-reasoning", map[string]string{"name": s.name})
+	}
+}
+
+func (g *gateway) hadSigned(s *session) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return s.signed
 }
 
 // counted returns the counts in a fixed order. The caller holds g.mu.

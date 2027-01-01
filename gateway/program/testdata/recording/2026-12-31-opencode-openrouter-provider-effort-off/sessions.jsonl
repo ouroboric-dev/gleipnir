@@ -1,0 +1,1 @@
+{"session":"effort-off","program":"opencode","model":"deepseek/deepseek-v4.1-flash-1017","finished":true,"turns":3,"tool_calls":{"read":2},"tools_failed":{},"errors":0,"compactions":0,"submit_accepted":false,"version":"1.18.32","exit":0,"result":"success","seconds":4}

@@ -1,11 +1,12 @@
 // Package gateway is what starts the gateway of Claude Code, and knows its lists (change
-// credential-gateway-claude-code). The program that runs in the gateway's container is in program/: it has the
+// credential-gateway-claude-code). It gives the image the lists of the other programs too, which only the gateway's own
+// program reads (change model-endpoints). The program that runs in the gateway's container is in program/: it has the
 // standard library only and shares no code with this package, which is why both read the lists file.
 package gateway
 
 import (
 	"bytes"
-	_ "embed"
+	"embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,6 +18,15 @@ import (
 
 //go:embed lists/claude-code.json
 var listsFile []byte
+
+// recordedLists are the lists of every program: claude-code.json, and PROGRAM-KIND.json for each other program at each
+// kind of endpoint whose recording is whole. A new file is in the image with no other change.
+//
+//go:embed lists/*.json
+var recordedLists embed.FS
+
+// listFiles returns the files of the lists by name.
+func listFiles() map[string]string { return embedded(recordedLists, "lists") }
 
 // Lists is what this package takes from a lists file: the version of the program, and the models.
 type Lists struct {

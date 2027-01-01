@@ -7,9 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/netip"
 	"os/exec"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -40,14 +42,15 @@ var reasons = map[string]bool{
 	"the endpoint's address is not in its one form":                                                      true,
 	"an address for an endpoint that the program knows":                                                  true,
 	"an address without https, for a credential or in a strict run":                                      true,
-	"a second endpoint":                             true,
-	"a line that is not one of the protocol's":      true,
-	"a placeholder that was used":                   true,
-	"a session that is there already":               true,
-	"the machine has no one address in the network": true,
-	"it cannot listen, or stopped listening":        true,
-	"no line for too long":                          true,
-	"standard input closed":                         true,
+	"a second endpoint": true,
+	"it has no lists for this kind of endpoint, so no session could send anything": true,
+	"a line that is not one of the protocol's":                                     true,
+	"a placeholder that was used":                                                  true,
+	"a session that is there already":                                              true,
+	"the machine has no one address in the network":                                true,
+	"it cannot listen, or stopped listening":                                       true,
+	"no line for too long":                                                         true,
+	"standard input closed":                                                        true,
 }
 
 // Spec says which gateway to start.
@@ -83,7 +86,11 @@ func arguments(name, image, subnet string, s Spec) []string {
 	}
 	// 128 MiB, and 128 MiB for each session that can be live: a session's bodies are at most 32 MiB at once.
 	memory := strconv.Itoa(128+128*s.Sessions) + "m"
-	return []string{
+	var lists []string // of every program: which one a session has is known when it begins
+	for _, name := range slices.Sorted(maps.Keys(listFiles())) {
+		lists = append(lists, "-lists", "/lists/"+name)
+	}
+	return slices.Concat([]string{
 		"run", "--rm", "-i", "--pull=never", "--name", name,
 		"--label", Label + "=" + s.Run,
 		"--network", network, "--network", wayOut,
@@ -92,8 +99,8 @@ func arguments(name, image, subnet string, s Spec) []string {
 		"--read-only", "--read-only-tmpfs=false",
 		"--memory", memory, "--memory-swap", memory, "--pids-limit", "256",
 		"--ulimit", "core=0", "--log-driver", "none",
-		image, "-network", subnet, "-port", strconv.Itoa(s.Port), "-lists", "/lists.json",
-	}
+		image, "-network", subnet, "-port", strconv.Itoa(s.Port),
+	}, lists)
 }
 
 // Gateway is a started gateway. Its protocol is that of the program: lines of JSON on Stdin and Stdout.

@@ -20,7 +20,7 @@ import (
 func TestTheTag(t *testing.T) {
 	sources := map[string]string{"main.go": "package main", "pass.go": "package main // pass"}
 	tag := func(change func(in *inputs)) string {
-		in := inputs{program: maps.Clone(sources), gomod: goMod, lists: "{}", containerfile: "FROM scratch", base: goImage}
+		in := inputs{program: maps.Clone(sources), gomod: goMod, lists: map[string]string{"a.json": "{}"}, containerfile: "FROM scratch", base: goImage}
 		change(&in)
 		return in.tag()
 	}
@@ -34,7 +34,8 @@ func TestTheTag(t *testing.T) {
 		"a file's name":     func(in *inputs) { in.program["pass2.go"] = in.program["pass.go"]; delete(in.program, "pass.go") },
 		"a file of it gone": func(in *inputs) { delete(in.program, "pass.go") },
 		"the go.mod":        func(in *inputs) { in.gomod += " " },
-		"the lists":         func(in *inputs) { in.lists += " " },
+		"the lists":         func(in *inputs) { in.lists["a.json"] += " " },
+		"another list":      func(in *inputs) { in.lists["b.json"] = "{}" },
 		"the Containerfile": func(in *inputs) { in.containerfile += "\n" },
 		"the base":          func(in *inputs) { in.base = strings.Replace(in.base, "@sha256:", "@sha256:0", 1) },
 		"a test's link":     func(in *inputs) { in.link = "-X main.portOverride=1" },
@@ -54,7 +55,8 @@ func TestTheTag(t *testing.T) {
 			t.Errorf("a test's file %s is in the image's program", name)
 		}
 	}
-	if built().gomod != goMod || built().program["main.go"] == "" || built().lists != string(listsFile) {
+	if built().gomod != goMod || built().program["main.go"] == "" || built().lists["claude-code.json"] != string(listsFile) ||
+		len(built().lists) != 5 {
 		t.Error("the program or the lists are not in the inputs")
 	}
 	// A base with no digest is refused before anything runs.
@@ -124,7 +126,9 @@ func TestTheArgumentsOfTheStart(t *testing.T) {
 		"--read-only", "--read-only-tmpfs=false",
 		"--memory", "512m", "--memory-swap", "512m", "--pids-limit", "256",
 		"--ulimit", "core=0", "--log-driver", "none",
-		Image(), "-network", "10.89.7.0/24", "-port", "8443", "-lists", "/lists.json",
+		Image(), "-network", "10.89.7.0/24", "-port", "8443",
+		"-lists", "/lists/claude-code.json", "-lists", "/lists/opencode-openrouter.json", "-lists", "/lists/opencode-own.json",
+		"-lists", "/lists/pi-openrouter.json", "-lists", "/lists/pi-own.json",
 	}
 	got := arguments("NAME", Image(), "10.89.7.0/24", spec)
 	if !slices.Equal(got, want) {
@@ -295,7 +299,7 @@ func TestTheOtherCalls(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The client notes its arguments by itself: wait until the start's are there.
-	for i := 0; !strings.HasSuffix(ran(), "/lists.json\n") && i < 500; i++ {
+	for i := 0; !strings.HasSuffix(ran(), "/pi-own.json\n") && i < 500; i++ {
 		time.Sleep(10 * time.Millisecond)
 	}
 	before := ran()

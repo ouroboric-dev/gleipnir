@@ -456,6 +456,7 @@ func TestLoadRefusesListsOfOpenAI(t *testing.T) {
 		"an unknown key":                func(m object) { m["aliases"] = object{} },
 		"a part missing":                func(m object) { delete(in(m, "parts"), "stand-in") },
 		"a part of another version":     func(m object) { in(m, "parts")["provider"] = "1.2.2" },
+		"a stand-in of another version": func(m object) { in(m, "parts")["stand-in"] = "1.2.2" },
 		"no version":                    func(m object) { m["version"] = "" },
 		"nothing on signed reasoning":   func(m object) { delete(m, "signed_reasoning") },
 		"signed reasoning as a word":    func(m object) { m["signed_reasoning"] = "yes" },
@@ -476,6 +477,29 @@ func TestLoadRefusesListsOfOpenAI(t *testing.T) {
 	}
 	if l := loaded(t, chatLists("opencode", kindOwn)); l.signed || !loaded(t, chatLists("pi", kindOwn)).signed {
 		t.Error("what the lists say of signed reasoning is lost")
+	}
+}
+
+// Free data is not looked into, but it is of the one kind that both programs send: a text, and an object.
+func TestFreeDataOfOpenAIHasOneKind(t *testing.T) {
+	kinds := map[string]string{"text": `"{\"model\":\"x\"}"`, "empty text": `""`, "object": `{"model":"x","url":"https://x"}`, "empty object": `{}`,
+		"list": `[1]`, "number": `1`, "null": `null`, "true": `true`}
+	for _, l := range everyChatList(t) {
+		for what, value := range kinds {
+			for place, wanted := range map[string]string{"messages[].tool_calls[]<function>.function.arguments": "text", "tools[]<function>.function.parameters": "object"} {
+				s := strings.Replace(goodChat, `"parameters":{"type":"object","required":["a"]}`, `"parameters": `+value, 1)
+				if wanted == "text" {
+					s = strings.Replace(goodChat, `"arguments":"{\"model\":\"x\",\"a\":1,\"a\":2}"`, `"arguments": `+value, 1)
+				}
+				if s == goodChat {
+					t.Fatal("control: the value is not in the body")
+				}
+				r := chatCheck(t, l, false, []byte(s))
+				if strings.HasSuffix(what, wanted) != (r == nil) || r != nil && (r.Status != 403 || !strings.Contains(r.Error(), place)) {
+					t.Errorf("%s as %s = %s: %v", l.title(), place, value, r)
+				}
+			}
+		}
 	}
 }
 

@@ -2,8 +2,6 @@ package main
 
 import (
 	"bytes"
-	"compress/gzip"
-	"compress/zlib"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -13,10 +11,12 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/netip"
 	"os"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -34,6 +34,7 @@ const (
 	aRequest        = "a method, path or query"
 	anEncoding      = "an encoding"
 	noLists         = "a program that has no lists here"
+	signedBefore    = "a request after signed reasoning, which its program would not send back"
 	anUpgrade       = "an upgrade"
 	aLargeBody      = "a body over 32 MiB"
 	aSlowBody       = "a body that took more than 60 seconds"
@@ -119,6 +120,9 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	case lists == nil:
 		deny(403, noLists, s.program, "")
+		return
+	case g.hadSigned(s):
+		deny(403, signedBefore, "", "")
 		return
 	case upgrade != "":
 		deny(403, anUpgrade, upgrade, "")
@@ -213,7 +217,9 @@ func readBody(w http.ResponseWriter, r *http.Request) (body []byte, err error) {
 }
 
 // ownHeaders are the headers that the gateway drops or makes itself, whatever the lists say.
-var ownHeaders = []string{"authorization", "x-api-key", "proxy-authorization", "cookie", "host", "content-type", "content-length", "connection"}
+var ownHeaders = []string{"authorization", "x-api-key", "proxy-authorization", "cookie", "host", "content-type", "content-length", "connection",
+	"accept-encoding",
+	"idempotency-key", "x-idempotency-key"} // with which Go would send a request twice when a connection breaks
 
 // hopHeaders belong to one connection, so the provider's are not the session's.
 var hopHeaders = []string{"Connection", "Keep-Alive", "Proxy-Authenticate", "Proxy-Connection", "Te", "Trailer", "Transfer-Encoding", "Upgrade"}
@@ -229,6 +235,7 @@ func (g *gateway) request(ctx context.Context, target string, body []byte) (*htt
 		req.Header.Set("Authorization", "Bearer "+g.endpoint.credential)
 	}
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept-Encoding", "identity") // the check of an answer reads it
 	return req, nil
 }
 
@@ -247,24 +254,69 @@ func (l *Lists) oauth(path string) string {
 }
 
 // pass sends the checked body to the provider, and the answer to the session.
+//
+// It reports a request to claude as "answered" when its status comes, and as "cut" too when the answer then broke. A
+// request to openai that was sent gives one line, when all is over: "cut" for an answer that is not whole or may not
+// pass, else "answered", also when the session ended or went away before the answer did.
 func (g *gateway) pass(ctx context.Context, w http.ResponseWriter, r *http.Request, s *session, path string, body []byte) {
 	var said struct{ Model string }
 	json.Unmarshal(body, &said) // the check took it: the model is one of the session's
 	a := answer{Name: s.name, Path: path, Model: said.Model}
-	// broken reports a connection to the provider that did not give a whole answer, and cuts the session's.
-	broken := func() {
-		if ctx.Err() == nil {
+	claude, lists, target := g.endpoint.kind == kindClaude, g.listsOf(s.program), path
+	begun := false // the session has the status
+	var sent atomic.Bool
+	var figures *account
+	if !claude {
+		figures = &account{signed: func() {
+			if !lists.signed {
+				g.sawSigned(s)
+			}
+		}}
+	}
+	// over reports a request of openai.
+	over := func(kind string, whole bool) {
+		if !sent.Load() {
+			if kind == "cut" {
+				g.report(kind, a) // no connection was made
+			}
+			return
+		}
+		a.Size, a.Spent, a.Failed = len(body), &spent{}, figures.failed
+		if whole {
+			a.Spent = &figures.spent
+		}
+		a.Cut = kind == "cut"
+		g.note(s, a, true)
+		g.report(kind, a)
+		if a.Status == http.StatusUnauthorized {
+			g.ask(s, a.Model)
+		}
+	}
+	// broken reports an answer that did not come whole or may not pass. The session gets fixed words, or its connection
+	// breaks when a part of the answer is with it.
+	broken := func(why string) {
+		switch gone := ctx.Err() != nil; {
+		case !claude && gone:
+			over("answered", false)
+		case !claude:
+			over("cut", false)
+		case !gone:
 			g.report("cut", answer{Name: a.Name, Path: a.Path, Model: a.Model})
+		}
+		if ctx.Err() == nil && !begun {
+			g.refuse(w, http.StatusBadGateway, "ygg-gateway: "+why)
+			return
 		}
 		panic(http.ErrAbortHandler)
 	}
-	claude, lists, target := g.endpoint.kind == kindClaude, g.listsOf(s.program), path
 	if claude {
 		target += "?beta=true"
 	}
+	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { sent.Store(true) }})
 	req, err := g.request(ctx, target, body)
 	if err != nil {
-		broken()
+		broken(aBreak)
+		return
 	}
 	listed := lists.paths[path].headers
 	for name, values := range r.Header {
@@ -280,59 +332,80 @@ func (g *gateway) pass(ctx context.Context, w http.ResponseWriter, r *http.Reque
 	}
 	res, err := g.way().RoundTrip(req) // it follows no redirect
 	if err != nil {
-		broken()
+		broken(aBreak)
+		return
 	}
 	defer res.Body.Close()
 	a.Status = res.StatusCode
-	var start []byte
-	if res.StatusCode >= 400 {
-		if start, err = io.ReadAll(io.LimitReader(res.Body, errorBytes)); err != nil {
-			broken()
+	bad := badHeader(g.endpoint.credential, res.Header)
+	if claude {
+		if res.StatusCode >= 400 && bad == "" {
+			start, err := io.ReadAll(io.LimitReader(res.Body, errorBytes))
+			if err != nil {
+				bad = aBreak
+			}
+			a.Type = errorType(start)
+			res.Body = struct {
+				io.Reader
+				io.Closer
+			}{io.MultiReader(bytes.NewReader(start), res.Body), res.Body}
 		}
-		a.Type = errorType(res.Header.Get("Content-Encoding"), start)
+		if res.StatusCode == http.StatusTooManyRequests {
+			a.Ratelimit = ratelimit(res.Header.Get("Anthropic-Ratelimit-Unified-Status"))
+		}
+		g.note(s, a, true)
+		g.report("answered", a)
+		if res.StatusCode == http.StatusUnauthorized {
+			g.ask(s, said.Model)
+		}
 	}
-	if claude && res.StatusCode == http.StatusTooManyRequests {
-		a.Ratelimit = ratelimit(res.Header.Get("Anthropic-Ratelimit-Unified-Status"))
+	if bad != "" {
+		broken(bad)
+		return
 	}
-	g.note(s, a, true)
-	g.report("answered", a)
-	if claude && res.StatusCode == http.StatusUnauthorized {
-		g.ask(s, said.Model)
+	control := http.NewResponseController(w)
+	well := res.StatusCode/100 == 2
+	why, ended := g.relay(res, figures, !claude && well, func(b []byte) error {
+		if !begun {
+			begun = true
+			passHeaders(w.Header(), res.Header)
+			w.WriteHeader(res.StatusCode)
+		}
+		if _, err := w.Write(b); len(b) > 0 && err != nil {
+			return err
+		}
+		return control.Flush() // a streamed answer goes on as it comes
+	})
+	if !claude && !well {
+		figures.failed = nil // the status says it
 	}
-	header := w.Header()
-	for name, values := range res.Header {
+	switch {
+	case why != "":
+		broken(why)
+	case !claude:
+		over("answered", ended)
+	}
+}
+
+// passHeaders puts the headers of the endpoint's answer in the session's.
+func passHeaders(header, from http.Header) {
+	for name, values := range from {
 		header[name] = values
 	}
-	for _, v := range res.Header.Values("Connection") {
+	for _, v := range from.Values("Connection") {
 		for _, name := range strings.Split(v, ",") {
 			header.Del(strings.TrimSpace(name))
 		}
 	}
-	for _, name := range hopHeaders {
+	for _, name := range slices.Concat(hopHeaders, closedHeaders) {
 		header.Del(name)
+	}
+	if isStream(from) {
+		header.Del("Content-Length") // by which a client could take a stream for whole that is cut
 	}
 	for _, name := range []string{"Content-Type", "Date"} {
 		if _, ok := header[name]; !ok {
 			header[name] = nil // or Go's server makes one up
-		}
-	}
-	w.WriteHeader(res.StatusCode)
-	control := http.NewResponseController(w)
-	from := io.MultiReader(bytes.NewReader(start), res.Body)
-	piece := make([]byte, 32<<10)
-	for {
-		n, err := from.Read(piece)
-		if n > 0 {
-			if _, gone := w.Write(piece[:n]); gone != nil {
-				return
-			}
-			control.Flush() // a streamed answer goes on as it comes
-		}
-		if err == io.EOF {
-			return
-		}
-		if err != nil {
-			broken()
 		}
 	}
 }
@@ -343,20 +416,9 @@ func word(s string, n int) bool {
 }
 
 // errorType returns the type of the provider's error, when the start of its body shows one.
-func errorType(encoding string, body []byte) string {
-	var from io.Reader = bytes.NewReader(body)
-	var err error
-	switch strings.ToLower(encoding) {
-	case "", "identity":
-	case "gzip":
-		from, err = gzip.NewReader(from)
-	case "deflate":
-		from, err = zlib.NewReader(from)
-	default:
-		return "" // br and zstd are not in the standard library
-	}
+func errorType(body []byte) string {
 	var said struct{ Error struct{ Type string } }
-	if err != nil || json.NewDecoder(io.LimitReader(from, errorBytes)).Decode(&said) != nil || !word(said.Error.Type, 64) {
+	if json.NewDecoder(bytes.NewReader(body)).Decode(&said) != nil || !word(said.Error.Type, 64) {
 		return ""
 	}
 	return said.Error.Type
@@ -398,7 +460,7 @@ func (e *endpoint) transport(addresses []netip.Addr) *http.Transport {
 		Proxy:               nil, // whatever the environment says
 		TLSClientConfig:     config,
 		TLSHandshakeTimeout: 10 * time.Second,
-		DisableCompression:  true, // an answer goes on as it came
+		DisableCompression:  true, // or it would ask for a compressed answer
 		MaxIdleConnsPerHost: 16,
 		IdleConnTimeout:     90 * time.Second,
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {

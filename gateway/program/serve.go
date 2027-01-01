@@ -45,6 +45,7 @@ type gateway struct {
 	used      map[[sha256.Size]byte]bool
 	given     []string // every placeholder, to take out of the names that are shown
 	confirm   *confirmation
+	asking    sync.Mutex // held by the small request that ygg asked for
 }
 
 // session is one try of one session.
@@ -62,6 +63,8 @@ type session struct {
 	held     int64 // the bytes of those bodies
 	counts   map[tally]int
 	last     *answer
+	spent    spent // the sum of what its answers of openai cost
+	signed   bool  // an answer held signed reasoning that its program would not send back
 }
 
 func newGateway(network netip.Prefix, port uint16, lists []*Lists, out io.Writer) *gateway {
@@ -119,9 +122,12 @@ func (g *gateway) endSession(name string) {
 	go func() {
 		s.handlers.Wait()
 		g.mu.Lock()
-		counts, last := s.counted(), s.last
+		said := map[string]any{"name": name, "counts": s.counted(), "last": s.last}
+		if g.endpoint.kind != kindClaude {
+			said["spent"] = s.spent
+		}
 		g.mu.Unlock()
-		g.report("ended", map[string]any{"name": name, "counts": counts, "last": last})
+		g.report("ended", said)
 	}()
 }
 
@@ -284,13 +290,23 @@ func (g *gateway) server() *http.Server {
 	}
 }
 
+// hasLists says whether some program has lists at a kind of endpoint.
+func (g *gateway) hasLists(kind string) bool {
+	for _, l := range g.lists {
+		if l.kind == kind {
+			return true
+		}
+	}
+	return false
+}
+
 // listsOf returns the lists of a program at the gateway's endpoint, or nil when there are none.
 func (g *gateway) listsOf(program string) *Lists { return g.lists[g.endpoint.kind+" "+program] }
 
 // refuse answers in the form of an error that the endpoint's protocol has, and closes the connection.
 func (g *gateway) refuse(w http.ResponseWriter, status int, message string) {
 	kind := map[int]string{400: "invalid_request_error", 401: "authentication_error", 403: "permission_error",
-		408: "timeout_error", 413: "request_too_large", 503: "overloaded_error"}[status]
+		408: "timeout_error", 413: "request_too_large", 502: "api_error", 503: "overloaded_error"}[status]
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Connection", "close")
 	w.WriteHeader(status)

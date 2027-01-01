@@ -194,7 +194,7 @@ func TestTheFirstLineSaysStrict(t *testing.T) {
 	}
 	// What it says is kept: the check of a request asks for it.
 	for _, strict := range []bool{true, false} {
-		g := newGateway(netip.Prefix{}, 0, nil, io.Discard)
+		g := newGateway(netip.Prefix{}, 0, append(everyChatList(t), lists(t)), io.Discard)
 		line := `{"endpoint":{"kind":"openrouter","credential":` + made + `,"strict":` + strconv.FormatBool(strict) + `}}`
 		if reason := g.line([]byte(line)); reason != "" || g.endpoint.strict != strict {
 			t.Errorf("strict %t: %q, %t", strict, reason, g.endpoint.strict)
@@ -207,7 +207,7 @@ func TestTheFirstLineSaysStrict(t *testing.T) {
 		own("null", "address", atHome):                                      "",
 		own("null", "socket", aSocket):                                      "",
 	} {
-		if got := newGateway(netip.Prefix{}, 0, nil, io.Discard).line(strict(line)); got != want {
+		if got := newGateway(netip.Prefix{}, 0, append(everyChatList(t), lists(t)), io.Discard).line(strict(line)); got != want {
 			t.Errorf("strict, %s: %q, want %q", line, got, want)
 		}
 	}
@@ -248,7 +248,7 @@ func TestAKnownAddressCannotBeGiven(t *testing.T) {
 	}
 	// The two known ones are where the program says, on port 443, whatever else a line says.
 	for kind, want := range map[string]string{"claude": "https://api.anthropic.com/x", "openrouter": "https://openrouter.ai/api/v1/x"} {
-		g := newGateway(netip.Prefix{}, 0, nil, io.Discard)
+		g := newGateway(netip.Prefix{}, 0, append(everyChatList(t), lists(t)), io.Discard)
 		if reason := g.line([]byte(`{"endpoint":{"kind":"` + kind + `","credential":` + made + `,"strict":false}}`)); reason != "" {
 			t.Fatal(reason)
 		}
@@ -448,8 +448,8 @@ func TestTheCertificateOfAnOwnEndpoint(t *testing.T) {
 			trust(t)
 			server := standAt(t, "127.0.0.1", tc.cert, okay)
 			g, out := here(t, own(tc.credential, "address", at))
-			if res, ok := passed(t, g, "p"); ok {
-				t.Errorf("the request got an answer: %d", res.Code)
+			if res, ok := passed(t, g, "p"); !ok || res.Code != 502 {
+				t.Errorf("the session got %d, %t; want the words for a broken connection", res.Code, ok)
 			}
 			if n := len(server.took()); n != 0 {
 				t.Errorf("the server took %d requests", n)
@@ -489,7 +489,6 @@ func TestNoRequestGoesToAnAddressThatWasReplaced(t *testing.T) {
 	if first, err := open.ReadString('\n'); err != nil || first != "data: one\n" {
 		t.Fatalf("the first piece: %q, %v", first, err)
 	}
-	g.next("answered")
 	g.send("addresses", []string{"127.0.0.2"})
 	q := g.beginChat("b", chatModel) // the line before it was taken
 	ask := func() {
@@ -501,9 +500,10 @@ func TestNoRequestGoesToAnAddressThatWasReplaced(t *testing.T) {
 	}
 	ask() // while the old answer is open
 	close(release)
-	if rest, err := io.ReadAll(open); err != nil || string(rest) != "\ndata: two\n\n" {
+	if rest, err := io.ReadAll(open); err != nil || string(rest) != "\ndata: two\n\n"+allDone {
 		t.Errorf("the rest of the open answer: %q, %v", rest, err)
 	}
+	g.next("answered")
 	for range 3 {
 		ask()
 	}

@@ -368,7 +368,7 @@ Two things are written for `pi` alone and a second adapter that needs them shoul
 
 The gateway (changes credential-gateway-claude-code and model-endpoints) holds the credential of one endpoint outside
 the sandbox and checks what a session sends. An endpoint is where models are served. It speaks the protocol of `claude`,
-or that of `openai` at every other endpoint. The folder `gateway/` is guarded. It holds `lists/claude-code.json`, the
+or that of `openai` at every other endpoint. The folder `gateway/` is guarded. It holds the lists in `lists/`, the
 program in `program/` (the standard library only, so that the image is built from its source) and the package that
 starts it, which shares no code with the program. The program passes the requests of a live session to its endpoint, and
 nothing else.
@@ -393,12 +393,37 @@ nothing else.
   than none or `custom`, the fields `container` and `mcp_servers`, and a `source` of the type `url` or `file`.
 - **The path of openai** is `POST` to `chat/completions` below the endpoint's path, with no query; so a session's
   address holds that path too. There is one file of lists for each program (`opencode`, `pi`) at each kind of endpoint
-  (`openrouter`, `own`), and `-lists` is given once for each file. None is recorded yet, and a program without lists
+  (`openrouter`, `own`), `lists/PROGRAM-KIND.json`, and `-lists` is given once for each file. A program without lists
   gets a 403. A file names the program, the kind, the versions, the roles, whether the program sends signed reasoning
   back (`signed_reasoning`), and by place the headers, fields, types and free data. A type `(a string)` or `(null)` says
   that a place with a list or an object may hold one, and `(a string)` at a place that ends in `[]` says that it is a
   list of strings. The check is that of the lists of Claude Code, with one model for a session. Free data is the
-  `parameters` of a function and the `arguments` of a call.
+  `parameters` of a function, which must be an object, and the `arguments` of a call, which must be a string. pi sends a
+  reasoning detail back as it came. So when a server puts a key of its own on one, the next request of pi has a field
+  that no list holds, and that request and each later one of the session are refused.
+- **The lists of openai** are made from the records alone. Those at `own` come from a `llama-server` and a stand-in.
+  Those at `openrouter` come from OpenRouter itself and a stand-in. The recording at OpenRouter holds no signed or
+  encrypted reasoning, so the entries for that (`signature`, `reasoning.summary`, `reasoning.encrypted`) and for the
+  marks of a cache (`cache_control`) have the origin `stand-in` alone: they were not seen with OpenRouter. The
+  recording showed no place there that the stand-in had not. A gateway for a kind of endpoint without lists ends at its
+  first line with "it has no lists for this kind of endpoint". The records are in `gateway/program/testdata/recording`.
+  `TestTheListsAreOfTheRecords` works the lists out of the records again, so an entry that was changed by hand fails it,
+  and so does a program at a kind of endpoint with no lists or with half a recording. `TestTheChatRecordingPasses` passes
+  each recorded request, and refuses it with one more field in any object, and in a strict run without one of the three
+  settings. A move of the pin of OpenCode or pi fails `TestTheListsNameThePinnedVersion` until the lists are new. To
+  make them again:
+  1. Record in yggdrasil as its `scripts/README.md` says ("When the pin of OpenCode or pi moves"). A person runs the
+     part at `openrouter`, since it costs. A program at a kind of endpoint needs both parts, `provider` and `stand-in`,
+     and a part may be in more than one folder.
+  2. Remove the program's old folders in `gateway/program/testdata/recording`. For each folder of the records make one of
+     the same name there, with `about.json`, `recording.jsonl` and `sessions.jsonl`
+     (`cat session-*.json >sessions.jsonl`).
+  3. For each program and kind, run `scripts/ygg-gateway-record.sh --lists FILE --program PROGRAM --endpoint KIND` of
+     the yggdrasil checkout that holds the records. FILE is the full path of `gateway/lists/PROGRAM-KIND.json` here.
+     Remove that file first, so that nothing old stays in it.
+  4. Read the difference, since the lists are the guard, and run `go test ./gateway/...`. The build and the start take
+     each file in `lists/`. A file with a new name goes into `TestTheTag`, `TestTheArgumentsOfTheStart` and
+     `TestGatewayHoldsTheTokenAlone` (an engine) too.
 - **What no list opens there:** a field for other models or a route to them, `plugins`, a search of the web,
   `extra_body` and the options of a provider; a tool that is not of the type `function`, under any name that ends in
   `tools`; a picture or a file that is not `data:`, by an address or a path; and a model's name that lets the provider
@@ -432,10 +457,26 @@ nothing else.
 - **Passing.** It passes `POST /v1/messages` and `POST /v1/messages/count_tokens` with the query `beta=true`, when the
   check takes the body. The request to the provider has the endpoint's credential, or no `authorization` when there is
   none, the body's bytes, the headers of the list, `content-type: application/json` of the gateway's own and the
-  `oauth-` value of `anthropic-beta`. The answer's status, headers and body go back as they come; no redirect is
-  followed. It dials only the socket, or the addresses that were given on the endpoint's port. Once the addresses
-  change, no new request uses a connection to an old one; an answer that is open comes whole. Over https it takes a
-  certificate of the endpoint's name alone, which nothing switches off. It looks up no name and uses no proxy.
+  `oauth-` value of `anthropic-beta`. No redirect is followed. It dials only the socket, or the addresses that were
+  given on the endpoint's port. Once the addresses change, no new request uses a connection to an old one; an answer
+  that is open comes whole. Over https it takes a certificate of the endpoint's name alone, which nothing switches off.
+  It looks up no name and uses no proxy.
+- **The answer.** Its status and headers go back, but for the headers of the connection and those that name an address:
+  `location`, `content-location`, `refresh` and `alt-svc`. No trailer goes back. The gateway asks for no compressed
+  answer and refuses one, also one that does not say so: with a credential an answer that is not UTF-8, or holds a zero
+  byte, is cut. It cuts an answer that holds the credential in a header or in the body, plain or as JSON may write it,
+  before a byte of it passes. The lines of one header count as one, also a folded one. A body that is no
+  `text/event-stream` is read whole first, up to 4 MiB, and of a stream no more than that is held. A stream passes event
+  by event, and the texts of the pieces are read as one, so that a credential in two of them is found. One that a server
+  splits over two events outside a text of the model, such as an error's message or an id, is not looked for: no event
+  holds the whole of it, and only a server that does this on purpose sends it so, and that server has it anyway. So an
+  event waits until its text went on for as long as the credential is, until another text began, or until the end. It
+  waits whatever it holds: a wait for the credential's beginning alone would tell a session whether a guess is right.
+  Comments and pings pass at once, after the search for the credential, so that a session sees a silent model live. All
+  else keeps its order, and a stream its bytes, however its lines end. At `openai` an answer with a 2xx is whole when a
+  stream had `[DONE]`, or a `finish_reason` and then its end, or when a body is one JSON object. Any other end is a
+  `cut`. A session reads one of a few fixed texts, with the status 502, when nothing of the answer passed yet; else its
+  connection breaks.
 - **Refusals** have the form of an error that the endpoint's protocol has, and a text that begins with `ygg-gateway
   refused`: 401 for the placeholder, 403 for a method, path, query, upgrade, encoding or what the check finds, 400 for a
   body that is not such JSON, 408 for a body that takes more than 60 seconds, 413 for a body over 32 MiB or a check over
@@ -445,11 +486,37 @@ nothing else.
   seconds. Each sandbox reaches the program from an address of its own, so one that opens all it may takes a
   sixteenth, and shuts out no other.
 - **Reports.** `answered` (session, path, model, status, the error's type, and for a 429 the value of
-  `anthropic-ratelimit-unified-status`), `refused`, `cut` (the connection to the provider broke) and, after `end` and
+  `anthropic-ratelimit-unified-status`), `refused`, `cut` (the answer broke off, or may not pass) and, after `end` and
   the session's requests, `ended` with the session's counts and last answer. No request of the session is sent after
   `ended`. For a session it does not know, `ended` says `unknown` and holds neither.
-- **A rejected token.** At a 401 of `claude` the program counts the tokens of one word itself, at most once a minute. A
-  401 to that request, and nothing else, makes it say `rejected`.
+- **Reports of openai.** Each request that was sent gives one line, when all is over: `cut` (with `cut: true`) for an
+  answer that is not whole or may not pass, else `answered`, also when the session ended or went away before the answer
+  did. Both hold the status, when one came, the `size` of the request in bytes, and `spent`: the `tokens` (`input`, of
+  which `cached` and `cache_write` are parts, and `output`) and the `cost` in dollars that the endpoint reported. Each
+  is null when it reported none, or something that is no number from 0 up, and when the answer was not whole. With a key
+  of the operator's own at the provider the cost is the fee and the upstream part, and null without that part, or when a
+  cost of 0 stands beside an upstream part and nothing says whose key it was. Of a usage that comes more than once the
+  largest counts. An error inside an answer with a 2xx is `error`, with its `code` from 400 to 599 or null; an empty
+  text or `false` is none. `ended` holds the sum in `spent`. A request for which no connection was made gives a `cut`
+  with none of these. No line holds a word of an answer.
+- **Signed reasoning.** Where the lists say that the program does not send it back, the first answer that holds an entry
+  of `reasoning_details` with a `signature` or `data`, or of the type `reasoning.encrypted`, gives `signed-reasoning`
+  with the session's name, once and before the answer passes. No other field is looked at, such as a `thought_signature`
+  in a call. Each further request of that session gets a 403.
+- **The small request** is the gateway's own. The line `small` (`model`, `program`, and `effort`, which is `""` for none
+  and else the word that the server gets) asks for one, once the endpoint has its addresses. At `claude` it counts the
+  tokens of one word. At `openai` it is one word and one tool, with an answer of at most one token, or of 16 at
+  `openrouter`, where some models take no less, and with the strict settings in a strict run. It may take five minutes
+  in all; a 429 and a 503 are tried again after five seconds each, and count when no later try gets a status. They go
+  one after the other. The answer `small` holds the three words, `passed`, the `status` when one came, and `error`,
+  `size` and `spent` as above, the last as the sum of the tries, or null when the last try may have cost something and
+  did not say it. `signed_reasoning` says that the answer held some that the program would not send back. A name that
+  lets the provider choose the model, or that ends in `:online`, is not sent, since each request of a session with it
+  would be refused: `refused` then says so. It passed when a 200 came with one whole answer and no error in it.
+- **A rejected credential.** At a 401 to a session the program sends the small request itself, with that session's model
+  and no effort: at most once a minute, with one try and 15 seconds. A 401 to that request, and nothing else, makes it
+  say `rejected`. No other act of a session causes one. At `openai` it can cost some tokens, so a `small` with
+  `confirms: true` reports it; `ended` comes after it.
 - **The end.** The program ends, and so cuts what is open, when its standard input closes or when no line came for
   eight seconds; it waits at most a second for who reads the reason. Before it reads a line it sets its core limit to
   0 and makes itself not dumpable: no other process of its user can open its memory, and no core handler gets it.
