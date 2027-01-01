@@ -31,16 +31,16 @@ const (
 type gateway struct {
 	network   netip.Prefix
 	port      uint16
-	lists     *Lists
-	token     string // set before the program listens
-	listening bool   // of the reader of the input alone
+	lists     map[string]*Lists // by the kind of the endpoint and the program
+	endpoint  *endpoint         // set by the first line, before the program listens, as is the way to it
 	transport *http.Transport
+	listening bool // of the reader of the input alone
 
 	outMu sync.Mutex
 	out   io.Writer
 
 	mu        sync.Mutex
-	addresses []netip.Addr        // where the provider is; the slice is replaced, never changed
+	addresses []netip.Addr        // where the endpoint is; none when it has a socket; the slice is replaced, never changed
 	live      map[string]*session // by name
 	used      map[[sha256.Size]byte]bool
 	given     []string // every placeholder, to take out of the names that are shown
@@ -51,6 +51,7 @@ type gateway struct {
 type session struct {
 	name        string
 	placeholder [sha256.Size]byte // its hash, so that a comparison takes the same time whatever is given
+	program     string            // the agent that runs in it
 	models      []string
 	ctx         context.Context // ends with the session
 	cancel      context.CancelFunc
@@ -63,15 +64,17 @@ type session struct {
 	last     *answer
 }
 
-func newGateway(network netip.Prefix, port uint16, lists *Lists, out io.Writer) *gateway {
-	g := &gateway{network: network, port: port, lists: lists, out: out, live: map[string]*session{}, used: map[[sha256.Size]byte]bool{}}
-	g.transport = g.provider()
+func newGateway(network netip.Prefix, port uint16, lists []*Lists, out io.Writer) *gateway {
+	g := &gateway{network: network, port: port, lists: map[string]*Lists{}, out: out, live: map[string]*session{}, used: map[[sha256.Size]byte]bool{}}
+	for _, l := range lists {
+		g.lists[l.kind+" "+l.program] = l
+	}
 	return g
 }
 
 // beginSession adds a session. A placeholder serves one try of one session, so none is taken twice. It says "begun"
 // once a request with the placeholder is accepted: at once, or when the program starts to listen.
-func (g *gateway) beginSession(name, placeholder string, models []string) string {
+func (g *gateway) beginSession(name, placeholder, program string, models []string) string {
 	sum := sha256.Sum256([]byte(placeholder))
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -83,7 +86,7 @@ func (g *gateway) beginSession(name, placeholder string, models []string) string
 	}
 	g.used[sum] = true
 	g.given = append(g.given, placeholder)
-	s := &session{name: name, placeholder: sum, models: models, open: map[net.Conn]bool{}, counts: map[tally]int{}}
+	s := &session{name: name, placeholder: sum, program: program, models: models, open: map[net.Conn]bool{}, counts: map[tally]int{}}
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 	g.live[name] = s
 	if g.listening {
@@ -155,9 +158,9 @@ func (g *gateway) release(s *session, c net.Conn) {
 	s.handlers.Done()
 }
 
-// beat starts to listen at the first beat that follows the token and addresses.
+// beat starts to listen at the first beat that follows the endpoint and its addresses. A socket needs none.
 func (g *gateway) beat() string {
-	if g.listening || len(g.addresses) == 0 {
+	if g.listening || len(g.addresses) == 0 && !g.endpoint.socket {
 		return ""
 	}
 	own, ok := ownAddress(g.network)
@@ -281,12 +284,19 @@ func (g *gateway) server() *http.Server {
 	}
 }
 
-// refuse answers in the provider's form of an error, and closes the connection.
-func refuse(w http.ResponseWriter, status int, message string) {
+// listsOf returns the lists of a program at the gateway's endpoint, or nil when there are none.
+func (g *gateway) listsOf(program string) *Lists { return g.lists[g.endpoint.kind+" "+program] }
+
+// refuse answers in the form of an error that the endpoint's protocol has, and closes the connection.
+func (g *gateway) refuse(w http.ResponseWriter, status int, message string) {
 	kind := map[int]string{400: "invalid_request_error", 401: "authentication_error", 403: "permission_error",
 		408: "timeout_error", 413: "request_too_large", 503: "overloaded_error"}[status]
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Connection", "close")
 	w.WriteHeader(status)
-	json.NewEncoder(w).Encode(map[string]any{"type": "error", "error": map[string]string{"type": kind, "message": message}})
+	body := map[string]any{"error": map[string]any{"message": message, "type": kind, "param": nil, "code": nil}}
+	if g.endpoint.kind == kindClaude {
+		body = map[string]any{"type": "error", "error": map[string]string{"type": kind, "message": message}}
+	}
+	json.NewEncoder(w).Encode(body)
 }

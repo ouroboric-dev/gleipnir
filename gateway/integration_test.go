@@ -248,7 +248,7 @@ func (r *rig) gateway(image, address string, spec Spec) *fed {
 			f.mu.Unlock()
 		}
 	}()
-	f.say(map[string]any{"token": r.token})
+	f.say(map[string]any{"endpoint": map[string]any{"kind": "claude", "credential": r.token, "strict": false}})
 	f.say(map[string]any{"addresses": []string{address}})
 	go func() {
 		for {
@@ -314,7 +314,7 @@ func (f *fed) stop() {
 func (f *fed) begin(name string) string {
 	f.r.t.Helper()
 	placeholder := "made-up-placeholder-" + random(16)
-	f.say(map[string]any{"begin": map[string]any{"placeholder": placeholder, "name": name, "models": []string{model}}})
+	f.say(map[string]any{"begin": map[string]any{"placeholder": placeholder, "name": name, "program": "claude-code", "models": []string{model}}})
 	f.await(`{"begun":{"name":"` + name + `"`)
 	return placeholder
 }
@@ -720,7 +720,7 @@ func TestRemoveRightAfterTheStart(t *testing.T) {
 	}
 	t.Cleanup(func() { r.remove("rm", "-f", "-i", "-t", "0", g.Name) })
 	go func() {
-		_, _ = fmt.Fprintf(g.Stdin, "{\"token\":%q}\n{\"addresses\":[%q]}\n", r.token, address)
+		_, _ = fmt.Fprintf(g.Stdin, "{\"endpoint\":{\"kind\":\"claude\",\"credential\":%q,\"strict\":false}}\n{\"addresses\":[%q]}\n", r.token, address)
 		for {
 			if _, err := io.WriteString(g.Stdin, "{\"beat\":true}\n"); err != nil {
 				return

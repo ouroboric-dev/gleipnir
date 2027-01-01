@@ -33,6 +33,7 @@ const (
 	anAuthorization = "the authorization of this request"
 	aRequest        = "a method, path or query"
 	anEncoding      = "an encoding"
+	noLists         = "a program that has no lists here"
 	anUpgrade       = "an upgrade"
 	aLargeBody      = "a body over 32 MiB"
 	aSlowBody       = "a body that took more than 60 seconds"
@@ -44,8 +45,21 @@ const (
 func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	c := r.Context().Value(connKey{}).(net.Conn)
 	// HEAD /api/hello is what the program sends with no credential. It gets 401 and is never named.
-	hello := r.Method == http.MethodHead && r.RequestURI == "/api/hello"
+	claude := g.endpoint.kind == kindClaude
+	hello := claude && r.Method == http.MethodHead && r.RequestURI == "/api/hello"
 	s := g.take(r.Header.Values("Authorization"), c)
+	program := "claude-code"
+	if !claude {
+		program = "" // which it is, only a session says
+	}
+	if s != nil {
+		program = s.program
+	}
+	lists := g.listsOf(program)
+	version := "" // says which lists refused
+	if lists != nil {
+		version = " (lists for " + lists.title() + ")"
+	}
 	if s == nil {
 		// Nothing of the body is read, also not to throw it away before the connection closes.
 		http.NewResponseController(w).SetReadDeadline(time.Unix(1, 0))
@@ -53,15 +67,19 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			path, _, _ := strings.Cut(r.RequestURI, "?")
 			g.report("refused", answer{Path: g.shown(path), Status: 401, Kind: anAuthorization})
 		}
-		refuse(w, http.StatusUnauthorized, "ygg-gateway refused "+anAuthorization+g.version())
+		g.refuse(w, http.StatusUnauthorized, "ygg-gateway refused "+anAuthorization+version)
 		return
 	}
 	defer g.release(s, c)
 	path := ""
-	for _, p := range []string{pathMessages, pathCount} {
-		if r.Method == http.MethodPost && r.RequestURI == p+"?beta=true" && g.lists.paths[p] != nil {
-			path = p
+	if claude {
+		for _, p := range []string{pathMessages, pathCount} {
+			if r.Method == http.MethodPost && r.RequestURI == p+"?beta=true" && lists != nil && lists.paths[p] != nil {
+				path = p
+			}
 		}
+	} else if r.Method == http.MethodPost && r.RequestURI == g.endpoint.path+pathChat {
+		path = pathChat
 	}
 	// deny refuses a request, of which nothing goes to the provider. name came from the session.
 	deny := func(status int, kind, name, note string) {
@@ -79,7 +97,7 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			text += `: "` + what + `"`
 		}
 		http.NewResponseController(w).SetReadDeadline(time.Unix(1, 0))
-		refuse(w, status, text+note+g.version())
+		g.refuse(w, status, text+note+version)
 	}
 	upgrade := r.Header.Get("Upgrade")
 	for _, v := range r.Header.Values("Connection") {
@@ -94,10 +112,13 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case hello:
 		g.note(s, answer{Name: s.name, Path: "/api/hello", Status: 401}, false)
 		http.NewResponseController(w).SetReadDeadline(time.Unix(1, 0))
-		refuse(w, http.StatusUnauthorized, "ygg-gateway refused "+anAuthorization+g.version())
+		g.refuse(w, http.StatusUnauthorized, "ygg-gateway refused "+anAuthorization+version)
 		return
 	case path == "":
 		deny(403, aRequest, r.Method+" "+r.RequestURI, "")
+		return
+	case lists == nil:
+		deny(403, noLists, s.program, "")
 		return
 	case upgrade != "":
 		deny(403, anUpgrade, upgrade, "")
@@ -137,11 +158,16 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	defer context.AfterFunc(s.ctx, cancel)()
 	checking, done := context.WithTimeout(ctx, shorten(checkOverride, checkTime))
-	refusal := g.lists.Check(checking, path, r.Header.Values("Anthropic-Beta"), s.models, body)
+	var refusal *Refusal
+	if claude {
+		refusal = lists.Check(checking, path, r.Header.Values("Anthropic-Beta"), s.models, body)
+	} else {
+		refusal = lists.CheckChat(checking, g.endpoint.strict, s.models[0], body)
+	}
 	done()
 	switch {
 	case s.ctx.Err() != nil || ctx.Err() != nil:
-		panic(http.ErrAbortHandler) // ended: the token is added to nothing of this session any more
+		panic(http.ErrAbortHandler) // ended: the credential is added to nothing of this session any more
 	case refusal != nil && refusal.Kind == tooSlow:
 		deny(413, tooSlow, "", "")
 		return
@@ -151,9 +177,6 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	g.pass(ctx, w, r, s, path, body)
 }
-
-// version says which lists refused.
-func (g *gateway) version() string { return " (lists for Claude Code " + g.lists.version + ")" }
 
 func (g *gateway) reserve(s *session, size int64) bool {
 	g.mu.Lock()
@@ -195,21 +218,24 @@ var ownHeaders = []string{"authorization", "x-api-key", "proxy-authorization", "
 // hopHeaders belong to one connection, so the provider's are not the session's.
 var hopHeaders = []string{"Connection", "Keep-Alive", "Proxy-Authenticate", "Proxy-Connection", "Te", "Trailer", "Transfer-Encoding", "Upgrade"}
 
-// request makes a request to the provider with the token. It is the one place that the token goes to.
-func (g *gateway) request(ctx context.Context, path string, body []byte) (*http.Request, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://"+providerName+path+"?beta=true", bytes.NewReader(body))
+// request makes a request to the endpoint with its credential, when it has one. It is the one place that the
+// credential goes to. target is what the protocol adds to the endpoint's path, with its query.
+func (g *gateway) request(ctx context.Context, target string, body []byte) (*http.Request, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, g.endpoint.base()+target, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Authorization", "Bearer "+g.token)
+	if g.endpoint.credential != "" {
+		req.Header.Set("Authorization", "Bearer "+g.endpoint.credential)
+	}
 	req.Header.Set("Content-Type", "application/json")
 	return req, nil
 }
 
 // oauth is the value of anthropic-beta that a subscription's token is used with, as the lists of path hold it.
-func (g *gateway) oauth(path string) string {
+func (l *Lists) oauth(path string) string {
 	var out []string
-	if p := g.lists.paths[path]; p != nil {
+	if p := l.paths[path]; p != nil {
 		for v := range p.beta {
 			if strings.HasPrefix(v, "oauth-") {
 				out = append(out, v)
@@ -232,23 +258,27 @@ func (g *gateway) pass(ctx context.Context, w http.ResponseWriter, r *http.Reque
 		}
 		panic(http.ErrAbortHandler)
 	}
-	req, err := g.request(ctx, path, body)
+	claude, lists, target := g.endpoint.kind == kindClaude, g.listsOf(s.program), path
+	if claude {
+		target += "?beta=true"
+	}
+	req, err := g.request(ctx, target, body)
 	if err != nil {
 		broken()
 	}
-	listed := g.lists.paths[path].headers
+	listed := lists.paths[path].headers
 	for name, values := range r.Header {
 		if low := strings.ToLower(name); listed[low] && !slices.Contains(ownHeaders, low) {
 			req.Header[name] = slices.Clone(values)
 		}
 	}
-	if beta := strings.Join(req.Header.Values("Anthropic-Beta"), ","); !strings.Contains(","+strings.ReplaceAll(beta, " ", ""), ",oauth-") {
-		req.Header.Set("Anthropic-Beta", strings.TrimPrefix(beta+","+g.oauth(path), ","))
+	if beta := strings.Join(req.Header.Values("Anthropic-Beta"), ","); claude && !strings.Contains(","+strings.ReplaceAll(beta, " ", ""), ",oauth-") {
+		req.Header.Set("Anthropic-Beta", strings.TrimPrefix(beta+","+lists.oauth(path), ","))
 	}
 	if _, ok := req.Header["User-Agent"]; !ok {
 		req.Header.Set("User-Agent", "") // or Go puts its own
 	}
-	res, err := g.transport.RoundTrip(req) // it follows no redirect
+	res, err := g.way().RoundTrip(req) // it follows no redirect
 	if err != nil {
 		broken()
 	}
@@ -261,12 +291,12 @@ func (g *gateway) pass(ctx context.Context, w http.ResponseWriter, r *http.Reque
 		}
 		a.Type = errorType(res.Header.Get("Content-Encoding"), start)
 	}
-	if res.StatusCode == http.StatusTooManyRequests {
+	if claude && res.StatusCode == http.StatusTooManyRequests {
 		a.Ratelimit = ratelimit(res.Header.Get("Anthropic-Ratelimit-Unified-Status"))
 	}
 	g.note(s, a, true)
 	g.report("answered", a)
-	if res.StatusCode == http.StatusUnauthorized {
+	if claude && res.StatusCode == http.StatusUnauthorized {
 		g.ask(s, said.Model)
 	}
 	header := w.Header()
@@ -345,14 +375,19 @@ func ratelimit(value string) string {
 	return "other"
 }
 
-// provider returns the way to the provider: to the addresses that were given and no other, with no proxy and no name
-// server, and only when the certificate is the provider's name's.
-func (g *gateway) provider() *http.Transport {
-	port := providerPort
-	if portOverride != "" {
+// transport returns the way to the endpoint: through the socket, or to these addresses and no other.
+// It has no proxy and no name server. Over https the certificate has to be the endpoint's name's, and nothing in the
+// program switches that check off.
+func (e *endpoint) transport(addresses []netip.Addr) *http.Transport {
+	port := e.port
+	if portOverride != "" && e.kind != kindOwn {
 		port = portOverride
 	}
-	config := &tls.Config{ServerName: providerName, MinVersion: tls.VersionTLS12}
+	socket := socketFile
+	if socketOverride != "" {
+		socket = socketOverride
+	}
+	config := &tls.Config{ServerName: e.name, MinVersion: tls.VersionTLS12}
 	if authorityOverride != "" {
 		config.RootCAs = x509.NewCertPool()
 		pem, _ := base64.StdEncoding.DecodeString(authorityOverride)
@@ -367,9 +402,9 @@ func (g *gateway) provider() *http.Transport {
 		MaxIdleConnsPerHost: 16,
 		IdleConnTimeout:     90 * time.Second,
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			g.mu.Lock()
-			addresses := g.addresses
-			g.mu.Unlock()
+			if e.socket {
+				return dialer.DialContext(ctx, "unix", socket)
+			}
 			err := errors.New("no address")
 			for _, a := range addresses {
 				var c net.Conn
@@ -382,13 +417,22 @@ func (g *gateway) provider() *http.Transport {
 	}
 }
 
-// setProvider takes new addresses. A connection to an old one that waits to be used again is closed.
+// way returns the transport for a new request.
+func (g *gateway) way() *http.Transport {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.transport
+}
+
+// setProvider takes new addresses. They get a transport of their own, so that no later request takes a connection to an
+// old one. An answer that is open ends on the old transport, whose connections close once they are idle.
 func (g *gateway) setProvider(addresses []netip.Addr) {
 	g.mu.Lock()
-	same := slices.Equal(g.addresses, addresses)
-	g.addresses = addresses
-	g.mu.Unlock()
-	if !same {
-		g.transport.CloseIdleConnections()
+	defer g.mu.Unlock()
+	if slices.Equal(g.addresses, addresses) {
+		return
 	}
+	old := g.transport
+	g.addresses, g.transport = addresses, g.endpoint.transport(addresses)
+	old.CloseIdleConnections()
 }

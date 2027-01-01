@@ -3,6 +3,7 @@
 package main
 
 import (
+	"fmt"
 	"io"
 	"net"
 	"strings"
@@ -101,22 +102,27 @@ func TestTheLimitsOnConnections(t *testing.T) {
 func TestNothingAfterEnded(t *testing.T) {
 	provider := stand(t, okay)
 	g := fed(t, "")
-	p := g.begin("a")
-	done := make(chan reply, 1)
-	go func() { done <- g.post(p, toMessages, sized(31<<20)) }()
-	time.Sleep(time.Second) // the body is taken and its check runs, under the race detector for seconds
+	control, p := g.begin("control"), g.begin("a")
+	request := func(placeholder, body string) string {
+		return fmt.Sprintf("POST %s HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer %s\r\nContent-Length: %d\r\n\r\n%s", toMessages, placeholder, len(body), body)
+	}
+	if r := g.rawRequest(request(control, sized(0))); r.status != 200 || len(provider.took()) != 1 {
+		t.Fatalf("control: the request of a live session: %d %v", r.status, r.err)
+	}
+	// The last byte comes alone, once the program has the others. So the check, which takes far longer than the "end"
+	// after it, has just begun when the session ends.
+	c, large := dial(t, g, "127.0.0.1", "127.0.0.1"), request(p, sized(31<<20))
+	io.WriteString(c, large[:len(large)-1])
+	time.Sleep(500 * time.Millisecond)
+	io.WriteString(c, large[len(large)-1:])
+	time.Sleep(20 * time.Millisecond)
 	ended, _ := g.finish("a")
 	if ended["counts"] == nil || ended["unknown"] != nil {
 		t.Errorf("ended %v", ended)
 	}
-	before := len(provider.took())
-	<-done
 	time.Sleep(3 * time.Second)
-	if n := len(provider.took()); n != before {
-		t.Errorf("%d requests reached the provider after ended", n-before)
-	}
-	if before != 0 {
-		t.Logf("the request was through before its session ended, so the test shows less than it should")
+	if n := len(provider.took()); n != 1 {
+		t.Errorf("%d requests of the ended session reached the provider", n-1)
 	}
 	// A session that is not known here is said to be so, and has no counts and no last answer to read.
 	unknown, _ := g.finish("never-begun")

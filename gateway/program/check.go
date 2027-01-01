@@ -22,27 +22,27 @@ const (
 	missing   = "a block with no type at"
 	tooSlow   = "a check that took too long"
 	aModel    = "a model"
+	notStrict = "a request without a setting that this strict run needs"
 	aValue    = "a value at"
 	aString   = "(a string)" // the lists' word for a place whose value may be a string
+	aNull     = "(null)"     // for one that may be null where it also holds a list or an object
 	noType    = "(no type)"  // and for a block that has no type
 	maxNested = 128          // the recorded places go 8 deep; a tool's input and schema add their own
 	// maxMembers is the most members of an object outside free data. An object of the recording has at most a dozen.
 	maxMembers = 64
 )
 
-var roles = []string{"user", "assistant", "system"}
-
 // Refusal says why a body does not pass.
 type Refusal struct {
-	Status  int    // 400 for a body that is not such JSON, else 403
-	Kind    string // what was refused
-	Name    string // which: it may come from the session, so it is quoted wherever it is shown
-	Note    string // what the gateway adds from its own knowledge, shown whole
-	Version string // the version of the lists
+	Status int    // 400 for a body that is not such JSON, else 403
+	Kind   string // what was refused
+	Name   string // which: it may come from the session, so it is quoted wherever it is shown
+	Note   string // what the gateway adds from its own knowledge, shown whole
+	Lists  string // which lists refused
 }
 
 func (r *Refusal) Error() string {
-	return fmt.Sprintf("ygg-gateway refused %s: %s (lists for Claude Code %s)", r.Kind, strconv.Quote(r.Name)+r.Note, r.Version)
+	return fmt.Sprintf("ygg-gateway refused %s: %s (lists for %s)", r.Kind, strconv.Quote(r.Name)+r.Note, r.Lists)
 }
 
 // Check says whether the body of a request to path may pass, for a session that may ask for models. beta holds the
@@ -57,22 +57,28 @@ func (r *Refusal) Error() string {
 // the body is refused for the field or the type.
 // The check ends when ctx does, and the body is then refused: who calls it gives it the time that a check may take.
 func (l *Lists) Check(ctx context.Context, path string, beta, models []string, body []byte) *Refusal {
-	refusal := func(status int, kind, name string) *Refusal {
-		return &Refusal{Status: status, Kind: kind, Name: name, Version: l.version}
-	}
-	late := func() *Refusal { return refusal(413, tooSlow, "the body") }
 	p := l.paths[path]
 	if p == nil {
-		return refusal(403, aPath, path)
+		return l.refusal(403, aPath, path)
 	}
 	for _, line := range beta {
 		for _, v := range strings.Split(line, ",") {
 			// Of space and tab alone, as a header is: the value goes on as it came.
 			if v = strings.Trim(v, " \t"); v != "" && !p.beta[v] {
-				return refusal(403, aBeta, v)
+				return l.refusal(403, aBeta, v)
 			}
 		}
 	}
+	return l.checkBody(ctx, path, models, body, nil)
+}
+
+func (l *Lists) refusal(status int, kind, name string) *Refusal {
+	return &Refusal{Status: status, Kind: kind, Name: name, Lists: l.title()}
+}
+
+func (l *Lists) checkBody(ctx context.Context, path string, models []string, body []byte, c *chat) *Refusal {
+	refusal := l.refusal
+	late := func() *Refusal { return refusal(413, tooSlow, "the body") }
 	switch {
 	case !utf8.Valid(body):
 		return refusal(400, notJSON, "bytes that are not UTF-8")
@@ -84,7 +90,7 @@ func (l *Lists) Check(ctx context.Context, path string, beta, models []string, b
 	if ctx.Err() != nil {
 		return late()
 	}
-	w := &walker{ctx: ctx, p: p, b: body, models: models}
+	w := &walker{ctx: ctx, l: l, p: l.paths[path], b: body, models: models, chat: c}
 	at := w.space(0)
 	if body[at] != '{' {
 		return refusal(400, notJSON, "not an object")
@@ -98,7 +104,7 @@ func (l *Lists) Check(ctx context.Context, path string, beta, models []string, b
 	case w.out != "":
 		return refusal(403, wayOut, w.out)
 	case w.first != nil:
-		w.first.Version = l.version
+		w.first.Lists = l.title()
 		return w.first
 	case !w.model:
 		return refusal(403, aModel, "no model")
@@ -146,9 +152,11 @@ func stringEnd(b []byte, i int) int {
 type walker struct {
 	ctx    context.Context
 	steps  int // the things read, to look at ctx from time to time
+	l      *Lists
 	p      *pathLists
 	b      []byte
 	models []string
+	chat   *chat    // nil for claude
 	model  bool     // the field model was there, with a name of the session
 	broken string   // why the body is not the JSON it must be
 	out    string   // the first way out
@@ -244,11 +252,15 @@ func (w *walker) object(i int, place string) {
 	typeAt := -1
 	for i = w.space(i + 1); w.b[i] != '}'; {
 		key, _ := w.text(i)
-		if seen[key] {
+		same := key
+		if w.chat != nil {
+			same = fold(key) // some servers read a key in any letter case
+		}
+		if seen[same] {
 			w.broken = "a key twice: " + key
 			return
 		}
-		seen[key] = true
+		seen[same] = true
 		if len(members) == maxMembers {
 			name := place
 			if name == "" {
@@ -290,7 +302,11 @@ func (w *walker) typed(place string, i int) (string, bool) {
 	known := w.p.types[place]
 	if i < 0 {
 		last := place[strings.LastIndexByte(place, '.')+1:]
-		needs := len(known) > 0 || last == "tools[]" || last == "system[]" || last == "content[]" || last == "source"
+		needs := len(known) > 0 || last == "tools[]" || last == "system[]" || last == "content[]" || last == "source" ||
+			last == "tool_calls[]" || last == "reasoning_details[]"
+		if w.chat != nil && closedChatType(place, noType) != "" {
+			w.way("a tool with no type at " + place)
+		}
 		if needs && !known[noType] {
 			w.refuse(missing, place)
 		}
@@ -300,7 +316,13 @@ func (w *walker) typed(place string, i int) (string, bool) {
 	if !ok {
 		value = "(not a string)"
 	}
-	if why := closedType(place, value); why != "" {
+	why := ""
+	if w.chat != nil {
+		why = closedChatType(place, value)
+	} else {
+		why = closedType(place, value)
+	}
+	if why != "" {
 		w.way(why + " at " + place + " = " + value)
 	}
 	// A value that begins with "(" is one of the lists' own words, never a type.
@@ -319,8 +341,13 @@ func (w *walker) field(place, at string, m member) {
 	}
 	// A key with a mark of a place could pass for another field's: it is never on the lists.
 	spelled := strings.ContainsAny(m.key, ".<>[]")
-	if closedField(m.key) {
+	if w.chat == nil && closedField(m.key) {
 		w.way("the field " + p)
+	}
+	if w.chat != nil && p != "model" {
+		if why := closedChatField(m.key); why != "" {
+			w.way("the field " + p + ", " + why)
+		}
 	}
 	listed := !spelled && w.p.fields[p]
 	if !listed {
@@ -344,16 +371,23 @@ func (w *walker) field(place, at string, m member) {
 			}
 			return
 		}
+		if w.chat != nil && choosesModel(w.l.kind, name) {
+			w.way("model = " + name)
+		}
 		w.model = true
 		return
 	case place == "messages[]" && m.key == "role":
-		if role, ok := w.text(m.at); !ok || !slices.Contains(roles, role) {
+		if role, ok := w.text(m.at); !ok || !w.l.roles[role] {
 			w.refuse(aValue, p+" = "+role)
 		}
 	case place == "" && m.key == "stream":
 		if c := w.b[m.at]; c != 't' && c != 'f' {
 			w.refuse(aValue, p)
 		}
+	}
+	if w.chat != nil {
+		w.chatField(p, m.at)
+		w.chatString(p, m.at)
 	}
 	w.value(m.at, p)
 }
@@ -379,6 +413,16 @@ func (w *walker) value(i int, p string) {
 				w.object(i, p+"[]")
 			case '[':
 				w.refuse(aValue, p+" (a list in a list)")
+			case '"':
+				if w.chat != nil {
+					w.chatString(p+"[]", i)
+					if closedChatType(p+"[]", aString) != "" {
+						w.way("a tool that is a word at " + p)
+					}
+				}
+				if !w.p.types[p+"[]"][aString] {
+					w.refuse(aValue, p+" (an element that is no object)")
+				}
 			default:
 				w.refuse(aValue, p+" (an element that is no object)")
 			}
@@ -387,11 +431,14 @@ func (w *walker) value(i int, p string) {
 			}
 		}
 	case '"':
+		if w.chat != nil && closedChatType(p, aString) != "" {
+			w.way("a tool that is a word at " + p)
+		}
 		if (list || object) && !w.p.types[p][aString] {
 			w.refuse(aValue, p+" (a string)")
 		}
 	default:
-		if list || object {
+		if (list || object) && !(w.b[i] == 'n' && w.p.types[p][aNull]) {
 			w.refuse(aValue, p+" (no list and no object)")
 		}
 	}

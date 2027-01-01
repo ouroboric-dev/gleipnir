@@ -5,11 +5,14 @@ import (
 	"io"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -64,6 +67,39 @@ func TestTheTag(t *testing.T) {
 	}
 }
 
+// program writes a script that can be run. No other test starts a program meanwhile: that one would hold this file open
+// for writing until it runs, and Linux runs no file that is open so ("text file busy").
+func program(t *testing.T, path, script string) {
+	t.Helper()
+	syscall.ForkLock.RLock()
+	defer syscall.ForkLock.RUnlock()
+	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A script runs at once, also while other tests start programs.
+func TestAScriptRunsAtOnce(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	var others sync.WaitGroup
+	for range 8 {
+		others.Go(func() {
+			for ctx.Err() == nil {
+				_ = exec.Command("true").Run()
+			}
+		})
+	}
+	defer others.Wait()
+	defer cancel()
+	for i := range 500 {
+		path := filepath.Join(t.TempDir(), "script")
+		program(t, path, "#!/bin/sh\n")
+		if err := exec.Command(path).Run(); err != nil {
+			t.Fatalf("script %d: %v", i, err)
+		}
+	}
+}
+
 // fake returns an engine whose client is a shell script that notes its arguments, one a line, and then runs body.
 func fake(t *testing.T, body string) (Engine, func() string) {
 	t.Helper()
@@ -72,9 +108,7 @@ func fake(t *testing.T, body string) (Engine, func() string) {
 	script := "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done >>" + log + "\n" +
 		"if [ \"$1 $2\" = 'network inspect' ]; then echo '10.89.7.0/24 '; exit 0; fi\n" + body + "\n"
 	path := filepath.Join(dir, "podman")
-	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	program(t, path, script)
 	return Engine{Podman: path, Work: dir, Env: []string{"CONTAINER_HOST=unix:///made-up"}}, func() string { b, _ := os.ReadFile(log); return string(b) }
 }
 
@@ -116,7 +150,7 @@ cat >/dev/null`)
 		if err != nil {
 			t.Fatal(err)
 		}
-		io.WriteString(g.Stdin, `{"token":"`+made+`"}`+"\n"+`{"begin":{"placeholder":"made-up-placeholder-012345"}}`+"\n")
+		io.WriteString(g.Stdin, `{"endpoint":{"kind":"claude","credential":"`+made+`","strict":false}}`+"\n"+`{"begin":{"placeholder":"made-up-placeholder-012345"}}`+"\n")
 		g.Stdin.Close()
 		io.Copy(io.Discard, g.Stdout)
 		if code := g.Wait(); code != 0 {
@@ -204,13 +238,13 @@ func TestTheReasonOfAnEnd(t *testing.T) {
 		script, reason string
 		code           int
 	}{
-		"a reason of the program": {`echo 'ygg-gateway: a second token' >&2; exit 1`, "a second token", 1},
+		"a reason of the program": {`echo 'ygg-gateway: a second endpoint' >&2; exit 1`, "a second endpoint", 1},
 		"the input closed":        {`echo 'ygg-gateway: standard input closed' >&2; exit 0`, "standard input closed", 0},
 		"another text":            {`echo 'ygg-gateway: the token is made-up' >&2; exit 1`, "unknown reason", 1},
 		"the engine's text":       {`echo 'Error: made up' >&2; exit 125`, "unknown reason", 125},
-		"text after a reason":     {`printf 'ygg-gateway: a second token\nmore\n' >&2; exit 1`, "unknown reason", 1},
+		"text after a reason":     {`printf 'ygg-gateway: a second endpoint\nmore\n' >&2; exit 1`, "unknown reason", 1},
 		"nothing":                 {`exit 137`, "unknown reason", 137},
-		"a megabyte first":        {`head -c 1048576 /dev/zero | tr '\0' x >&2; printf '\nygg-gateway: a second token\n' >&2; exit 1`, "a second token", 1},
+		"a megabyte first":        {`head -c 1048576 /dev/zero | tr '\0' x >&2; printf '\nygg-gateway: a second endpoint\n' >&2; exit 1`, "a second endpoint", 1},
 	} {
 		e, _ := fake(t, c.script)
 		g, err := Start(context.Background(), e, spec)
@@ -223,6 +257,17 @@ func TestTheReasonOfAnEnd(t *testing.T) {
 		}
 		if n := len(g.stderr.b); n > 4<<10 {
 			t.Errorf("%s: %d bytes of standard error are kept", what, n)
+		}
+	}
+}
+
+// Each reason of the program is shown as it is. One that this package does not list would be "unknown reason".
+func TestEveryReasonIsListed(t *testing.T) {
+	defined, _ := inSource(t)
+	for _, reason := range defined {
+		g := &Gateway{stderr: &tail{b: []byte("ygg-gateway: " + reason + "\n")}}
+		if got := g.Reason(); got != reason {
+			t.Errorf("the program ends with %q, and an operator reads %q", reason, got)
 		}
 	}
 }
@@ -308,9 +353,7 @@ func TestStartAndBuildRefuse(t *testing.T) {
 	if _, err := Start(cancelled, e, spec); err == nil || ran() != "" {
 		t.Errorf("a start whose context is cancelled: %v, ran %q", err, ran())
 	}
-	if err := os.WriteFile(e.Podman, []byte("#!/bin/sh\n[ \"$1\" = network ] && echo '10.89.7.0/24 10.89.8.0/24 '\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	program(t, e.Podman, "#!/bin/sh\n[ \"$1\" = network ] && echo '10.89.7.0/24 10.89.8.0/24 '\n")
 	if _, err := Start(ctx, e, spec); err == nil || !strings.Contains(err.Error(), "2 IPv4 subnets") {
 		t.Errorf("a network with two subnets: %v", err)
 	}

@@ -83,12 +83,11 @@ func (a authority) leaf(name string) tls.Certificate {
 
 func setUpTheStandIn() {
 	testAuthority = newAuthority()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
+	port, err := nextPort()
 	if err != nil {
 		panic(err)
 	}
-	standPort = l.Addr().(*net.TCPAddr).Port
-	l.Close()
+	standPort = port
 	testLinks = " -X main.portOverride=" + strconv.Itoa(standPort) + " -X main.authorityOverride=" + base64.StdEncoding.EncodeToString(testAuthority.pem)
 }
 
@@ -100,6 +99,7 @@ type got struct {
 }
 
 type standIn struct {
+	address string // where a plain one listens
 	sync.Mutex
 	requests []got
 }
@@ -252,6 +252,9 @@ func (g *program) rawRequest(request string) reply {
 	io.WriteString(c, request)
 	method, _, _ := strings.Cut(request, " ")
 	res, err := http.ReadResponse(c.r, &http.Request{Method: method})
+	if err == nil && res.StatusCode == http.StatusContinue {
+		res, err = http.ReadResponse(c.r, &http.Request{Method: method})
+	}
 	if err != nil {
 		return reply{err: err}
 	}

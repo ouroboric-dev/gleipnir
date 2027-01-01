@@ -8,8 +8,10 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
+	mathrand "math/rand/v2"
 	"net"
 	"net/http"
 	"os"
@@ -18,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -117,12 +120,52 @@ type program struct {
 
 func freePort(t *testing.T) int {
 	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
+	port, err := nextPort()
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer l.Close()
-	return l.Addr().(*net.TCPAddr).Port
+	return port
+}
+
+// lastPort is where nextPort goes on. It begins at random, since the tests can run twice at once on a machine.
+var lastPort atomic.Int32
+
+func init() { lastPort.Store(int32(12000 + mathrand.IntN(15000))) }
+
+// nextPort returns a port on which nobody listens, and each one once. It is below those that Linux gives to whoever asks
+// for any: one of these can be another's before the program listens on it.
+func nextPort() (int, error) {
+	var err error
+	for range 1000 {
+		port := int(lastPort.Add(1))
+		var l net.Listener
+		if l, err = net.Listen("tcp", "127.0.0.1:"+strconv.Itoa(port)); err == nil {
+			return port, l.Close()
+		}
+	}
+	return 0, err
+}
+
+// Linux gives a port of its range to whoever asks for any, such as each connection that a test makes.
+func TestNobodyIsGivenAFreePort(t *testing.T) {
+	b, err := os.ReadFile("/proc/sys/net/ipv4/ip_local_port_range")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var low, high int
+	if _, err := fmt.Sscan(string(b), &low, &high); err != nil {
+		t.Fatal(err)
+	}
+	if low < 32768 {
+		t.Skipf("this machine gives ports from %d", low)
+	}
+	seen := map[int]bool{}
+	for _, port := range []int{standPort, freePort(t), freePort(t)} {
+		if port >= low && port <= high || seen[port] {
+			t.Errorf("port %d is within %d to %d, or was taken before", port, low, high)
+		}
+		seen[port] = true
+	}
 }
 
 // run starts cmd as a gateway and reads what it writes.
@@ -229,11 +272,16 @@ func (g *program) line() string {
 	return ""
 }
 
+// claude is the first line's value for the endpoint claude, in a run that is not strict.
+func claude(token string) map[string]any {
+	return map[string]any{"kind": "claude", "credential": token, "strict": false}
+}
+
 // ready feeds a made-up token, an address and a beat, and waits for "ready".
 func (g *program) ready() {
 	g.t.Helper()
 	g.token = "made-up-" + rand.Text()
-	g.send("token", g.token)
+	g.send("endpoint", claude(g.token))
 	g.send("addresses", []string{"127.0.0.1"})
 	g.send("beat", true)
 	if l := g.line(); l != `{"ready":{}}` {
@@ -253,7 +301,7 @@ func (g *program) begin(name string) string {
 func (g *program) sendBegin(name string) string {
 	g.t.Helper()
 	p := rand.Text()
-	g.send("begin", map[string]any{"placeholder": p, "name": name, "models": []string{"claude-sonnet-5-5"}})
+	g.send("begin", map[string]any{"placeholder": p, "name": name, "program": "claude-code", "models": []string{"claude-sonnet-5-5"}})
 	return p
 }
 
@@ -342,14 +390,19 @@ func TestFeed(t *testing.T) {
 	g := start(t, "")
 	time.Sleep(200 * time.Millisecond)
 	if g.listens() {
-		t.Error("it listens before the token")
+		t.Error("it listens before the first line")
 	}
-	g.send("token", "made-up-"+rand.Text())
+	g.send("endpoint", claude("made-up-"+rand.Text()))
+	g.send("beat", true)
+	time.Sleep(200 * time.Millisecond)
+	if g.listens() {
+		t.Error("it listens at a beat before the addresses")
+	}
 	g.send("addresses", []string{"127.0.0.1", "127.0.0.3"})
 	g.sendBegin("given-before-ready") // a restarted gateway gets the live sessions before it says ready
 	time.Sleep(200 * time.Millisecond)
 	if g.listens() {
-		t.Error("it listens before the first beat")
+		t.Error("it listens before a beat after the addresses")
 	}
 	g.send("beat", true)
 	if l := g.line(); l != `{"ready":{}}` {
@@ -378,13 +431,15 @@ func TestABadTokenEndsIt(t *testing.T) {
 		t.Fatal("control: the check does not find a planted value or length")
 	}
 	quote := func(s string) string { b, _ := json.Marshal(s); return string(b) }
-	token := func(s string) string { return `{"token":` + quote(s) + `}` }
+	token := func(s string) string {
+		return `{"endpoint":{"kind":"claude","credential":` + quote(s) + `,"strict":false}}`
+	}
 	good := token(made)
 	placeholder := rand.Text()
 	begin := func(p, name string) string {
-		return `{"begin":{"placeholder":"` + p + `","name":"` + name + `","models":["m"]}}`
+		return `{"begin":{"placeholder":"` + p + `","name":"` + name + `","program":"claude-code","models":["m"]}}`
 	}
-	const badToken, badFirst, badLine = "credentials.claude", "the first line is not the token", "a line that is not one of the protocol's"
+	const badToken, badFirst, badLine = "the endpoint's credential is not one", "the first line is not an endpoint", "a line that is not one of the protocol's"
 	for name, tc := range map[string]struct {
 		lines  []string
 		secret string
@@ -395,11 +450,15 @@ func TestABadTokenEndsIt(t *testing.T) {
 		"a token with a space":            {[]string{token(made[:10] + " " + made[10:])}, made[:10], badToken},
 		"a token with a carriage return":  {[]string{token(made + "\r")}, made, badToken},
 		"a token with a byte past ASCII":  {[]string{token(made + "é")}, made, badToken},
-		"a token that is no string":       {[]string{`{"token":12345678901234567890123}`}, "12345678901234567890123", badToken},
+		"a token that is no string":       {[]string{`{"endpoint":{"kind":"claude","credential":12345678901234567890123,"strict":false}}`}, "12345678901234567890123", badToken},
 		"a beat first":                    {[]string{`{"beat":true}`}, made, badFirst},
-		"the token with another key":      {[]string{`{"token":` + quote(made) + `,"beat":true}`}, made, badFirst},
+		"the endpoint with another key":   {[]string{strings.TrimSuffix(good, "}") + `,"beat":true}`}, made, badFirst},
 		"a line that is no JSON":          {[]string{made}, made, badFirst},
-		"a second token":                  {[]string{good, good}, made, "a second token"},
+		"the first line of before":        {[]string{`{"token":` + quote(made) + `}`}, made, badFirst},
+		"a first line past the limit":     {[]string{strings.Repeat(" ", 2<<20) + good}, made, badFirst},
+		"two objects on the first line":   {[]string{good + good}, made, badFirst},
+		"a second first line":             {[]string{good, good}, made, "a second endpoint"},
+		"a second one that is wrong":      {[]string{good, `{"endpoint":1}`}, made, "a second endpoint"},
 		"later, a line that is no JSON":   {[]string{good, made}, made, badLine},
 		"an unknown key":                  {[]string{good, `{"` + made + `":1}`}, made, badLine},
 		"two keys":                        {[]string{good, `{"beat":true,"end":{"name":"a"}}`}, made, badLine},
@@ -414,32 +473,44 @@ func TestABadTokenEndsIt(t *testing.T) {
 		"a short placeholder":             {[]string{good, begin("short", "a")}, made, badLine},
 		"a placeholder with a space":      {[]string{good, begin(placeholder+" x", "a")}, made, badLine},
 		"a session with no name":          {[]string{good, begin(placeholder, "")}, made, badLine},
-		"a session with no model":         {[]string{good, `{"begin":{"placeholder":"` + placeholder + `","name":"a","models":[]}}`}, made, badLine},
-		"a session with another field":    {[]string{good, `{"begin":{"placeholder":"` + placeholder + `","name":"a","models":["m"],"x":1}}`}, made, badLine},
+		"a session with no model":         {[]string{good, `{"begin":{"placeholder":"` + placeholder + `","name":"a","program":"claude-code","models":[]}}`}, made, badLine},
+		"a session with another field":    {[]string{good, `{"begin":{"placeholder":"` + placeholder + `","name":"a","program":"claude-code","models":["m"],"x":1}}`}, made, badLine},
+		"a session with no program":       {[]string{good, `{"begin":{"placeholder":"` + placeholder + `","name":"a","models":["m"]}}`}, made, badLine},
+		"a program that is no string":     {[]string{good, `{"begin":{"placeholder":"` + placeholder + `","name":"a","program":["claude-code"],"models":["m"]}}`}, made, badLine},
+		"a program that is not known":     {[]string{good, strings.Replace(begin(placeholder, "a"), "claude-code", "Claude-Code", 1)}, made, badLine},
+		"a program of another endpoint":   {[]string{good, strings.Replace(begin(placeholder, "a"), "claude-code", "opencode", 1)}, made, badLine},
+		"claude-code at openrouter":       {[]string{strings.Replace(good, "claude", "openrouter", 1), begin(placeholder, "a")}, made, badLine},
 		"a placeholder of a live session": {[]string{good, begin(placeholder, "a"), begin(placeholder, "b")}, placeholder, "a placeholder that was used"},
 		"a placeholder used before":       {[]string{good, begin(placeholder, "a"), `{"end":{"name":"a"}}`, begin(placeholder, "b")}, placeholder, "a placeholder that was used"},
 		"a live name again":               {[]string{good, begin(placeholder, "a"), begin(rand.Text(), "a")}, placeholder, "a session that is there already"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			g := start(t, "")
-			for _, l := range tc.lines {
-				g.raw(l)
-			}
-			if code := g.wait(); code != 1 {
-				t.Errorf("exit %d, want 1", code)
-			}
-			errs := g.stderr.String()
-			if !strings.HasPrefix(errs, "ygg-gateway: ") || !strings.Contains(errs, tc.reason) || strings.Count(errs, "\n") != 1 {
-				t.Errorf("standard error = %q; want one line with %q", errs, tc.reason)
-			}
-			if out := g.stdout.String() + errs; holds(out, tc.secret) || holds(out, made) {
-				t.Errorf("the output holds the value or its length: %q", out)
-			}
-			if g.listens() {
-				t.Error("something listens")
-			}
+			endsWith(t, tc.lines, tc.reason, func(out string) bool { return holds(out, tc.secret) || holds(out, made) })
 		})
+	}
+}
+
+// endsWith feeds the lines to the program. It must end for the reason, listen nowhere, and write nothing that leaks
+// finds.
+func endsWith(t *testing.T, lines []string, reason string, leaks func(out string) bool) {
+	t.Helper()
+	g := start(t, "")
+	for _, l := range lines {
+		g.raw(l)
+	}
+	if code := g.wait(); code != 1 {
+		t.Errorf("exit %d, want 1", code)
+	}
+	errs := g.stderr.String()
+	if !strings.HasPrefix(errs, "ygg-gateway: ") || !strings.Contains(errs, reason) || strings.Count(errs, "\n") != 1 {
+		t.Errorf("standard error = %q; want one line with %q", errs, reason)
+	}
+	if out := g.stdout.String() + errs; leaks(out) {
+		t.Errorf("the output holds what a line gave, or its length: %q", out)
+	}
+	if g.listens() {
+		t.Error("something listens")
 	}
 }
 
@@ -582,7 +653,7 @@ func TestItListensOnOneAddress(t *testing.T) {
 	})
 	t.Run("a network the machine is not in", func(t *testing.T) {
 		g := startOn(t, "", "203.0.113.0/24")
-		g.send("token", "made-up-"+rand.Text())
+		g.send("endpoint", claude("made-up-"+rand.Text()))
 		g.send("addresses", []string{"127.0.0.1"})
 		g.send("beat", true)
 		if code := g.wait(); code != 1 || !strings.Contains(g.stderr.String(), "no one address in the network") {
@@ -659,7 +730,7 @@ func TestABeginIsAnswered(t *testing.T) {
 	g := start(t, "")
 	g.ready()
 	p := g.begin("a")
-	g.send("begin", map[string]any{"placeholder": p, "name": "b", "models": []string{"m"}})
+	g.send("begin", map[string]any{"placeholder": p, "name": "b", "program": "claude-code", "models": []string{"m"}})
 	if code := g.wait(); code != 1 {
 		t.Errorf("exit %d", code)
 	}
