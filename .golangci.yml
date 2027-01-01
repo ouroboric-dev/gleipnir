@@ -48,7 +48,6 @@ linters:
           opencode/opencode_test|\
           opencode/submit_test|\
           opencode/turncap_test|\
-          sandbox/attach_test|\
           sandbox/checkresult_test|\
           sandbox/driver_test|\
           sandbox/firewall_test|\
@@ -98,7 +97,6 @@ linters:
           opencode/opencode_test|\
           opencode/submit_test|\
           opencode/turncap_test|\
-          sandbox/attach_test|\
           sandbox/checkresult_test|\
           sandbox/driver|\
           sandbox/driver_test|\
@@ -147,7 +145,6 @@ linters:
           claudecode/claudecode|\
           claudecode/claudecode_test|\
           opencode/opencode|\
-          sandbox/attach_helpers_test|\
           sandbox/change_contracts_test|\
           sandbox/config|\
           sandbox/grade_test|\
@@ -177,7 +174,6 @@ linters:
           contract/contract_test|\
           opencode/opencode|\
           opencode/opencode_test|\
-          sandbox/attach_test|\
           sandbox/change_contracts_test|\
           sandbox/checkresult_test|\
           sandbox/config_test|\
@@ -206,7 +202,6 @@ linters:
           contract/contract_test|\
           opencode/submit_test|\
           sandbox/assets|\
-          sandbox/attach_helpers_test|\
           sandbox/change_contracts_test|\
           sandbox/checkresult_test|\
           sandbox/command_test|\
@@ -257,10 +252,6 @@ linters:
       - linters: [staticcheck]
         text: '^S1009\b'
         path: "^checks/checks_test[.]go$"
-      # staticcheck S1030, string(b.Bytes()) for b.String(): 1 finding in 1 file.
-      - linters: [staticcheck]
-        text: '^S1030\b'
-        path: "^sandbox/attach_test[.]go$"
       # staticcheck ST1008, an error that is not the last result: 2 findings in 2 files.
       - linters: [staticcheck]
         text: '^ST1008\b'
@@ -268,9 +259,6 @@ linters:
           checks/checks_test|\
           sandbox/submit_test\
           )[.]go$"
-      # unused, code nothing calls: 3 findings in 2 files.
+      # unused, code nothing calls: findings in 1 file.
       - linters: [unused]
-        path: "^(\
-          checks/checks_test|\
-          sandbox/attach_helpers_test\
-          )[.]go$"
+        path: "^checks/checks_test[.]go$"

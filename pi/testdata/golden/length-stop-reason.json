@@ -7,11 +7,10 @@
       "out_tok": 8,
       "cache_tok": 0,
       "turns": 1,
-      "cost_usd": 0.000015199999999999998,
-      "cost_estimated": true
+      "cost_usd": 0,
+      "cost_estimated": false
     },
     "transcript_file": "review-1.jsonl",
-    "provider": "local",
     "cli_version": "1.10.0",
     "failure": "agent",
     "output": "A cut of",
@@ -54,7 +53,7 @@
         "--no-mcp",
         "--no-approve",
         "--model",
-        "local/qwen3.8-27b",
+        "endpoint/qwen3.8-27b",
         "--thinking",
         "off",
         "--tools",
@@ -64,14 +63,17 @@
       "env": {
         "YGG_PI_MODELS": {
           "providers": {
-            "local": {
-              "baseUrl": "http://ygg-models:8089/v1",
+            "endpoint": {
+              "baseUrl": "http://ygg-gateway:8443",
               "api": "openai-completions",
-              "apiKey": "none",
+              "apiKey": "made-up-placeholder",
               "compat": {
                 "supportsDeveloperRole": false,
+                "supportsStore": false,
+                "maxTokensField": "max_tokens",
+                "thinkingFormat": "openai",
                 "supportsReasoningEffort": false,
-                "maxTokensField": "max_tokens"
+                "sendSessionAffinityHeaders": false
               },
               "models": [
                 {

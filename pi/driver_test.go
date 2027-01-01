@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -98,7 +97,7 @@ func TestObserveSignals(t *testing.T) {
 		{"a JSON value that is not an object", "[1,2]", runner.Signal{}},
 		{"a message end with a text for usage", `{"type":"message_end","message":{"role":"assistant","usage":"x"}}`, runner.Signal{}},
 	} {
-		d := newDriver(localAgent(t), gungnir.Task{})
+		d := newDriver(ownAgent(t), gungnir.Task{})
 		if got := d.Observe([]byte(c.line)); got != c.want {
 			t.Errorf("%s: Observe = %+v, want %+v", c.name, got, c.want)
 		}
@@ -106,7 +105,7 @@ func TestObserveSignals(t *testing.T) {
 }
 
 func TestObserveReadsTheRecordedStreams(t *testing.T) {
-	d := newDriver(localAgent(t), gungnir.Task{})
+	d := newDriver(ownAgent(t), gungnir.Task{})
 	var tokens int64
 	var turns, starts, ends int
 	for _, l := range strings.Split(strings.TrimSpace(fixture(t, "stream-tool.jsonl")), "\n") {
@@ -144,7 +143,7 @@ func TestTurnCapRule(t *testing.T) {
 		{"no cap", 0, []string{tools, tools, tools}, []bool{false, false, false}},
 		{"a cap of one", 1, []string{tools}, []bool{true}},
 	} {
-		d := newDriver(localAgent(t), gungnir.Task{MaxTurns: c.max})
+		d := newDriver(ownAgent(t), gungnir.Task{MaxTurns: c.max})
 		var got []bool
 		for _, l := range c.turns {
 			s := d.Observe([]byte(l))
@@ -166,7 +165,7 @@ func finish(t *testing.T, stream string, exit int, stderr string, mod func(*gung
 	if mod != nil {
 		mod(&tk)
 	}
-	d := newDriver(localAgent(t), tk)
+	d := newDriver(ownAgent(t), tk)
 	return d.Finish(context.Background(), tk, []byte(stream), exit, stderr)
 }
 
@@ -314,34 +313,21 @@ func TestASessionAtItsTurnCapWithoutAnAcceptedSubmitIsATurnLimit(t *testing.T) {
 	}
 }
 
-// sameUsage compares two usages, the cost to a millionth of a millionth of a dollar: it is a sum of products of floats.
-func sameUsage(t *testing.T, what string, got, want gungnir.Usage) {
-	t.Helper()
-	if math.Abs(got.CostUSD-want.CostUSD) > 1e-12 {
-		t.Errorf("%s: cost = %v, want %v", what, got.CostUSD, want.CostUSD)
-	}
-	got.CostUSD, want.CostUSD = 0, 0
-	if got != want {
-		t.Errorf("%s = %+v, want %+v", what, got, want)
-	}
-}
-
 func TestUsage(t *testing.T) {
-	d := newDriver(localAgent(t), gungnir.Task{})
+	d := newDriver(ownAgent(t), gungnir.Task{})
 	got := d.Usage([]byte(fixture(t, "stream-tool.jsonl")))
-	// Two assistant messages: 150 in, 15 out; 90 in, 9 out, 100 cache reads. Priced at 0.10 in and 0.40 out per million.
-	want := gungnir.Usage{InTok: 240, OutTok: 24, CacheTok: 100, Turns: 2, CostUSD: (240*0.10 + 24*0.40) / 1e6, CostEstimated: true}
-	sameUsage(t, "Usage", got, want)
-	cfg := localConfig()
-	cfg.Price = &Price{Input: 1, Output: 2, CacheRead: 0.1, CacheWrite: 1.25}
-	a, _ := New(localModel, cfg)
-	stream := lines(assistant("stop", "x", 10, 4, 100, 20), assistant("stop", "y", 5, 1, 0, 0))
-	got = newDriver(a, gungnir.Task{}).Usage([]byte(stream))
-	want = gungnir.Usage{InTok: 15 + 20, OutTok: 5, CacheTok: 100, Turns: 2, CostUSD: (15*1 + 5*2 + 100*0.1 + 20*1.25) / 1e6, CostEstimated: true}
-	sameUsage(t, "Usage with every price", got, want)
+	// Two assistant messages: 150 in, 15 out; 90 in, 9 out, 100 cache reads.
+	if want := (gungnir.Usage{InTok: 240, OutTok: 24, CacheTok: 100, Turns: 2}); got != want {
+		t.Errorf("Usage = %+v, want %+v", got, want)
+	}
+	// pi prints a cost for each message (0.5 in this one). It is none that the adapter passes on.
+	got = d.Usage([]byte(lines(assistant("stop", "x", 10, 4, 100, 20), assistant("stop", "y", 5, 1, 0, 0))))
+	if want := (gungnir.Usage{InTok: 15 + 20, OutTok: 5, CacheTok: 100, Turns: 2}); got != want {
+		t.Errorf("Usage with cache writes = %+v, want %+v", got, want)
+	}
 	// A stream that ends mid-line, as one cut by a cap does, counts the whole lines.
 	cut := lines(assistant("stop", "x", 10, 4, 0, 0)) + `{"type":"message_end","message":{"role":"assistant","usage":{"input":9`
-	if got := newDriver(localAgent(t), gungnir.Task{}).Usage([]byte(cut)); got.InTok != 10 || got.Turns != 1 {
+	if got := newDriver(ownAgent(t), gungnir.Task{}).Usage([]byte(cut)); got.InTok != 10 || got.Turns != 1 {
 		t.Errorf("Usage of a cut stream = %+v", got)
 	}
 }
@@ -354,17 +340,8 @@ func TestReasoningTokensAreInsideOutput(t *testing.T) {
 	if !strings.Contains(stream, `"output":20,"cacheRead":0,"cacheWrite":0,"reasoning":12`) {
 		t.Fatal("the recorded stream does not hold the 20 output and 12 reasoning tokens this test is about")
 	}
-	if got := newDriver(localAgent(t), gungnir.Task{}).Usage([]byte(stream)); got.OutTok != 20 {
+	if got := newDriver(ownAgent(t), gungnir.Task{}).Usage([]byte(stream)); got.OutTok != 20 {
 		t.Errorf("OutTok = %d, want 20: the reasoning tokens are in it", got.OutTok)
-	}
-}
-
-// Without a price the cost is the sum of pi's own figure for each message, and is marked estimated.
-func TestCostWithoutAPriceIsPisOwnTotal(t *testing.T) {
-	d := newDriver(&Agent{cfg: Config{}, model: "x/y"}, gungnir.Task{})
-	got := d.Usage([]byte(lines(assistant("stop", "x", 10, 4, 0, 0), assistant("stop", "y", 5, 1, 0, 0))))
-	if got.CostUSD != 1.0 || !got.CostEstimated || got.InTok != 15 {
-		t.Errorf("Usage = %+v, want cost 1.0 (0.5 for each message) and estimated", got)
 	}
 }
 
@@ -373,7 +350,7 @@ func TestCostWithoutAPriceIsPisOwnTotal(t *testing.T) {
 func TestACompactionIsNoTurn(t *testing.T) {
 	stream := lines(assistant("toolUse", "", 10, 4, 0, 0), `{"type":"compaction_start","reason":"threshold"}`,
 		assistant("stop", "a summary", 50, 8, 0, 0), `{"type":"compaction_end","aborted":false,"willRetry":false}`, assistant("stop", "Done.", 10, 4, 0, 0))
-	got := newDriver(localAgent(t), gungnir.Task{}).Usage([]byte(stream))
+	got := newDriver(ownAgent(t), gungnir.Task{}).Usage([]byte(stream))
 	if got.Turns != 2 || got.Compactions != 1 || got.InTok != 70 || got.OutTok != 16 {
 		t.Errorf("Usage = %+v, want 2 turns, 1 compaction and the tokens of all 3 messages", got)
 	}
@@ -416,11 +393,10 @@ func (p *paced) Run(ctx context.Context, c gungnir.Cmd) (gungnir.ExecResult, err
 	}
 }
 
+// agentWith calls New itself: its times are shorter than a config may ask for, so Spec.Make has no way to give them.
 func agentWith(t *testing.T, inactivity *time.Duration) *Agent {
 	t.Helper()
-	cfg := localConfig()
-	cfg.Inactivity = inactivity
-	a, err := New(localModel, cfg)
+	a, err := New(own, Config{Inactivity: inactivity})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -429,7 +405,7 @@ func agentWith(t *testing.T, inactivity *time.Duration) *Agent {
 
 func runPaced(t *testing.T, a *Agent, p *paced) (gungnir.Result, error) {
 	t.Helper()
-	tk := gungnir.Task{Node: "build", Attempt: 1, Prompt: "Build it.", Model: localModel, Sandbox: p, TranscriptDir: t.TempDir(), Timeout: time.Minute}
+	tk := gungnir.Task{Node: "build", Attempt: 1, Prompt: "Build it.", Model: own.Model, Gateway: madeUpGateway, Sandbox: p, TranscriptDir: t.TempDir(), Timeout: time.Minute}
 	return a.Run(context.Background(), tk)
 }
 
@@ -478,7 +454,7 @@ func TestToolInFlightHoldsTheGuard(t *testing.T) {
 
 	// A tool that never ends holds the guard for as long as the task's timeout lets it: the timeout is the bound.
 	p = &paced{steps: []pace{{0, header}, {0, tool}}, hold: 10 * time.Second}
-	tk := gungnir.Task{Node: "build", Attempt: 1, Prompt: "Build it.", Model: localModel, Sandbox: p, TranscriptDir: t.TempDir(), Timeout: 8 * limit}
+	tk := gungnir.Task{Node: "build", Attempt: 1, Prompt: "Build it.", Model: own.Model, Gateway: madeUpGateway, Sandbox: p, TranscriptDir: t.TempDir(), Timeout: 8 * limit}
 	_, err = a.Run(context.Background(), tk)
 	if err == nil || strings.Contains(err.Error(), "no output for") {
 		t.Errorf("a tool in flight at the limit: err = %v, want the timeout's error, not the guard's", err)
@@ -540,11 +516,11 @@ func playing(turns ...[]string) func(int) []string {
 
 func runLive(t *testing.T, l *live, mod func(*gungnir.Task)) (gungnir.Result, error) {
 	t.Helper()
-	tk := gungnir.Task{Node: "build", Attempt: 1, Prompt: "Build it.", Model: localModel, Output: "ygg.review/v1", MaxTurns: 2, Sandbox: l, TranscriptDir: t.TempDir()}
+	tk := gungnir.Task{Node: "build", Attempt: 1, Prompt: "Build it.", Model: own.Model, Gateway: madeUpGateway, Output: "ygg.review/v1", MaxTurns: 2, Sandbox: l, TranscriptDir: t.TempDir()}
 	if mod != nil {
 		mod(&tk)
 	}
-	return localAgent(t).Run(context.Background(), tk)
+	return ownAgent(t).Run(context.Background(), tk)
 }
 
 // Review focus 4, through the runner: a model that goes on calling tools past the cap is ended at the turn that reached
@@ -556,8 +532,8 @@ func TestASessionThatCallsToolsPastItsTurnCapIsEnded(t *testing.T) {
 	if err != nil || l.asked != 2 || r.Status != gungnir.StatusFailed || r.Failure != gungnir.FailureTurnLimit || r.Summary != want {
 		t.Errorf("Run = %+v, %v after %d turns; want a turn limit after 2", r, err, l.asked)
 	}
-	if r.Usage.Turns != 2 || r.Usage.InTok != 200 || r.Usage.OutTok != 14 || r.Provider != "local" || r.TranscriptPath == "" {
-		t.Errorf("Usage = %+v, Provider = %q; want the 2 turns used", r.Usage, r.Provider)
+	if r.Usage.Turns != 2 || r.Usage.InTok != 200 || r.Usage.OutTok != 14 || r.TranscriptPath == "" {
+		t.Errorf("Usage = %+v; want the 2 turns used", r.Usage)
 	}
 	// Without a contract the same session is reported as it ended: ok.
 	l = &live{turn: stubborn}
@@ -621,7 +597,7 @@ func TestTheTokenLimitEndsASession(t *testing.T) {
 
 // Each Run has a driver of its own: two sessions of one Agent at once each get their own answer.
 func TestTwoSessionsOfOneAgentAtOnceShareNothing(t *testing.T) {
-	a := localAgent(t)
+	a := ownAgent(t)
 	var wg sync.WaitGroup
 	answers := []string{"first", "second"}
 	results := make([]gungnir.Result, 2)
@@ -631,7 +607,7 @@ func TestTwoSessionsOfOneAgentAtOnceShareNothing(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			stream := lines(header, assistant("stop", answers[i], 10, int64(5+i), 0, 0), turnEnd(0), settled)
-			tk := gungnir.Task{Node: "review", Attempt: i + 1, Prompt: "x", Model: localModel, Sandbox: &fake{stdout: stream}, TranscriptDir: t.TempDir(), MaxTurns: 5}
+			tk := gungnir.Task{Node: "review", Attempt: i + 1, Prompt: "x", Model: own.Model, Gateway: madeUpGateway, Sandbox: &fake{stdout: stream}, TranscriptDir: t.TempDir(), MaxTurns: 5}
 			results[i], errs[i] = a.Run(context.Background(), tk)
 		}()
 	}
@@ -645,7 +621,7 @@ func TestTwoSessionsOfOneAgentAtOnceShareNothing(t *testing.T) {
 
 func TestOutputOfAFailedStartIsTheSandboxsFailure(t *testing.T) {
 	f := &fake{err: errors.New("podman exec: no such container")}
-	_, err := localAgent(t).Run(context.Background(), task(f, t))
+	_, err := ownAgent(t).Run(context.Background(), task(f, t))
 	if err == nil || gungnir.FailureOf(err) != gungnir.FailureInfra || !strings.Contains(err.Error(), "pi: ") {
 		t.Errorf("err = %v (kind %s), want an infra failure", err, gungnir.FailureOf(err))
 	}
@@ -658,7 +634,7 @@ func turnEndError() string {
 
 // A retried error is no turn: pi prints a turn_end for each failed attempt, and the retries must not use up the cap.
 func TestARetriedErrorIsNoTurn(t *testing.T) {
-	d := newDriver(localAgent(t), gungnir.Task{MaxTurns: 2})
+	d := newDriver(ownAgent(t), gungnir.Task{MaxTurns: 2})
 	if s := d.Observe([]byte(turnEndError())); s.Turn || s.TurnCap {
 		t.Errorf("an errored turn end said %+v, want no turn", s)
 	}
@@ -673,7 +649,7 @@ func TestARetriedErrorIsNoTurn(t *testing.T) {
 	}
 	// The stream is counted the same way after the session: Usage and the turn limit of Finish.
 	stream := lines(append(append(toolTurn(), retry...), closingTurn()...)...)
-	if got := newDriver(localAgent(t), gungnir.Task{}).Usage([]byte(stream)); got.Turns != 2 {
+	if got := newDriver(ownAgent(t), gungnir.Task{}).Usage([]byte(stream)); got.Turns != 2 {
 		t.Errorf("Usage.Turns = %d, want 2", got.Turns)
 	}
 }

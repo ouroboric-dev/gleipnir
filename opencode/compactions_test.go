@@ -11,12 +11,11 @@ import (
 // stream-compactions.jsonl is a session of opencode 1.18.32 on a local model (spike LX-T16, docs/opencode-compaction-marker.md):
 // 24 steps, seven of them the summary of a compaction, each followed by one synthetic text event that carries
 // metadata.compaction_continue, and one closing answer with no marker after it.
-var compactionPrice = &Price{Input: 1, Output: 1}
 
 func runStream(t *testing.T, stream string) gungnir.Result {
 	t.Helper()
 	f := &fake{stdout: map[string]string{"run": stream}}
-	r, err := newAgent(t, "standard", compactionPrice).Run(context.Background(), task(f, t))
+	r, err := newAgent(t, "standard").Run(context.Background(), task(f, t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +72,7 @@ func TestACompactionStepStillCountsAgainstTheTurnCap(t *testing.T) {
 	tk := task(f, t)
 	tk.MaxTurns = 24
 	tk.Output = "out.json"
-	r, _ := newAgent(t, "standard", compactionPrice).Run(context.Background(), tk)
+	r, _ := newAgent(t, "standard").Run(context.Background(), tk)
 	if r.Failure != gungnir.FailureTurnLimit {
 		t.Errorf("Result = %+v, want a turn-limit failure: 17 turns and 7 compactions are 24 steps", r)
 	}

@@ -1,73 +1,39 @@
-// Package opencode is the adapter for opencode run with JSON events (spec §5), on OpenRouter
-// models. It runs only in a sandbox. Its configuration goes in through the environment, and the
-// repository's own opencode configuration, plugins and skills are switched off, because a plugin
-// in a hostile repository ran on startup in the sandbox spike's check.
+// Package opencode is the adapter for opencode run with JSON events (spec §5). It has one path for every endpoint:
+// the session reaches its gateway, which holds the credential. It runs only in a sandbox. Its configuration goes in
+// through the environment, and the repository's own opencode configuration, plugins and skills are switched off,
+// because a plugin in a hostile repository ran on startup in the sandbox spike's check.
 package opencode
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"math"
 	"os"
 	"slices"
-	"strings"
 	"time"
 
+	"github.com/ouroboric-dev/gleipnir/modelfacts"
 	runner "github.com/ouroboric-dev/gleipnir/session" // as runner: the tests of this package have a session of their own
 	"github.com/ouroboric-dev/gleipnir/submit"
 	"github.com/ouroboric-dev/gungnir"
+	"github.com/ouroboric-dev/gungnir/agent"
 	"github.com/ouroboric-dev/gungnir/schema"
 )
 
-// KeyVar is the one credential the adapter passes: a dedicated OpenRouter key with a hard credit
-// limit (spec §6.3).
-const KeyVar = "OPENROUTER_API_KEY"
-
-// LocalProvider is the provider name of a local model, in the session's configuration and in Result.Provider.
-const LocalProvider = "local"
-
-// openRouterProvider is the provider name of an OpenRouter model.
-const openRouterProvider = "openrouter"
+// provider is the one name under which opencode knows every endpoint. opencode adds fields to a request by the name of
+// the provider, so this is a name that it does not know, and never the endpoint's.
+const provider = "endpoint"
 
 // maxStream is the most bytes of a session's output the adapter keeps in memory, and the most it
 // writes to the transcript. A chatty session is an agent failure, not a host that runs out of memory
 // (backlog B-021). A variable so a test can lower it.
 var maxStream = 32 << 20
 
-// Hosts are what the sandbox's firewall must open for a session.
-var Hosts = []string{"openrouter.ai"}
-
-// Price is a model's price in dollars per million tokens. An operator sets it in factory.yaml when
-// the tool's own cost figure is missing or wrong.
-type Price struct{ Input, Output, CacheRead, CacheWrite float64 }
-
-// Local is the model server a local model (local/<name>) is served by, and the model's limits.
-type Local struct {
-	BaseURL         string // http://<name>:<port>/v1, on the model network
-	Context, Output int    // the model's context size and the most output tokens a request asks for
-}
-
-// Config holds what one role's adapter needs.
+// Config is what the adapter needs beside the place.
 type Config struct {
 	Privacy string              // "standard" or "strict"
-	Price   *Price              // optional: cost is then computed from tokens, and marked estimated; required for a local model
-	Local   *Local              // required for a local model, ignored for an OpenRouter one
 	Getenv  func(string) string // the host's environment; os.Getenv by default
-
-	// Reasoning is the reasoning effort named on every request of the role: "low", "medium" or "high". Unset ("")
-	// means "high". "off" names none, which leaves the model on its own default effort. That is the state in which
-	// deepseek-v4-flash took its prompt for an empty message and asked what to do (v0-H17, see
-	// TestEverySessionNamesAReasoningEffort), so "off" trades that reliability for the model's default, and
-	// whether OpenRouter rejects low or medium for a model that does not support them is unverified.
-	// Any other value is an error (see CheckReasoning).
-	Reasoning string
-
-	// Images says the role's model reads images (roles.<role>.images in factory.yaml; false by default). Only then
-	// does the adapter attach a task's images, and it declares the image input of the model in the session's
-	// configuration. A model's own list does not say, and a model that cannot read a picture would drop it.
-	Images bool
 
 	// Inactivity is how long a session may print no event before the adapter ends it (UI-D11). Nil means
 	// DefaultInactivity; a pointer to 0 turns the guard off; a negative time is an error.
@@ -85,30 +51,11 @@ func (a *Agent) inactivity() time.Duration {
 	return *a.cfg.Inactivity
 }
 
-// ReasoningValues are the values of Config.Reasoning, besides unset.
-var ReasoningValues = []string{"low", "medium", "high", "off"}
-
-// CheckReasoning refuses a Config.Reasoning that is neither unset nor one of ReasoningValues.
-func CheckReasoning(v string) error {
-	if v == "" || slices.Contains(ReasoningValues, v) {
-		return nil
-	}
-	return fmt.Errorf("opencode: reasoning %q is not one of low, medium, high or off", v)
-}
-
-// Agent is the opencode adapter for one role's model.
+// Agent is the opencode adapter for one place.
 type Agent struct {
 	cfg   Config
-	model string // the id on OpenRouter without the openrouter/ prefix, or the local model's name
-	local bool   // a local model: model is a name on the model server
-}
-
-// provider is the prefix of the model reference the adapter was built with.
-func (a *Agent) provider() string {
-	if a.local {
-		return LocalProvider
-	}
-	return openRouterProvider
+	place agent.Place
+	pkg   string // the package through which opencode reaches the place
 }
 
 var _ gungnir.Agent = (*Agent)(nil)
@@ -117,84 +64,28 @@ var _ gungnir.Agent = (*Agent)(nil)
 // providers that keep no data and don't train, and no fallback to another one.
 var strictProvider = map[string]any{"data_collection": "deny", "zdr": true, "allow_fallbacks": false}
 
-// New returns the adapter for model, such as openrouter/deepseek/deepseek-v4-flash. It refuses
-// privacy: strict for a model it can't tighten: the setting is made on OpenRouter's requests, so
-// it can't cover a model served any other way.
-func New(model string, cfg Config) (*Agent, error) {
+// New returns the adapter for one place.
+func New(place agent.Place, cfg Config) (*Agent, error) {
 	if cfg.Inactivity != nil && *cfg.Inactivity < 0 {
 		return nil, fmt.Errorf("opencode: inactivity %v is negative; use 0 to turn the guard off", *cfg.Inactivity)
 	}
-	if name, ok := schema.LocalModel(model); ok {
-		return newLocal(name, cfg)
-	}
-	if strings.HasPrefix(model, "local/") {
-		return nil, fmt.Errorf("opencode: model %q is not local/<name> with a name of 1 to 64 characters from a-z, 0-9, '.', '_' and '-', starting with a letter or digit", model)
-	}
-	id, ok := strings.CutPrefix(model, "openrouter/")
-	if !ok || id == "" {
-		return nil, fmt.Errorf("opencode: model %q must be openrouter/<model>: v0 runs opencode on OpenRouter only", model)
-	}
-	switch cfg.Privacy {
-	case "", "standard", "strict":
-	default:
+	if !slices.Contains([]string{"", "standard", "strict"}, cfg.Privacy) {
 		return nil, fmt.Errorf("opencode: privacy %q is neither standard nor strict", cfg.Privacy)
 	}
-	if err := CheckReasoning(cfg.Reasoning); err != nil {
-		return nil, err
-	}
-	if err := checkPrice("openrouter/"+id, cfg.Price, false); err != nil {
-		return nil, err
-	}
-	return &Agent{cfg: cfg, model: id}, nil
-}
-
-// newLocal checks a local model's configuration: the server and its limits, and a price, because the model's own
-// cost figure is zero and the caps count dollars.
-func newLocal(name string, cfg Config) (*Agent, error) {
-	switch {
-	case cfg.Local == nil || cfg.Local.BaseURL == "":
-		return nil, fmt.Errorf("opencode: model local/%s needs the model server's base URL", name)
-	case cfg.Local.Context <= 0 || cfg.Local.Output <= 0:
-		return nil, fmt.Errorf("opencode: model local/%s needs a context size and an output limit", name)
-	case cfg.Price == nil || cfg.Price.Input <= 0 || cfg.Price.Output <= 0:
-		return nil, fmt.Errorf("opencode: model local/%s needs a price above 0 for input and output, so the caps can count dollars", name)
-	}
-	if err := checkPrice("local/"+name, cfg.Price, true); err != nil {
-		return nil, err
-	}
-	// A local model sends nothing outside the machine, so it meets privacy: strict with the same configuration.
-	switch cfg.Privacy {
-	case "", "standard", "strict":
+	a := &Agent{cfg: cfg, place: place}
+	switch place.Kind {
+	case schema.EndpointOpenRouter:
+		a.pkg = modelfacts.OpenRouterPackage
+	case agent.OwnEndpoint:
+		a.pkg = modelfacts.GeneralPackage
 	default:
-		return nil, fmt.Errorf("opencode: privacy %q is neither standard nor strict", cfg.Privacy)
+		return nil, fmt.Errorf("opencode: an endpoint of the kind %q can't serve it", place.Kind)
 	}
-	if cfg.Reasoning != "" {
-		return nil, fmt.Errorf("opencode: a local model sets no reasoning effort: the model list sets it")
+	// The effort is "" only at a place whose entry lists none.
+	if place.Effort == "" && modelfacts.AddedEffort(a.pkg, place.Model) != "" {
+		return nil, fmt.Errorf("opencode: it would choose a reasoning effort for %s by itself: list the efforts that the model takes in its entry, such as efforts: [low, medium, high]", place.Model)
 	}
-	return &Agent{cfg: cfg, model: name, local: true}, nil
-}
-
-// checkPrice refuses a price with a field that is NaN, infinite or negative: such a figure makes a session's cost
-// NaN or infinite, and gungnir then refuses every session of the role. A local model's input and output must also be
-// above 0 (the caller checks that a local price exists and says so).
-func checkPrice(model string, p *Price, local bool) error {
-	if p == nil {
-		return nil
-	}
-	for _, f := range []struct {
-		name string
-		v    float64
-		pos  bool
-	}{{"input", p.Input, local}, {"output", p.Output, local}, {"cache read", p.CacheRead, false}, {"cache write", p.CacheWrite, false}} {
-		if math.IsNaN(f.v) || math.IsInf(f.v, 0) || f.v < 0 || (f.pos && f.v == 0) {
-			want := "finite and not negative"
-			if f.pos {
-				want = "finite and above 0"
-			}
-			return fmt.Errorf("opencode: model %s: the %s price is %v, want a number that is %s", model, f.name, f.v, want)
-		}
-	}
-	return nil
+	return a, nil
 }
 
 func (a *Agent) Name() string { return "opencode" }
@@ -204,19 +95,10 @@ func (a *Agent) Submits() bool { return true }
 
 var _ gungnir.Submitter = (*Agent)(nil)
 
-// ReadsImages says whether the role's model reads images: the role's images setting (gungnir.ImageReader).
-func (a *Agent) ReadsImages() bool { return a.cfg.Images }
+// ReadsImages says whether the model reads images at the place (gungnir.ImageReader).
+func (a *Agent) ReadsImages() bool { return a.place.Images }
 
 var _ gungnir.ImageReader = (*Agent)(nil)
-
-// declareImages adds the image input of a model to its configuration when the role reads images: opencode attaches
-// a file to a model that declares attachments, and sends an image to one that lists image among its inputs.
-func (a *Agent) declareImages(model map[string]any) {
-	if a.cfg.Images {
-		model["attachment"] = true
-		model["modalities"] = map[string]any{"input": []string{"text", "image"}, "output": []string{"text"}}
-	}
-}
 
 func (a *Agent) getenv(k string) string {
 	if a.cfg.Getenv != nil {
@@ -225,65 +107,73 @@ func (a *Agent) getenv(k string) string {
 	return os.Getenv(k)
 }
 
-// ConfigJSON is the configuration of a session, which reaches opencode as OPENCODE_CONFIG_CONTENT.
-// The key is a reference to the environment, never a value. Under strict privacy the provider
-// settings sit on the model, and small_model, which opencode uses for titles, is the same model: a
-// second model without them would send the prompt to a provider chosen with no filter (spike C).
-func (a *Agent) ConfigJSON(t gungnir.Task) (string, error) {
-	if a.local {
-		return a.localConfigJSON(t)
+// options are what every request of the session's model holds beside the messages: one word of effort, or none, in
+// the spelling of the endpoint, and the strict settings, which are OpenRouter's own.
+func (a *Agent) options() map[string]any {
+	o := map[string]any{}
+	word := a.place.Effort
+	if word == "off" {
+		word = "none"
 	}
-	if err := CheckReasoning(a.cfg.Reasoning); err != nil {
-		return "", err
+	openRouter := a.pkg == modelfacts.OpenRouterPackage
+	switch {
+	case word == "":
+	case openRouter:
+		o["reasoning"] = map[string]any{"effort": word}
+		// For some models opencode sends a second effort in this field, unless it is set.
+		if modelfacts.AddedEffort(a.pkg, a.place.Model) == "reasoningEffort" {
+			o["reasoningEffort"] = word
+		}
+	default:
+		o["reasoningEffort"] = word // the package sends it as reasoning_effort
 	}
-	// A reasoning effort is named on every request unless the role says off: a model left to its default effort
-	// sometimes thinks that its prompt holds no request and asks what to do (see TestEverySessionNamesAReasoningEffort).
-	options := map[string]any{}
-	if effort := cmp.Or(a.cfg.Reasoning, "high"); effort != "off" {
-		options["reasoning"] = map[string]any{"effort": effort}
+	if openRouter && a.cfg.Privacy == "strict" {
+		o["provider"] = strictProvider
 	}
-	if a.cfg.Privacy == "strict" {
-		options["provider"] = strictProvider
-	}
-	model := map[string]any{"options": options}
-	a.declareImages(model)
-	c := map[string]any{
-		"$schema": "https://opencode.ai/config.json", "autoupdate": false, "share": "disabled",
-		"provider": map[string]any{"openrouter": map[string]any{
-			"options": map[string]any{"apiKey": "{env:" + KeyVar + "}"},
-			"models":  map[string]any{a.model: model},
-		}},
-		"small_model": "openrouter/" + a.model,
-	}
-	return a.finishConfig(c, t)
+	return o
 }
 
-// localConfigJSON is the configuration of a session on a local model (spec §3.8): one provider, local, that speaks
-// the OpenAI-compatible protocol to the model server. It names no key and no reasoning effort.
-func (a *Agent) localConfigJSON(t gungnir.Task) (string, error) {
+// variantsOff turns off, by its name, each variant that opencode 1.18.32 makes for a model: an effort that nobody
+// chose. The names are those of packages/opencode/src/provider/transform.ts, function variants.
+func variantsOff() map[string]any {
+	off := map[string]any{}
+	for _, name := range []string{"none", "minimal", "low", "medium", "high", "xhigh", "max", "thinking"} {
+		off[name] = map[string]any{"disabled": true}
+	}
+	return off
+}
+
+// ConfigJSON is the configuration of a session, which reaches opencode as OPENCODE_CONFIG_CONTENT. It names the
+// session's gateway with its placeholder, and one model with the facts of its place, since opencode's own catalogue
+// knows nothing under a provider name of ours. small_model, for opencode's small requests, is the same model: another
+// one would have none of the strict settings (spike C), and the gateway passes no other.
+func (a *Agent) ConfigJSON(t gungnir.Task) (string, error) {
+	if t.Gateway == nil || t.Gateway.URL == "" || t.Gateway.Placeholder == "" {
+		return "", errors.New("opencode: the task has no gateway: a session reaches its endpoint through one, and gets no key")
+	}
 	model := map[string]any{
 		"tool_call": true, "reasoning": true,
-		"limit": map[string]any{"context": a.cfg.Local.Context, "output": a.cfg.Local.Output},
+		"limit":   map[string]any{"context": a.place.Context, "output": a.place.Output},
+		"options": a.options(), "variants": variantsOff(),
 	}
-	a.declareImages(model)
+	if a.place.Images {
+		// opencode attaches a file to a model that declares attachments, and sends an image to one that lists image
+		// among its inputs.
+		model["attachment"] = true
+		model["modalities"] = map[string]any{"input": []string{"text", "image"}, "output": []string{"text"}}
+	}
+	agents := map[string]any{"title": map[string]any{"disable": true}} // no request for a title
+	if t.MaxTurns > 0 {
+		agents["build"] = map[string]any{"steps": t.MaxTurns} // bounds nothing by itself, see turnCap
+	}
 	c := map[string]any{
 		"$schema": "https://opencode.ai/config.json", "autoupdate": false, "share": "disabled",
-		"provider": map[string]any{LocalProvider: map[string]any{
-			"npm":     "@ai-sdk/openai-compatible",
-			"options": map[string]any{"baseURL": a.cfg.Local.BaseURL},
-			"models":  map[string]any{a.model: model},
+		"provider": map[string]any{provider: map[string]any{
+			"npm":     a.pkg,
+			"options": map[string]any{"baseURL": t.Gateway.URL, "apiKey": t.Gateway.Placeholder},
+			"models":  map[string]any{a.place.Model: model},
 		}},
-		"small_model": LocalProvider + "/" + a.model,
-	}
-	return a.finishConfig(c, t)
-}
-
-// finishConfig adds what every session's configuration shares: the turn limit (opencode's own setting, which the
-// adapter enforces itself, see turnCap), the submit server and the read-only
-// permissions.
-func (a *Agent) finishConfig(c map[string]any, t gungnir.Task) (string, error) {
-	if t.MaxTurns > 0 {
-		c["agent"] = map[string]any{"build": map[string]any{"steps": t.MaxTurns}}
+		"small_model": a.ref(), "agent": agents,
 	}
 	if t.Output != "" {
 		// The one MCP server of the session: ygg-submit by its command, with no arguments, and the contract in its
@@ -304,18 +194,13 @@ func (a *Agent) finishConfig(c map[string]any, t gungnir.Task) (string, error) {
 	return string(b), err
 }
 
-// Args returns the command line of a session, apart from its prompt, which goes on stdin.
-func Args(t gungnir.Task, model string) []string {
-	return args(t, openRouterProvider+"/"+model)
-}
+// ref is the model as opencode knows it.
+func (a *Agent) ref() string { return provider + "/" + a.place.Model }
 
-// args is Args for a model reference with its provider prefix.
-func args(t gungnir.Task, ref string) []string {
-	args := []string{"opencode", "run", "--format", "json", "-m", ref}
-	if strings.HasPrefix(ref, LocalProvider+"/") {
-		// opencode prints reasoning events only with --thinking: a local model's thinking then lands in the transcript.
-		args = append(args, "--thinking")
-	}
+// args is the command line of a session, apart from its prompt, which goes on stdin.
+func (a *Agent) args(t gungnir.Task) []string {
+	// opencode prints reasoning events only with --thinking: the model's thinking then lands in the transcript.
+	args := []string{"opencode", "run", "--format", "json", "-m", a.ref(), "--thinking"}
 	if !t.ReadOnly {
 		args = append(args, "--auto")
 	}

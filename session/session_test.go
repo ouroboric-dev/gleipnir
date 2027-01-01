@@ -210,7 +210,7 @@ func (d *fakeDriver) Finish(ctx context.Context, _ gungnir.Task, stream []byte, 
 	}
 	r := d.result
 	if r.Status == "" {
-		r = gungnir.Result{Status: gungnir.StatusOK, Summary: "done", Usage: usageOf(stream), Provider: "fake-provider", CLIVersion: "1.0"}
+		r = gungnir.Result{Status: gungnir.StatusOK, Summary: "done", Usage: usageOf(stream), CLIVersion: "1.0"}
 	}
 	return r, nil
 }
@@ -643,7 +643,7 @@ func TestFailureOrder(t *testing.T) {
 				if !f.driver.finished || f.driver.finishExit != f.runner.exit {
 					t.Errorf("Finish called=%v, exit %d; want called with exit %d", f.driver.finished, f.driver.finishExit, f.runner.exit)
 				}
-				if r.Provider != "fake-provider" || r.CLIVersion != "1.0" {
+				if r.CLIVersion != "1.0" {
 					t.Errorf("result %+v lost the driver's fields", r)
 				}
 				return

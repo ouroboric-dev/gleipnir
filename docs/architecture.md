@@ -27,8 +27,8 @@ The harness: agent adapters, the devcontainer sandbox driver, policies and the c
   whose tool never signals a start (`opencode` does not) is guarded on output alone. `session.ParseInactivity` reads a
   role's `inactivity` (30 seconds to 1 hour).
 - Lists the adapters in `adapters.All`, in the order `claude-code`, `opencode`, `pi`, `scripted`. Each entry is the adapter's
-  `Spec()`: its name, how to build it from a role, and what it is (paid, local, sandbox only, firewall hosts, the shape
-  of its `options:`). A new adapter is a new package with a spec and a driver, and one entry in the list.
+  `Spec()`: its name, the protocol it speaks, the program it runs, how to build it from its settings and one place
+  (`agent.Place`), whether it runs only in a sandbox, and the shape of its `options:`. It names no host and no price. A new adapter is a new package with a spec and a driver, and one entry in the list.
 - Guards a `claude-code` session against silence when its role sets `inactivity` (`Agent.Inactivity`). It is off
   unless the role sets it; a pointer to 0 or no value means no guard. The runner applies it, and holds it while a tool
   runs.
@@ -37,23 +37,38 @@ The harness: agent adapters, the devcontainer sandbox driver, policies and the c
   (`Task.Gateway`), beside the variables that the task allows, and the adapter reads no token. A task without a gateway
   is refused before anything starts. A task's list may name no variable that begins with `ANTHROPIC_` or `CLAUDE_`,
   not `OPENROUTER_API_KEY`, and no proxy variable (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` and `NO_PROXY`, in either
-  case). The adapter names no host for the firewall. It names what a role
-  reaches through the gateway (`Spec.Gateway`): `anthropic`, and the one full name of the role's model by the
-  gateway's lists, so a model that they lack is refused.
+  case). `gateway.Models` gives the full name of a role's model by the gateway's lists, and refuses one that they lack.
 - Reads the script of a `scripted` role from its `options.script`, the path of the script file.
-- The `opencode` adapter names a reasoning effort on every request of a role: `Config.Reasoning` is `low`,
-  `medium` or `high`, and unset means `high`. `off` names none, so the model runs on its own default effort;
-  deepseek-v4-flash took its prompt for an empty message in that state (v0-H17). Another value is an error from
-  `New` and `ConfigJSON`. The `claude-code` and `scripted` adapters ignore the setting. Whether OpenRouter rejects
-  `low` or `medium` for a model that does not support them is unverified.
-- The `opencode` adapter runs a local model (`local/<name>`, local-models spec §3.8) when `Config.Local` names
-  the model server (`BaseURL`, `Context`, `Output`) and `Config.Price` is above 0 for input and output. The
-  session names one provider, `LocalProvider` (`local`), speaking the OpenAI-compatible protocol to the server,
-  with no API key: it needs no `OPENROUTER_API_KEY`, and `Result.Provider` is `local`. Its cost is the tokens
-  times the price, marked estimated. A reasoning effort is refused, because the model list sets it. Privacy
-  `strict` is accepted with the same configuration as `standard`: the model sends nothing outside the machine. A local session runs `opencode run` with `--thinking`, so the
-  model's thinking is written to the transcript as `reasoning` events; those are neither the answer nor usage, and
-  their token count stays 0 because llama-server sends none.
+- Keeps in `modelfacts` the two tables that go by the endpoint's own name for a model (change model-endpoints).
+  `ByMaker` gives what a program's own catalogue would know: DeepSeek wants reasoning in every
+  earlier answer, and Claude wants marks for its cache. It also says when a name shows no maker. `AddedEffort` gives the
+  field in which the pinned OpenCode puts an effort that nobody chose, for each of its two packages. Its rows are read
+  again when the pin of OpenCode moves.
+- The `opencode` adapter has one path for every endpoint (change model-endpoints, R10 and R11). `opencode.New` takes one
+  place, and `Task.Gateway` is the only way out of a session: a task without one is refused before anything starts, and
+  no key and no proxy variable is passed (`session.NeverPassed`, which every adapter with a session uses). The configuration names
+  one provider, always `endpoint`, since opencode adds fields to a request by the provider's name. It has the gateway's
+  address as it is given, with nothing added, the placeholder as its key, and one model with the facts of the place,
+  since opencode's own catalogue knows nothing under that name. opencode adds `/chat/completions` to the address.
+  - The kind of the endpoint decides the package: `@openrouter/ai-sdk-provider` at `openrouter`, and
+    `@ai-sdk/openai-compatible` at an own one.
+  - One word of effort is sent, or none when the place has none. It is `reasoning.effort` at `openrouter` and
+    `reasoning_effort` at an own endpoint; `off` is sent as `none`. For a model of `AddedEffort`, the field that opencode
+    fills by itself gets the same word, and a place with no effort is refused. The variants and the request for a title
+    are off.
+  - `privacy: strict` sets OpenRouter's settings on the one model that a session may call. An own endpoint gets none.
+  - A session reports its tokens and no cost: opencode knows no price there, and the gateway counts the money.
+  - Each session has `--thinking`, so the model's thinking is in the transcript as `reasoning` events; those are neither
+    the answer nor usage.
+- The `pi` adapter has one path too (R10 to R12), with the same rules for the gateway, the variables, the effort and the
+  money. `models.json` names one provider, `endpoint`, of pi's general kind for the OpenAI protocol, with one model and the
+  facts of the place. `privacy: strict` is `compat.openRouterRouting`, at `openrouter` alone. pi is told what
+  `modelfacts.ByMaker` knows; where the name shows no maker it is told nothing, and `Spec.Remarks` says so.
+- What the two programs really send is held by `adapters/integration_programs_test.go`, with the pinned programs in the
+  work image and a stand-in endpoint in a container with no network: both packages of opencode load, each request has the
+  chosen word of effort alone, none asks for a title, signed and encrypted reasoning comes back unchanged, and a picture
+  is sent as `data:`. It needs an engine, so CI does not run it. **Run it whenever the pin of opencode or of pi moves;**
+  its header has the command.
 - Hands a session's typed output back (change typed-boundaries). A task with `Output` set gets one MCP server,
   `ygg`: Claude Code through `--mcp-config` (with `--strict-mcp-config` kept, so a leaf's `.mcp.json` is never
   read), opencode through the `mcp` key of its configuration (with project configuration switched off). Both start
@@ -91,7 +106,7 @@ The harness: agent adapters, the devcontainer sandbox driver, policies and the c
   events. A closing answer, and a compaction with the step after it, call no tool and run on; should steps without
   a tool go on, the one that starts after `MaxTurns`+2 have finished ends the session. A session ended this way is
   reported as any session at its cap: `turn-limit`, `ok` after a valid `submit`, or `ok` without `Output`. The cap
-  counts the steps opencode prints. It does not count the request opencode makes for a session's title, a request
+  counts the steps opencode prints. It does not count a request
   it retries before a step starts, or a session that a shell command of the leaf starts.
 - Ends an `opencode` session that goes silent (UI-D11). The runner applies the guard for the adapter and measures the
   time since the last write on the session's output stream; any output, even a part of a line, restarts it. Past `Config.Inactivity` (default 5
@@ -263,10 +278,11 @@ it found hard.
 
 ### The parts
 
-- The spec, `Spec()` of the package, returns a `gungnir/agent.Spec`: the adapter's name, `New` (builds the adapter from a
-  role and an `agent.Env`), `ReadsImages`, `Paid`, `RunsLocal`, `SandboxOnly`, `Hosts` (the firewall hosts a role needs),
-  `Doctor` (warnings, each `<what>: <message>`) and `Options` (the shape of the role's `options:`, nil when there are
-  none).
+- The spec, `Spec()` of the package, returns a `gungnir/agent.Spec`: the adapter's name, `API` (the protocol it
+  speaks, empty when it asks no model), `Program` (the name that the gateway's lists have for its program), `New` (builds
+  the adapter from `agent.Settings`, one `agent.Place` and an `agent.Env`; its error refuses a run before it starts),
+  `ReadsImages`, `SandboxOnly`, `Options` (the shape of the role's `options:`, nil when there are none), `Remarks` (what a
+  person should know of a place before a run) and `Doctor` (warnings on the machine, each `<what>: <message>`).
 - The driver implements `session.Driver`, four methods, for one session: `Command` (checks the task and builds the
   command, so a refused task leaves no transcript), `Observe` (reads one output line and returns a `session.Signal`
   with tokens, a turn, a turn-cap hit, and a tool's start and end), `Usage` (what a stream used so far, which may end mid
@@ -280,11 +296,10 @@ it found hard.
 ### The stand-in
 
 `gungnir/schema/schematest.Adapters` is what loaders and tests use when they cannot import `adapters`. It holds the
-adapter's name in `Names`, and its answers: `Known`, `Paid`, `RunsLocal`, `SandboxOnly` and `CheckOptions`. Change it in
+adapter's name in `Names`, and its answers: `Known`, `SandboxOnly` and `CheckOptions`. Change it in
 gungnir, in the same task as the adapter, and re-pin gungnir in gleipnir. `TestStandInMatchesTheRegistry` in `adapters`
-keeps the two equal: for each name in `All.Names()` (and one unknown name) and a table of roles, it asks both and fails
-on any difference. `pi`'s `Paid` is true for every model, as opencode's is, because `schema.PaidModel` already says false
-for a local one and the stand-in says true.
+keeps the two equal: for each name in `All.Names()` (and one unknown name) and a table of options, it asks both and fails
+on any difference.
 
 ### The goldens
 
@@ -326,15 +341,11 @@ failure case (a token cap, a turn cap, a quota error, a stream that never settle
 - **Error text carries an HTTP status.** pi prints the provider's status at the start of an error's text (`500: {...}`,
   `429 Too Many Requests`). The driver passes that number to `failure.Classify` as the status, so the recorded 500 is classified as
   a transient failure and not, as the words alone would give, an agent failure.
-- **`modelOverrides`, not `models`, for OpenRouter.** For an OpenRouter model the price and the image input go in
-  `providers.openrouter.modelOverrides.<id>`, which pi merges into its catalogue field by field. A `models` entry
-  replaces the catalogue model and resets its reasoning flag, context window and output limit. The strict routing is
-  `compat.openRouterRouting` on the provider. A model id that pi's catalogue lacks gets a fallback model that pi copies from the
-  provider's default model, and the override is ignored for it: without a `price` on the role the cost is that other
-  model's rate (the adapter's own estimate from the price holds), and `images: true` takes the other model's image input.
-  The adapter cannot know the catalogue, so `Doctor` warns of an OpenRouter role with no `price` and of one with
-  `images: true`. A local model has no catalogue entry, so it
-  has a `models` entry with its context and output limits.
+- **pi guesses what a server takes.** It goes by the provider's name and the address, and both are ours. So `models.json`
+  holds every such field for every place (`compatEntry`), and pi 1.10.0 is asked for the effort in one of two formats:
+  `openrouter` sends `reasoning.effort`, and `openai` sends `reasoning_effort`. The first sends `none` for the level
+  `off`; the second needs `thinkingLevelMap: {off: "none"}` for it. A place with no effort has the format `openai` with no
+  effort supported, at `openrouter` too, since nothing else sends no effort at all.
 - **A retried error is no turn.** pi prints a `turn_end` for each failed attempt before it retries. The driver reads
   line by line and cannot see the `auto_retry_start` that follows, so it counts no turn whose assistant message has the
   stop reason `error`, in the runner's count, in `Usage.Turns` and in the turn limit. A session that ends on an error

@@ -7,11 +7,10 @@
       "out_tok": 14,
       "cache_tok": 0,
       "turns": 2,
-      "cost_usd": 0.002,
-      "cost_estimated": true
+      "cost_usd": 0,
+      "cost_estimated": false
     },
     "transcript_file": "review-1.jsonl",
-    "provider": "openrouter",
     "cli_version": "1.18.32",
     "failure": "turn-limit",
     "output": "",
@@ -41,7 +40,8 @@
         "--format",
         "json",
         "-m",
-        "openrouter/openai/gpt-4o-mini"
+        "endpoint/openai/gpt-4o-mini",
+        "--thinking"
       ],
       "dir": "",
       "env": {
@@ -50,6 +50,9 @@
           "agent": {
             "build": {
               "steps": 2
+            },
+            "title": {
+              "disable": true
             }
           },
           "autoupdate": false,
@@ -73,31 +76,64 @@
             "webfetch": "deny"
           },
           "provider": {
-            "openrouter": {
+            "endpoint": {
               "models": {
                 "openai/gpt-4o-mini": {
+                  "limit": {
+                    "context": 128000,
+                    "output": 16384
+                  },
                   "options": {
                     "reasoning": {
                       "effort": "high"
                     }
+                  },
+                  "reasoning": true,
+                  "tool_call": true,
+                  "variants": {
+                    "high": {
+                      "disabled": true
+                    },
+                    "low": {
+                      "disabled": true
+                    },
+                    "max": {
+                      "disabled": true
+                    },
+                    "medium": {
+                      "disabled": true
+                    },
+                    "minimal": {
+                      "disabled": true
+                    },
+                    "none": {
+                      "disabled": true
+                    },
+                    "thinking": {
+                      "disabled": true
+                    },
+                    "xhigh": {
+                      "disabled": true
+                    }
                   }
                 }
               },
+              "npm": "@openrouter/ai-sdk-provider",
               "options": {
-                "apiKey": "{env:OPENROUTER_API_KEY}"
+                "apiKey": "made-up-placeholder",
+                "baseURL": "http://ygg-gateway:8443"
               }
             }
           },
           "share": "disabled",
-          "small_model": "openrouter/openai/gpt-4o-mini"
+          "small_model": "endpoint/openai/gpt-4o-mini"
         },
         "OPENCODE_DISABLE_AUTOUPDATE": "true",
         "OPENCODE_DISABLE_CLAUDE_CODE": "1",
         "OPENCODE_DISABLE_EXTERNAL_SKILLS": "1",
         "OPENCODE_DISABLE_MODELS_FETCH": "true",
         "OPENCODE_DISABLE_PROJECT_CONFIG": "1",
-        "OPENCODE_DISABLE_SHARE": "true",
-        "OPENROUTER_API_KEY": "or-key-secret"
+        "OPENCODE_DISABLE_SHARE": "true"
       },
       "stdin": "Review it.",
       "has_deadline": false

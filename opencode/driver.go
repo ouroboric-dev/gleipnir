@@ -42,50 +42,39 @@ func newDriver(a *Agent, t gungnir.Task) *driver {
 	return &driver{a: a, turns: turnCap{max: t.MaxTurns}}
 }
 
-// Command checks the task against the adapter and builds the session's command: the model, the images, the key, the
+// Command checks the task against the adapter and builds the session's command: the model, the images, the
 // configuration and the environment. The prompt goes on stdin.
 func (d *driver) Command(t gungnir.Task) (runner.Command, error) {
 	a := d.a
-	ref := a.provider() + "/" + a.model
-	if t.Model != "" && t.Model != ref {
-		return runner.Command{}, fmt.Errorf("opencode: the task's model %q isn't the adapter's %q", t.Model, ref)
+	if t.Model != "" && t.Model != a.place.Model {
+		return runner.Command{}, fmt.Errorf("opencode: the task's model %q isn't the adapter's %q", t.Model, a.place.Model)
 	}
 	if len(t.Images) > 0 {
 		if err := t.CheckImages(); err != nil {
 			return runner.Command{}, fmt.Errorf("opencode: %w", err)
 		}
-		if !a.cfg.Images {
-			return runner.Command{}, fmt.Errorf("opencode: the task has images and the role's model %s does not read images: set images: true on the role, or choose a model that does", ref)
+		if !a.place.Images {
+			return runner.Command{}, fmt.Errorf("opencode: the task has images and the model %s does not read images there: set images: true on the endpoint's model, or choose one that does", a.place.Model)
 		}
-	}
-	env := map[string]string{}
-	if !a.local {
-		key := a.getenv(KeyVar)
-		if key == "" {
-			return runner.Command{}, fmt.Errorf("opencode: %s is not set; use a dedicated OpenRouter key with a credit limit", KeyVar)
-		}
-		env[KeyVar] = key
 	}
 	conf, err := a.ConfigJSON(t)
 	if err != nil {
 		return runner.Command{}, err
 	}
-	for k, v := range map[string]string{
+	env := map[string]string{
 		"OPENCODE_CONFIG_CONTENT":         conf,
 		"OPENCODE_DISABLE_PROJECT_CONFIG": "1", "OPENCODE_DISABLE_CLAUDE_CODE": "1", "OPENCODE_DISABLE_EXTERNAL_SKILLS": "1",
 		"OPENCODE_DISABLE_AUTOUPDATE": "true", "OPENCODE_DISABLE_SHARE": "true", "OPENCODE_DISABLE_MODELS_FETCH": "true",
-	} {
-		env[k] = v
 	}
 	for _, k := range t.EnvAllowlist {
-		if k == KeyVar || strings.HasPrefix(k, "OPENCODE_") || slices.Contains([]string{"ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"}, k) {
-			return runner.Command{}, fmt.Errorf("opencode: %s may not be on a task's allowlist: the adapter sets its own variables, and holds no Anthropic credential", k)
+		if runner.NeverPassed(k) || strings.HasPrefix(k, "OPENCODE_") || slices.Contains([]string{"ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"}, k) {
+			return runner.Command{}, fmt.Errorf("opencode: %s may not be on a task's allowlist: a session gets no credential and no proxy, and the adapter sets opencode's variables", k)
 		}
 		if v := a.getenv(k); v != "" {
 			env[k] = v
 		}
 	}
-	return runner.Command{Argv: args(t, ref), Env: env, Stdin: strings.NewReader(t.Prompt)}, nil
+	return runner.Command{Argv: a.args(t), Env: env, Stdin: strings.NewReader(t.Prompt)}, nil
 }
 
 // Start asks the tool for its version in the sandbox. A session that can't say is still a session; the version is for
@@ -124,7 +113,7 @@ func (d *driver) Finish(ctx context.Context, t gungnir.Task, stream []byte, exit
 		return gungnir.Result{}, &gungnir.SessionError{Kind: kind, Usage: used,
 			Err: fmt.Errorf("opencode: %w (exit %d; stderr: %s)", err, exit, tail(stderr))}
 	}
-	r.Provider, r.CLIVersion = d.a.provider(), d.version
+	r.CLIVersion = d.version
 	if t.Output != "" {
 		// A read failure is an error, not a nil Submitted: Result has no field to say why, and Odin would repair
 		// blind. The session's usage goes with it.
@@ -213,7 +202,6 @@ type event struct {
 				Read  *int64 `json:"read"`
 			} `json:"cache"`
 		} `json:"tokens"`
-		Cost *float64 `json:"cost"`
 	} `json:"part"`
 	Error *struct {
 		Name string `json:"name"`
@@ -232,7 +220,7 @@ func stepTokens(line []byte) int64 {
 		return 0
 	}
 	tk := e.Part.Tokens
-	if tk == nil || tk.Input == nil || tk.Output == nil || tk.Cache == nil || tk.Cache.Read == nil || tk.Cache.Write == nil || e.Part.Cost == nil {
+	if tk == nil || tk.Input == nil || tk.Output == nil || tk.Cache == nil || tk.Cache.Read == nil || tk.Cache.Write == nil {
 		return 0
 	}
 	n := *tk.Input + *tk.Output + *tk.Cache.Write
@@ -283,14 +271,13 @@ func (e event) compactionMarker() bool {
 
 // parse reads a session's events. Each step_finish carries one step's tokens, and the session's
 // usage is their sum: cache reads stay separate from other input tokens, because they bill at
-// another rate (spike C). The cost is the tool's own figure, or the price's, and is marked
-// estimated either way: the provider's real bill isn't in the events. used is what the events
-// reported, whether or not the session is usable, and seen says whether there was any event at all.
-// The final answer is the text of the last step that said anything.
+// another rate (spike C). There is no cost: opencode knows no price under a provider name of ours, and the
+// gateway counts the money. used is what the events reported, whether or not the session is usable, and
+// seen says whether there was any event at all. The final answer is the text of the last step that said anything.
 //
 // A compaction is told by its marker, which comes right after the step_finish of the summary step. That step looks
 // like a closing answer (text, no tool call, reason stop), so the marker takes it back: the step is no turn of the
-// work and its text is no answer. Its tokens and cost stay, they were spent. A closing answer has no marker after it.
+// work and its text is no answer. Its tokens stay, they were spent. A closing answer has no marker after it.
 func (d *driver) parse(r io.Reader, exit int) (res gungnir.Result, used gungnir.Usage, seen bool, err error) {
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 1<<20), 64<<20)
@@ -299,7 +286,6 @@ func (d *driver) parse(r io.Reader, exit int) (res gungnir.Result, used gungnir.
 	steps, compactions := 0, 0
 	var prevAnswer string // the answer before the last step finished
 	justFinished := false // the last event was a step_finish that counted
-	var cost float64
 	var in, out, reason, cw, cacheRead int64
 	broken := false // a step_finish lacked a number
 	for sc.Scan() {
@@ -338,7 +324,7 @@ func (d *driver) parse(r io.Reader, exit int) (res gungnir.Result, used gungnir.
 			}
 		case "step_finish":
 			tk := e.Part.Tokens
-			if tk == nil || tk.Input == nil || tk.Output == nil || tk.Cache == nil || tk.Cache.Read == nil || tk.Cache.Write == nil || e.Part.Cost == nil {
+			if tk == nil || tk.Input == nil || tk.Output == nil || tk.Cache == nil || tk.Cache.Read == nil || tk.Cache.Write == nil {
 				broken = true
 				continue
 			}
@@ -350,7 +336,6 @@ func (d *driver) parse(r io.Reader, exit int) (res gungnir.Result, used gungnir.
 			if tk.Reasoning != nil {
 				reason += *tk.Reasoning
 			}
-			cost += *e.Part.Cost
 			prevAnswer = answer
 			justFinished = true
 			if strings.TrimSpace(text) != "" {
@@ -362,19 +347,11 @@ func (d *driver) parse(r io.Reader, exit int) (res gungnir.Result, used gungnir.
 		return gungnir.Result{}, used, seen, err
 	}
 	used = gungnir.Usage{InTok: in + cw, OutTok: out + reason, CacheTok: cacheRead, Turns: int64(steps), Compactions: int64(compactions)}
-	if d.a.cfg.Price != nil {
-		p := *d.a.cfg.Price
-		cost = (float64(in)*p.Input + float64(out+reason)*p.Output + float64(cacheRead)*p.CacheRead + float64(cw)*p.CacheWrite) / 1e6
-	}
-	used.CostUSD, used.CostEstimated = cost, true
 	switch {
 	case broken:
-		return gungnir.Result{}, used, seen, errors.New("a step_finish event lacks tokens or cost; refusing to read missing numbers as zero")
+		return gungnir.Result{}, used, seen, errors.New("a step_finish event lacks tokens; refusing to read missing numbers as zero")
 	case failed == "" && steps == 0:
 		return gungnir.Result{}, used, seen, errors.New("the session ended without a single step")
-	case cost == 0 && used.InTok+used.OutTok+used.CacheTok > 0:
-		// Whether the session succeeded or not: tokens with no dollars leave the dollar cap blind.
-		return gungnir.Result{}, used, seen, errors.New("opencode reported tokens but no cost for this model; set roles.<role>.price in factory.yaml so the caps can count dollars")
 	}
 	res = gungnir.Result{Status: gungnir.StatusOK, Summary: clip(answer), Output: strings.TrimSpace(answer), Usage: used}
 	switch {

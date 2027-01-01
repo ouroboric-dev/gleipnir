@@ -99,12 +99,12 @@ func script(steps ...[]string) func(int) []string {
 
 func runLive(t *testing.T, ctx context.Context, l *live, mod func(*gungnir.Task)) (gungnir.Result, error) {
 	t.Helper()
-	tk := gungnir.Task{Node: "review", Attempt: 1, Prompt: "Review it.", Model: "openrouter/openai/gpt-4o-mini", Output: "ygg.review/v1",
+	tk := gungnir.Task{Node: "review", Attempt: 1, Prompt: "Review it.", Model: gpt.Model, Gateway: madeUpGateway, Output: "ygg.review/v1",
 		ReadOnly: true, MaxTurns: 2, Sandbox: l, TranscriptDir: t.TempDir()}
 	if mod != nil {
 		mod(&tk)
 	}
-	return newAgent(t, "standard", nil).Run(ctx, tk)
+	return newAgent(t, "standard").Run(ctx, tk)
 }
 
 // Backlog B-228: opencode's steps setting does not turn the tools off, so a model that goes on calling them goes on
@@ -139,7 +139,7 @@ func TestASessionThatCallsToolsPastItsTurnCapIsEnded(t *testing.T) {
 		if r.Status != gungnir.StatusFailed || r.Failure != gungnir.FailureTurnLimit || r.Summary != want || r.Submitted != nil {
 			t.Errorf("%s: Result = %+v, want failed, turn-limit, summary %q", c.name, r, want)
 		}
-		if r.Usage.Turns != 2 || r.Usage.InTok != 200 || r.Usage.OutTok != 14 || r.Provider != "openrouter" || r.TranscriptPath == "" {
+		if r.Usage.Turns != 2 || r.Usage.InTok != 200 || r.Usage.OutTok != 14 || r.TranscriptPath == "" {
 			t.Errorf("%s: Result = %+v, want the usage of the 2 steps, the provider and the transcript", c.name, r)
 		}
 	}
@@ -264,7 +264,7 @@ func TestACappedSessionMayNotStartASubagent(t *testing.T) {
 		{"read-only with caps", true, 2, 1000, true},
 		{"no cap", false, 0, 0, false},
 	} {
-		conf, err := newAgent(t, "standard", nil).ConfigJSON(gungnir.Task{ReadOnly: c.readOnly, MaxTurns: c.turns, MaxTokens: c.tokens})
+		conf, err := newAgent(t, "standard").ConfigJSON(gungnir.Task{Gateway: madeUpGateway, ReadOnly: c.readOnly, MaxTurns: c.turns, MaxTokens: c.tokens})
 		if err != nil {
 			t.Fatal(err)
 		}

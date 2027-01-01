@@ -79,7 +79,6 @@ type Write struct {
 type Outcome struct {
 	Status     gungnir.Status `yaml:"status"`
 	Summary    string         `yaml:"summary"`
-	Provider   string         `yaml:"provider"`    // who served the model, as a real adapter reports it
 	CLIVersion string         `yaml:"cli_version"` // the agent tool's version, as a real adapter reports it
 	Usage      Usage          `yaml:"usage"`
 	// Failure is how a failed result failed: agent (the default), transient, quota or turn-limit (a session at its
@@ -261,7 +260,6 @@ func (a *Agent) Run(ctx context.Context, t gungnir.Task) (gungnir.Result, error)
 	return gungnir.Result{
 		Status:         o.Status,
 		Summary:        o.Summary,
-		Provider:       o.Provider,
 		CLIVersion:     o.CLIVersion,
 		Usage:          o.Usage.toGungnir(),
 		Failure:        o.Failure,

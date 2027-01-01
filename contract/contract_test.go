@@ -16,6 +16,8 @@ import (
 	"github.com/ouroboric-dev/gleipnir/opencode"
 	"github.com/ouroboric-dev/gleipnir/scripted"
 	"github.com/ouroboric-dev/gungnir"
+	"github.com/ouroboric-dev/gungnir/agent"
+	"github.com/ouroboric-dev/gungnir/schema"
 )
 
 // review is the output of the recorded session, as the fixtures hold it.
@@ -55,23 +57,29 @@ type adapter struct {
 	sandbox func(t *testing.T, which string) gungnir.Runner
 }
 
+// made makes an adapter as the engine does.
+func made(t *testing.T, s agent.Spec, set agent.Settings, p agent.Place, env agent.Env) gungnir.Agent {
+	t.Helper()
+	a, err := s.Make(set, p, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return a
+}
+
 func adapters() []adapter {
 	return []adapter{
 		{"claude-code",
-			func(*testing.T) gungnir.Agent {
-				return &claudecode.Agent{Getenv: func(k string) string { return map[string]string{claudecode.TokenVar: "tok"}[k] }}
+			func(t *testing.T) gungnir.Agent {
+				return made(t, claudecode.Spec(), agent.Settings{}, agent.Place{Kind: schema.EndpointClaude, Model: "sonnet"},
+					agent.Env{Getenv: func(k string) string { return map[string]string{claudecode.TokenVar: "tok"}[k] }})
 			},
 			func(t *testing.T, which string) gungnir.Runner {
 				return fixture(t, "claudecode", "stream-submit-"+which+".jsonl")
 			}},
 		{"opencode",
 			func(t *testing.T) gungnir.Agent {
-				a, err := opencode.New("openrouter/openai/gpt-4o-mini", opencode.Config{Price: &opencode.Price{Input: 1, Output: 1},
-					Getenv: func(k string) string { return map[string]string{opencode.KeyVar: "key"}[k] }})
-				if err != nil {
-					t.Fatal(err)
-				}
-				return a
+				return made(t, opencode.Spec(), agent.Settings{}, agent.Place{Kind: agent.OwnEndpoint, Model: "sonnet", Context: 100000, Output: 8000}, agent.Env{})
 			},
 			func(t *testing.T, which string) gungnir.Runner {
 				return fixture(t, "opencode", "stream-submit-"+which+".jsonl")
@@ -87,11 +95,7 @@ func adapters() []adapter {
 				if err := os.WriteFile(p, []byte(script), 0o644); err != nil {
 					t.Fatal(err)
 				}
-				a, err := scripted.Load(p)
-				if err != nil {
-					t.Fatal(err)
-				}
-				return a
+				return made(t, scripted.Spec(), agent.Settings{Options: map[string]any{"script": p}}, agent.Place{}, agent.Env{})
 			},
 			// The scripted adapter runs no command: attempt 1 submits the review, attempt 2 only a refused call,
 			// attempt 3 reaches its cap without a valid submit, attempt 4 reaches it after one.
@@ -132,11 +136,9 @@ func TestEveryAdapterPassesTheContractSuite(t *testing.T) {
 				if s, ok := ag.(gungnir.Submitter); !ok || !s.Submits() {
 					t.Fatalf("%s does not say it submits", a.name)
 				}
-				tk := gungnir.Task{Node: "review", Attempt: c.attempt, Prompt: "Review it.", Model: "openrouter/openai/gpt-4o-mini",
-					Output: "ygg.review/v1", MaxTurns: c.maxTurns, Workdir: t.TempDir(), TranscriptDir: t.TempDir(), Sandbox: a.sandbox(t, c.which)}
-				if a.name == "claude-code" {
-					tk.Model, tk.Gateway = "sonnet", &gungnir.SessionGateway{URL: "http://ygg-gateway:8443", Placeholder: "made-up"}
-				}
+				tk := gungnir.Task{Node: "review", Attempt: c.attempt, Prompt: "Review it.", Model: "sonnet",
+					Gateway: &gungnir.SessionGateway{URL: "http://ygg-gateway:8443", Placeholder: "made-up"},
+					Output:  "ygg.review/v1", MaxTurns: c.maxTurns, Workdir: t.TempDir(), TranscriptDir: t.TempDir(), Sandbox: a.sandbox(t, c.which)}
 				r, err := ag.Run(context.Background(), tk)
 				if err != nil {
 					t.Fatal(err)
@@ -199,11 +201,9 @@ func TestEveryAdapterSendsAllTheImagesOrRefusesTheSession(t *testing.T) {
 				}
 			}
 			rec := &recorder{stream: fixture(t, map[string]string{"claude-code": "claudecode", "opencode": "opencode"}[a.name], "stream-submit-review.jsonl")}
-			tk := gungnir.Task{Node: "review", Attempt: 1, Prompt: "Review it.", Model: "openrouter/openai/gpt-4o-mini",
-				Output: "ygg.review/v1", Workdir: dir, TranscriptDir: t.TempDir(), Sandbox: rec, Images: []string{"one.png", "two.png"}}
-			if a.name == "claude-code" {
-				tk.Model, tk.Gateway = "sonnet", &gungnir.SessionGateway{URL: "http://ygg-gateway:8443", Placeholder: "made-up"}
-			}
+			tk := gungnir.Task{Node: "review", Attempt: 1, Prompt: "Review it.", Model: "sonnet",
+				Gateway: &gungnir.SessionGateway{URL: "http://ygg-gateway:8443", Placeholder: "made-up"},
+				Output:  "ygg.review/v1", Workdir: dir, TranscriptDir: t.TempDir(), Sandbox: rec, Images: []string{"one.png", "two.png"}}
 			_, err := ag.Run(context.Background(), tk)
 			if !reads {
 				if err == nil || rec.ran {
