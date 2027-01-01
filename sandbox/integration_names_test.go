@@ -3,8 +3,8 @@
 package sandbox
 
 // The sandbox's name server on a real engine (change credential-gateway-claude-code, R15), with the same environment
-// as TestSandboxDriverOnARealEngine. The gateway, the model server and the service are node in images of the factory,
-// so the test pulls nothing, and they hold no credential. The networks and the stand-ins are named for this run alone
+// as TestSandboxDriverOnARealEngine. The gateways and the service are node in images of the factory,
+// so the test pulls nothing, and they hold no credential. The network and the stand-ins are named for this run alone
 // and removed at the end; the test touches nothing else on the engine. The firewall runs egress.sh with one default
 // changed, the seconds between two refreshes, so that the test need not wait 300 s for one.
 //
@@ -15,7 +15,6 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
-	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -30,6 +29,9 @@ import (
 // and prints a JSON object of the answers. An answer is its flags,
 // status and counts, and the text of each address in it. It holds nothing of the question, so the answers to two
 // names compare. Node's own resolver hides the status, so the query is made by hand.
+// It asks from ports that the kernel gives nobody by itself. The firewall's own look-ups have ports of the kernel's
+// range, and a query from the port of a recent one gets no answer (see joined below). Here that would be a query lost
+// by chance. There is no second try, so that any other loss shows.
 const namesProbe = `const dgram = require("dgram"), net = require("net"), fs = require("fs");
 const server = /^nameserver\s+(\S+)/m.exec(fs.readFileSync("/etc/resolv.conf", "utf8"))[1];
 const types = { A: 1, SOA: 6, TXT: 16, AAAA: 28, SRV: 33, HTTPS: 65, ANY: 255, TYPE65280: 65280 }, status = { 0: "NOERROR", 2: "SERVFAIL", 3: "NXDOMAIN", 5: "REFUSED" };
@@ -59,9 +61,10 @@ const ask = (name, type, how) => new Promise(done => {
   } else {
     const s = dgram.createSocket("udp4");
     s.on("message", b => { s.close(); read(b); });
-    s.send(query, 53, server);
+    s.bind(port++, () => s.send(query, 53, server));
   }
 });
+let port = 20000;
 (async () => {
   const answers = {};
   for (const q of process.argv.slice(1)) answers[q] = await ask(...q.split("/"));
@@ -73,24 +76,10 @@ func TestTheListedNamesAnswerExactly(t *testing.T) {
 	const prefix, host, port = "nmit-", "proxy.golang.org", 8443
 	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Minute)
 	defer cancel()
-	socket, tree, engineTree := itEnv(t)
-	work, err := os.MkdirTemp(tree, "work-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(work) })
-	d, err := New(socket, Config{Mounts: []PathMap{{Host: tree, Engine: engineTree}}, Images: FactoryImages(), UID: os.Getuid(), GID: os.Getgid()}, work)
-	if err != nil {
-		t.Fatal(err)
-	}
+	d, tree := itFactoryDriver(t, ctx)
 	podman := func(args ...string) (string, error) {
 		out, err := d.run(ctx, d.Podman, args...)
 		return strings.TrimSpace(string(out)), err
-	}
-	for _, image := range []string{d.cfg.Images.Work, d.cfg.Images.Firewall, NodeImage} {
-		if _, err := podman("image", "exists", image); err != nil {
-			t.Skipf("the engine has no %s: build the factory's images first (ygg sandbox build)", image)
-		}
 	}
 	const every, sooner = `REFRESH="${YGG_REFRESH:-300}"`, `REFRESH="${YGG_REFRESH:-10}"`
 	script := EgressScript
@@ -112,21 +101,21 @@ func TestTheListedNamesAnswerExactly(t *testing.T) {
 			}
 		})
 	}
-	gateway, models := prefix+"gw-"+suffix, prefix+"models-"+suffix
-	for _, name := range []string{gateway, models} {
-		if _, err := podman("network", "create", "--internal", name+"-net"); err != nil {
-			t.Fatal(err)
-		}
-		remove("network", "rm", name+"-net")
-		if _, err := podman("create", "--pull=never", "--name", name, "--cpus", "1", "--memory", "1g", "--network", name+"-net",
+	gateway, twice, network := prefix+"gw-"+suffix, prefix+"gw2-"+suffix, prefix+"net-"+suffix
+	if _, err := podman("network", "create", "--internal", network); err != nil {
+		t.Fatal(err)
+	}
+	remove("network", "rm", network)
+	for _, name := range []string{gateway, twice} {
+		if _, err := podman("create", "--pull=never", "--name", name, "--cpus", "1", "--memory", "1g", "--network", network,
 			"--entrypoint", "node", d.cfg.Images.Firewall, "-e", serve); err != nil {
 			t.Fatal(err)
 		}
 		remove("rm", "-f", "-t", "0", name)
 	}
-	// A second container of the model server's name, so that the name has two addresses.
-	second := models + "-second"
-	if _, err := podman("run", "-d", "--pull=never", "--name", second, "--cpus", "1", "--memory", "1g", "--network", models+"-net:alias="+models,
+	// A second container of the second gateway's name, so that the name has two addresses.
+	second := twice + "-second"
+	if _, err := podman("run", "-d", "--pull=never", "--name", second, "--cpus", "1", "--memory", "1g", "--network", network+":alias="+twice,
 		"--entrypoint", "node", d.cfg.Images.Firewall, "-e", serve); err != nil {
 		t.Fatal(err)
 	}
@@ -135,16 +124,15 @@ func TestTheListedNamesAnswerExactly(t *testing.T) {
 	spec := itTree(t, tree)
 	spec.Run = prefix + suffix
 	spec.Egress = []string{host}
-	spec.Gateway = &gungnir.Gateway{Network: gateway + "-net", Name: gateway, Port: port}
-	spec.Models = &gungnir.ModelServer{Network: models + "-net", Name: models, Port: port}
+	spec.Gateways = []gungnir.Gateway{{Network: network, Name: gateway, Port: port}, {Network: network, Name: twice, Port: port}}
 	spec.Services = []gungnir.Service{{Name: "svc", Image: NodeImage, Ports: []int{port}, Command: []string{"node", "-e", serve}}}
 	container := func(service string) string {
 		id, _ := podman("ps", "-q", "--filter", "label="+LabelRun+"="+spec.Run, "--filter", "label=com.docker.compose.service="+service)
 		return id
 	}
 
-	// The gateway starts only when the firewall already runs, so the firewall has to wait for its name.
-	if _, err := podman("start", models); err != nil {
+	// The first gateway starts only when the firewall already runs, so the firewall has to wait for its name.
+	if _, err := podman("start", twice); err != nil {
 		t.Fatal(err)
 	}
 	late := make(chan string, 1)
@@ -190,9 +178,9 @@ func TestTheListedNamesAnswerExactly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	listed := map[string][]string{gateway: {address(gateway, gateway+"-net")}, "svc": {address(svc, svcNet)},
-		models: {address(models, models+"-net"), address(second, models+"-net")}}
-	slices.Sort(listed[models])
+	listed := map[string][]string{gateway: {address(gateway, network)}, "svc": {address(svc, svcNet)},
+		twice: {address(twice, network), address(second, network)}}
+	slices.Sort(listed[twice])
 
 	ask := func(queries ...string) map[string]string {
 		t.Helper()
@@ -335,45 +323,50 @@ setTimeout(() => { console.log(answers); process.exit(); }, 1500);`
 		t.Error("control: no query came to the rule that drops it")
 	}
 
-	// The service gets another address. The firewall's next refresh opens it, and then the name leads there. While the
-	// service is away, its name keeps its address, and no query goes looking for it.
-	if _, err := podman("network", "disconnect", svcNet, svc); err != nil {
-		t.Fatal(err)
-	}
-	before = sent()
-	if a := ask("svc/A")["svc/A"]; !strings.HasSuffix(a, ", "+listed["svc"][0]) {
-		t.Errorf("the service is away: %q; want its address %s", a, listed["svc"][0])
-	}
-	if n := sent() - before; n != 0 {
-		t.Errorf("the service is away: %d packets of the queries for it were sent on; want none", n)
-	}
-	if _, err := podman("network", "connect", "--alias", "svc", svcNet, svc); err != nil {
-		t.Fatal(err)
-	}
-	moved := address(svc, svcNet)
-	old := listed["svc"][0]
-	if moved == old {
-		t.Fatalf("control: the service still has the address %s", moved)
-	}
-	listed["svc"] = []string{moved}
+	// A container gets another address. The firewall's next refresh opens it, and then the name leads there. While the
+	// container is away, its name keeps its address, and no query goes looking for it.
 	opens := func(rules, addr string) bool { return strings.Contains(rules, "-d "+addr+"/32 ") }
-	for deadline := time.Now().Add(time.Minute); ; time.Sleep(time.Second) {
-		// The name is asked first, then the rules are read: what it leads to is open by then.
-		leads := strings.HasSuffix(ask("svc/A")["svc/A"], ", "+moved)
-		rules, err := podman("exec", fw, "iptables", "-S")
-		if err != nil {
+	move := func(name, id, network string) {
+		t.Helper()
+		if _, err := podman("network", "disconnect", network, id); err != nil {
 			t.Fatal(err)
 		}
-		if leads && !opens(rules, moved) {
-			t.Fatalf("the name leads to %s, which the rules do not open:\n%s", moved, rules)
+		before := sent()
+		if a := ask(name + "/A")[name+"/A"]; !strings.HasSuffix(a, ", "+listed[name][0]) {
+			t.Errorf("%s is away: %q; want its address %s", name, a, listed[name][0])
 		}
-		if leads && !opens(rules, old) {
-			break
+		if n := sent() - before; n != 0 {
+			t.Errorf("%s is away: %d packets of the queries for it were sent on; want none", name, n)
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("no refresh opened the service's new address %s in place of %s:\n%s", moved, old, rules)
+		if _, err := podman("network", "connect", "--alias", name, network, id); err != nil {
+			t.Fatal(err)
+		}
+		moved, old := address(id, network), listed[name][0]
+		if moved == old {
+			t.Fatalf("control: %s still has the address %s", name, moved)
+		}
+		listed[name] = []string{moved}
+		for deadline := time.Now().Add(time.Minute); ; time.Sleep(time.Second) {
+			// The name is asked first, then the rules are read: what it leads to is open by then.
+			leads := strings.HasSuffix(ask(name + "/A")[name+"/A"], ", "+moved)
+			rules, err := podman("exec", fw, "iptables", "-S")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if leads && !opens(rules, moved) {
+				t.Fatalf("%s leads to %s, which the rules do not open:\n%s", name, moved, rules)
+			}
+			if leads && !opens(rules, old) {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("no refresh opened the new address %s of %s in place of %s:\n%s", moved, name, old, rules)
+			}
 		}
 	}
+	move("svc", svc, svcNet)
+	move(gateway, gateway, network)
 	exact("after a refresh")
 	refused("below.svc")
+	refused("below." + gateway)
 }

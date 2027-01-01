@@ -108,7 +108,7 @@ func Validate(g Generated, spec gungnir.SandboxSpec, c Config) error {
 		svc, _ := services[name].(map[string]any)
 		scanService(name, svc, say)
 		if name != "fw" && joins(svc, GatewayNetwork) {
-			say("compose.yaml: service %s joins the gateway's network; only the firewall sidecar does", name)
+			say("compose.yaml: service %s joins the gateways' network; only the firewall sidecar does", name)
 		}
 	}
 	scanNetworks(cf, spec, say)
@@ -186,9 +186,9 @@ func scanReadOnly(services map[string]any, spec gungnir.SandboxSpec, say func(st
 }
 
 // scanNetworks refuses a declared network that joins one the factory did not make: one with external
-// set to anything, or with a name, which podman-compose joins if a network of that name exists. The two
-// exceptions, external and under exactly the network the spec names, are the model network of a spec with Models
-// (local-models spec §3.7) and the gateway's network of a spec with Gateway (change credential-gateway-claude-code).
+// set to anything, or with a name, which podman-compose joins if a network of that name exists. The one
+// exception, external and under exactly the network the spec names, is the gateways' network of a spec with Gateways
+// (change credential-gateway-claude-code).
 func scanNetworks(cf map[string]any, spec gungnir.SandboxSpec, say func(string, ...any)) {
 	nets, _ := cf["networks"].(map[string]any)
 	for _, key := range sortedKeys(nets) {
@@ -198,13 +198,10 @@ func scanNetworks(cf map[string]any, spec gungnir.SandboxSpec, say func(string, 
 		if !hasExternal && !hasName {
 			continue
 		}
-		if m := spec.Models; m != nil && key == ModelsNetwork && len(n) == 2 && external == true && name == m.Network {
+		if gws := spec.Gateways; len(gws) > 0 && key == GatewayNetwork && len(n) == 2 && external == true && name == gws[0].Network {
 			continue
 		}
-		if gw := spec.Gateway; gw != nil && key == GatewayNetwork && len(n) == 2 && external == true && name == gw.Network {
-			continue
-		}
-		say("compose.yaml: network %s joins a network the factory did not make (external %v, name %v); only the model network and the gateway's are external", key, external, name)
+		say("compose.yaml: network %s joins a network the factory did not make (external %v, name %v); only the gateways' network is external", key, external, name)
 	}
 }
 

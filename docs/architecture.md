@@ -125,19 +125,24 @@ The harness: agent adapters, the devcontainer sandbox driver, policies and the c
   container through the firewall. The firewall also answers the work container's DNS queries itself, from
   the addresses it allows, so a name served from a large pool never resolves to an address the rules do
   not allow; it resolves nothing but the allowed hosts and the services' names, and sends no query of the work
-  container on. A service's name, the model server's and the gateway's are answered exactly: a name below one of them
+  container on. A service's name and a gateway's are answered exactly: a name below one of them
   gets the answer of a name on no list. A container that comes back with another address is found by its name after
   the firewall's next refresh, which opens the address first. The firewall's own lookups ask one resolver for every
   name: the one inside the subnet of its default route, whatever
   internal networks it also joins, and the firewall's own DNS to any other address is dropped. So is all DNS
-  that leaves for port 53 and is not the firewall's own. The services sit
+  that leaves for port 53 and is not the firewall's own. An address for a service or a gateway is opened, and given out,
+  only when it lies in a subnet connected to an interface of the firewall with no default route, which is one of its
+  internal networks, at the start and at each refresh. Any other is refused with a line that names it, and a name with
+  no other address has none. These names are looked up in the engine's own domain, `dns.podman`. The services sit
   on an internal network with no route out, which the firewall joins, so none of them can reach the internet for
-  a client. A spec with `Models` names a shared model server: the firewall alone joins the server's network (`models`, external),
-  which `Up` refuses unless `podman network inspect` says it is internal, and opens the server's name on its one
-  port, as it does a service's. A spec with `Gateway` names its run's gateway (change credential-gateway-claude-code):
-  the firewall alone joins the gateway's network (`gateway`, external) in the same way, beside the model server's when
-  the spec has both, and opens the gateway's name on its one port. Validate refuses any other external or named
-  network, and any service but the firewall on the gateway's. A spec with neither has the same files as before. Each
+  a client. A spec with `Gateways` names the gateways of its sessions, one for each endpoint, all on the run's own
+  network (changes credential-gateway-claude-code and model-endpoints): the firewall alone joins that network
+  (`gateway`, external), which `Up` refuses unless `podman network inspect` says it is internal, and opens each
+  gateway's name on its one port, as it does a service's. Nothing else on that network is open to the sandbox or
+  resolves there, and nothing on it reaches into the sandbox. At a refresh all names resolve, or all keep the
+  addresses they had: while one gateway is gone, another one's new address is not opened. No sandbox joins the network
+  of a model server. Validate refuses any other external or named network, and any service but the firewall on the
+  gateways'. A spec with none has the same files as before. Each
   sandbox starts on the stack layer its spec names, so leaves of different realms differ. A scratch sandbox holds
   one folder and no git directory: a planner's workspace (spec §3.3). A sandbox with no stack (a spec with no
   `Stack`, as a scratch session's) runs on Gleipnir's factory stack, the pinned Node image plus git
@@ -528,7 +533,7 @@ nothing else.
   the program would not take make no image. A start builds and pulls nothing.
 - **The start** (`gateway.Start`) runs `podman run -i` in the foreground with a new name, on the run's internal network
   under the name that sandboxes use, and on the engine's default network as the way out. The container has the label
-  `dev.ouroboric.ygg.gateway` with the run's id, no mount, no published port, no capability, no new privileges, a
+  `dev.ouroboric.ygg.gateway` with the run's id, no mount (but see the socket below), no published port, no capability, no new privileges, a
   read-only file system with no temporary one, the user 65534, at most 256 processes, a core limit of 0, no engine log,
   no proxy of the host, and of the environment only what the engine always sets (`HOME`, `HOSTNAME`). Its memory, swap
   included, is 128 MiB and 128 MiB for each session that can be live. The client gets the environment that the caller
@@ -538,6 +543,14 @@ nothing else.
   the address on the run's network, which a later start takes again. `Remove` closes the input before it removes the container, so a gateway that
   the engine makes after it ends by itself. The errors of `Start`, `Build`, `Address` and `Remove` hold the engine's
   text.
+- **With a socket** (`Spec.Socket`, for a server on the operator's machine) the container joins the run's internal
+  network alone, and has one mount, that socket, read-only, at `/endpoint.sock`. All else is the same. `Start` refuses a
+  path that is not absolute and clean, or holds a comma, a quote or a control character, which could make a second mount
+  of it; any name but `ygg-relay-<run>-<8 hex digits>/socket`, which Odin's `internal/relay` gives the sockets of this
+  run; anything there but a socket, a link too; a folder of the socket that is not the caller's with mode 0700; and a
+  path with a link in it, or that another user can change. So nobody else can put another file there between the check
+  and the mount. The mount asks for a private SELinux label, as a leaf's does; no machine that enforces SELinux was
+  tried. No message of this check holds the path.
 - **Why it ended** is the exit code (0 closed input, 1 a failure, 2 the arguments; other codes are the engine's) and the
   last line of standard error, of which 4 KiB are kept. It is shown when it is one of the program's reasons, and as
   `unknown reason` when it is anything else.

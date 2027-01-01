@@ -69,7 +69,9 @@ func TestOnePathForEveryEndpoint(t *testing.T) {
 				if want := map[string]string{schema.EndpointOpenRouter: "@openrouter/ai-sdk-provider", agent.OwnEndpoint: "@ai-sdk/openai-compatible"}[place.Kind]; p.NPM != want {
 					t.Errorf("package = %q, want %q", p.NPM, want)
 				}
-				if want := map[string]any{"baseURL": madeUpGateway.URL, "apiKey": madeUpGateway.Placeholder}; !reflect.DeepEqual(p.Options, want) {
+				if want := map[string]any{"baseURL": madeUpGateway.URL, "apiKey": madeUpGateway.Placeholder,
+					// opencode waits as long as the session may be silent, and sends no request twice.
+					"headerTimeout": false, "chunkTimeout": false}; !reflect.DeepEqual(p.Options, want) {
 					t.Errorf("options = %v, want %v", p.Options, want)
 				}
 				m, ok := p.Models[place.Model]

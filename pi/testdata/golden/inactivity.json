@@ -89,7 +89,7 @@
             "enabled": true,
             "maxRetries": 3
           },
-          "httpIdleTimeoutMs": 300000
+          "httpIdleTimeoutMs": 0
         }
       },
       "stdin": "Design it.",

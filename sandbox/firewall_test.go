@@ -24,14 +24,19 @@ func stubs(t *testing.T) (bin, log string) {
 	}
 	write("iptables", `echo "iptables $*" >> "$STUB_LOG"`+"\n")
 	write("ip6tables", `echo "ip6tables $*" >> "$STUB_LOG"`+"\n")
-	write("getent", `case "$2" in
+	write("getent", `case "${2%.dns.podman.}" in
   api.anthropic.com) echo "160.79.104.10 STREAM api.anthropic.com" ;;
   proxy.golang.org) echo "142.250.1.1 STREAM"; echo "142.250.1.2 STREAM" ;;
-  postgres) echo "10.89.0.5 STREAM postgres" ;;
-  seaweedfs) echo "10.89.0.6 STREAM seaweedfs" ;;
+  postgres) echo "10.89.5.5 STREAM postgres" ;;
+  seaweedfs) echo "10.89.5.6 STREAM seaweedfs" ;;
   lmit-server) echo "10.89.7.2 STREAM lmit-server" ;;
-  pair) echo "10.89.0.8 STREAM pair"; echo "10.89.0.9 STREAM pair" ;;
-  late) n="$(cat "$STUB_LATE" 2>/dev/null || echo 0)"; echo $((n+1)) > "$STUB_LATE"; [ "$n" -ge 2 ] && echo "10.89.0.7 STREAM late" ;;
+  pair) echo "10.89.5.8 STREAM pair"; echo "10.89.5.9 STREAM pair" ;;
+  late) n="$(cat "$STUB_LATE" 2>/dev/null || echo 0)"; echo $((n+1)) > "$STUB_LATE"; [ "$n" -ge 2 ] && echo "10.89.5.7 STREAM late" ;;
+  outside) echo "203.0.113.9 STREAM outside" ;;
+  mixed) echo "203.0.113.9 STREAM mixed"; echo "10.89.5.4 STREAM mixed"; echo "10.89.0.77 STREAM" ;;
+  strays) n="$(cat "$STUB_LATE" 2>/dev/null || echo 0)"; echo $((n+1)) > "$STUB_LATE"; [ "$n" -gt 0 ] && echo "203.0.113.9 STREAM" || echo "10.89.5.2 STREAM" ;;
+  searched) [ "$2" = searched.dns.podman. ] || echo "10.89.5.1 STREAM searched.example.com" ;;
+  gone) [ -e "$STUB_LATE" ] || echo "10.89.5.3 STREAM gone"; : > "$STUB_LATE" ;;
   rotating.example.com) n="$(cat "$STUB_ROTATE" 2>/dev/null || echo 0)"; echo $((n+1)) > "$STUB_ROTATE"; echo "10.0.0.$((n+1)) STREAM rotating.example.com" ;;
 esac
 `)
@@ -82,7 +87,7 @@ func runEgressIn(t *testing.T, shell, hosts, services string, extra ...string) (
 	resolv := filepath.Join(dir, "resolv.conf")
 	os.WriteFile(resolv, []byte("nameserver 10.89.0.1\n"), 0o644)
 	route := filepath.Join(dir, "route")
-	os.WriteFile(route, []byte(routeTable(t, "eth0 default 10.89.0.1", "eth0 10.89.0.0/24")), 0o644)
+	os.WriteFile(route, []byte(routeTable(t, "eth0 default 10.89.0.1", "eth0 10.89.0.0/24", "eth1 10.89.5.0/24", "eth2 10.0.0.0/24")), 0o644)
 	script := filepath.Join(dir, "egress.sh")
 	os.WriteFile(script, []byte(EgressScript), 0o755)
 	state = filepath.Join(dir, "state")
@@ -96,11 +101,24 @@ func runEgressIn(t *testing.T, shell, hosts, services string, extra ...string) (
 	cmd.Env = append([]string{"PATH=" + bin + ":" + os.Getenv("PATH"), "STUB_LOG=" + log, "STUB_LATE=" + filepath.Join(dir, "late"), "STUB_ROTATE=" + filepath.Join(dir, "rotate"),
 		"YGG_FW_STATE=" + state, "YGG_FW_RESOLV=" + resolv, "YGG_FW_ROUTE=" + route, "YGG_ONCE=1"}, extra...)
 	out, err := cmd.CombinedOutput()
+	if err := os.WriteFile(state+".out", out, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if err != nil {
 		err = &scriptError{err, string(out)}
 	}
 	b, _ := os.ReadFile(log)
 	return string(b), state, err
+}
+
+// printed is what the script of the run with that state folder printed.
+func printed(t *testing.T, state string) string {
+	t.Helper()
+	b, err := os.ReadFile(state + ".out")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
 }
 
 type scriptError struct {
@@ -154,15 +172,15 @@ func TestEgressOpensAServicesPortsAndNoOthers(t *testing.T) {
 	}
 	for _, want := range []string{
 		"iptables -A YGG_HOSTS_A -p tcp -d 160.79.104.10 --dport 443 -j ACCEPT",
-		"iptables -A YGG_HOSTS_A -p tcp -d 10.89.0.5 --dport 5432 -j ACCEPT",
-		"iptables -A YGG_HOSTS_A -p tcp -d 10.89.0.6 --dport 8333 -j ACCEPT",
-		"iptables -A YGG_HOSTS_A -p tcp -d 10.89.0.6 --dport 9333 -j ACCEPT",
+		"iptables -A YGG_HOSTS_A -p tcp -d 10.89.5.5 --dport 5432 -j ACCEPT",
+		"iptables -A YGG_HOSTS_A -p tcp -d 10.89.5.6 --dport 8333 -j ACCEPT",
+		"iptables -A YGG_HOSTS_A -p tcp -d 10.89.5.6 --dport 9333 -j ACCEPT",
 	} {
 		if !strings.Contains(calls, want+"\n") {
 			t.Errorf("the rules lack %q:\n%s", want, calls)
 		}
 	}
-	for _, not := range []string{"-d 10.89.0.5 --dport 443", "-d 10.89.0.5 --dport 5433", "-P OUTPUT ACCEPT"} {
+	for _, not := range []string{"-d 10.89.5.5 --dport 443", "-d 10.89.5.5 --dport 5433", "-P OUTPUT ACCEPT"} {
 		if strings.Contains(calls, not) {
 			t.Errorf("the rules hold %q, which opens more than the service's ports:\n%s", not, calls)
 		}
@@ -174,7 +192,7 @@ func TestEgressOpensAServicesPortsAndNoOthers(t *testing.T) {
 
 func TestEgressWaitsForAServiceThatIsStillStarting(t *testing.T) {
 	calls, _, err := runEgressWithServices(t, "api.anthropic.com\n", "late 5432\n", "YGG_SERVICE_WAIT=5")
-	if err != nil || !strings.Contains(calls, "-d 10.89.0.7 --dport 5432 -j ACCEPT\n") {
+	if err != nil || !strings.Contains(calls, "-d 10.89.5.7 --dport 5432 -j ACCEPT\n") {
 		t.Errorf("a service that resolves on the third try: %v\n%s", err, calls)
 	}
 }
@@ -198,7 +216,7 @@ func TestEgressAnswersDNSItselfForTheListedHostsAndTheServicesAndNothingElse(t *
 		t.Fatal(err)
 	}
 	hosts, _ := os.ReadFile(filepath.Join(state, "hosts"))
-	for _, want := range []string{"160.79.104.10 api.anthropic.com\n", "142.250.1.1 proxy.golang.org\n", "142.250.1.2 proxy.golang.org\n", "10.89.0.5 postgres\n"} {
+	for _, want := range []string{"160.79.104.10 api.anthropic.com\n", "142.250.1.1 proxy.golang.org\n", "142.250.1.2 proxy.golang.org\n", "10.89.5.5 postgres\n"} {
 		if !strings.Contains(string(hosts), want) {
 			t.Errorf("the answers lack %q:\n%s", want, hosts)
 		}
@@ -252,7 +270,7 @@ func TestEgressAsksNobodyForTheWorkContainer(t *testing.T) {
 		t.Errorf("dnsmasq has standard servers:\n%s", calls)
 	}
 	hosts, _ := os.ReadFile(filepath.Join(state, "hosts"))
-	if string(hosts) != "160.79.104.10 api.anthropic.com\n10.89.0.5 postgres\n10.89.0.6 seaweedfs\n" {
+	if string(hosts) != "160.79.104.10 api.anthropic.com\n10.89.5.5 postgres\n10.89.5.6 seaweedfs\n" {
 		t.Errorf("the answers are %q, want each name's address once", hosts)
 	}
 }
@@ -304,7 +322,7 @@ func TestEgressAnswersEveryAddressOfAServiceAndOpensIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	hosts, _ := os.ReadFile(filepath.Join(state, "hosts"))
-	for _, addr := range []string{"10.89.0.8", "10.89.0.9"} {
+	for _, addr := range []string{"10.89.5.8", "10.89.5.9"} {
 		if !strings.Contains(string(hosts), addr+" pair\n") || !strings.Contains(calls, "iptables -A YGG_HOSTS_A -p tcp -d "+addr+" --dport 5432 -j ACCEPT\n") {
 			t.Errorf("%s is not both answered and open:\n%s\n%s", addr, hosts, calls)
 		}
@@ -322,6 +340,196 @@ func TestEgressFollowsAServiceAtARefresh(t *testing.T) {
 	}
 	if !strings.Contains(calls, "iptables -A YGG_HOSTS_B -p tcp -d 10.0.0.2 --dport 5432 -j ACCEPT\n") {
 		t.Errorf("after a refresh the rules lack the service's new address:\n%s", calls)
+	}
+}
+
+// Two gateways: one is still starting, and the other one has another address at the refresh. Each is open on its own port
+// alone, and its name leads to its own address alone.
+func TestEgressFollowsSeveralGateways(t *testing.T) {
+	calls, state, err := runEgressWithServices(t, "api.anthropic.com\n", "late 8443\nrotating.example.com 8444\n", "YGG_SERVICE_WAIT=5", "YGG_ONCE=0", "YGG_MAX_REFRESH=1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, line := range strings.Split(calls, "\n") {
+		if strings.HasPrefix(line, "iptables -A YGG_HOSTS_") && !strings.Contains(line, "--dport 443 ") {
+			got = append(got, strings.TrimPrefix(line, "iptables -A YGG_HOSTS_"))
+		}
+	}
+	want := []string{"A -p tcp -d 10.89.5.7 --dport 8443 -j ACCEPT", "A -p tcp -d 10.0.0.1 --dport 8444 -j ACCEPT",
+		"B -p tcp -d 10.89.5.7 --dport 8443 -j ACCEPT", "B -p tcp -d 10.0.0.2 --dport 8444 -j ACCEPT"}
+	if !slices.Equal(got, want) {
+		t.Errorf("the rules of the gateways are %q, want %q", got, want)
+	}
+	hosts, _ := os.ReadFile(filepath.Join(state, "hosts"))
+	if want := "160.79.104.10 api.anthropic.com\n10.0.0.2 rotating.example.com\n10.89.5.7 late\n"; string(hosts) != want {
+		t.Errorf("after the refresh the answers are %q, want %q", hosts, want)
+	}
+}
+
+// ruleCalls are the calls of iptables and ip6tables among calls.
+func ruleCalls(calls string) []string {
+	return slices.DeleteFunc(strings.Split(calls, "\n"), func(l string) bool { return !strings.HasPrefix(l, "iptables ") && !strings.HasPrefix(l, "ip6tables ") })
+}
+
+// startRules are the calls that a start makes, whole and in order, with one host and what opens the gateways.
+func startRules(gateways ...string) []string {
+	return slices.Concat([]string{
+		"iptables -A OUTPUT -p udp --dport 53 -m owner ! --uid-owner 0 -j DROP",
+		"iptables -A OUTPUT -p tcp --dport 53 -m owner ! --uid-owner 0 -j DROP",
+		"iptables -P INPUT DROP",
+		"iptables -P FORWARD DROP",
+		"iptables -P OUTPUT DROP",
+		"iptables -A INPUT -i lo -j ACCEPT",
+		"iptables -A OUTPUT -o lo -j ACCEPT",
+		"iptables -A INPUT -m state --state ESTABLISHED,RELATED -j ACCEPT",
+		"iptables -A OUTPUT -m state --state ESTABLISHED,RELATED -j ACCEPT",
+		"ip6tables -P INPUT DROP",
+		"ip6tables -P FORWARD DROP",
+		"ip6tables -P OUTPUT DROP",
+		"ip6tables -A INPUT -i lo -j ACCEPT",
+		"ip6tables -A OUTPUT -o lo -j ACCEPT",
+		"ip6tables -A INPUT -m state --state ESTABLISHED,RELATED -j ACCEPT",
+		"ip6tables -A OUTPUT -m state --state ESTABLISHED,RELATED -j ACCEPT",
+		"iptables -A OUTPUT -p udp -d 10.89.0.1 --dport 53 -j ACCEPT",
+		"iptables -A OUTPUT -p tcp -d 10.89.0.1 --dport 53 -j ACCEPT",
+		"iptables -t nat -F OUTPUT",
+		"iptables -A OUTPUT -p udp -d 127.0.0.1 --dport 5353 -j ACCEPT",
+		"iptables -t nat -A OUTPUT -p udp --dport 53 -m owner --uid-owner 0 -j RETURN",
+		"iptables -t nat -A OUTPUT -p udp --dport 53 -j REDIRECT --to-ports 5353",
+		"iptables -A OUTPUT -p tcp -d 127.0.0.1 --dport 5353 -j ACCEPT",
+		"iptables -t nat -A OUTPUT -p tcp --dport 53 -m owner --uid-owner 0 -j RETURN",
+		"iptables -t nat -A OUTPUT -p tcp --dport 53 -j REDIRECT --to-ports 5353",
+		"iptables -N YGG_HOSTS_A",
+		"iptables -A YGG_HOSTS_A -p tcp -d 160.79.104.10 --dport 443 -j ACCEPT",
+	}, gateways, []string{"iptables -A OUTPUT -j YGG_HOSTS_A"})
+}
+
+// The whole firewall, with a host and two gateways, at the start and at a refresh: a call more, a call less or another
+// order is a change of what the sandbox can reach, or of what reaches it.
+func TestEveryRuleOfTheFirewall(t *testing.T) {
+	calls, _, err := runEgressWithServices(t, "api.anthropic.com\n", "postgres 8443\nrotating.example.com 8444\n", "YGG_ONCE=0", "YGG_MAX_REFRESH=1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := append(startRules("iptables -A YGG_HOSTS_A -p tcp -d 10.89.5.5 --dport 8443 -j ACCEPT",
+		"iptables -A YGG_HOSTS_A -p tcp -d 10.0.0.1 --dport 8444 -j ACCEPT"),
+		"iptables -N YGG_HOSTS_B",
+		"iptables -A YGG_HOSTS_B -p tcp -d 160.79.104.10 --dport 443 -j ACCEPT",
+		"iptables -A YGG_HOSTS_B -p tcp -d 10.89.5.5 --dport 8443 -j ACCEPT",
+		"iptables -A YGG_HOSTS_B -p tcp -d 10.0.0.2 --dport 8444 -j ACCEPT",
+		"iptables -A OUTPUT -j YGG_HOSTS_B",
+		"iptables -D OUTPUT -j YGG_HOSTS_A",
+		"iptables -F YGG_HOSTS_A")
+	if got := ruleCalls(calls); !slices.Equal(got, want) {
+		t.Errorf("the calls are\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// A gateway that has no address at a refresh: no rule and no answer changes, also not those of the other gateway, which
+// has a new address.
+func TestARefreshWithoutOneOfTheGateways(t *testing.T) {
+	calls, state, err := runEgressWithServices(t, "api.anthropic.com\n", "gone 8443\nrotating.example.com 8444\n", "YGG_SERVICE_WAIT=2", "YGG_ONCE=0", "YGG_MAX_REFRESH=1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := startRules("iptables -A YGG_HOSTS_A -p tcp -d 10.89.5.3 --dport 8443 -j ACCEPT", "iptables -A YGG_HOSTS_A -p tcp -d 10.0.0.1 --dport 8444 -j ACCEPT")
+	if got := ruleCalls(calls); !slices.Equal(got, want) {
+		t.Errorf("the calls are\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	hosts, _ := os.ReadFile(filepath.Join(state, "hosts"))
+	if want := "160.79.104.10 api.anthropic.com\n10.0.0.1 rotating.example.com\n10.89.5.3 gone\n"; string(hosts) != want {
+		t.Errorf("the answers are %q, want %q", hosts, want)
+	}
+	if out := printed(t, state); !strings.HasSuffix(out, "egress: service gone does not resolve\negress: keeping the earlier addresses\n") {
+		t.Errorf("the script printed %q", out)
+	}
+}
+
+// An address for a service or a gateway is opened, and given out, only when it is on an internal network.
+func TestAnAddressOutsideTheInternalNetworksIsNeverOpened(t *testing.T) {
+	const refused = "egress: 203.0.113.9 is no address for %s: it is on no internal network of this sandbox\n"
+	t.Run("at the start", func(t *testing.T) {
+		calls, state, err := runEgressWithServices(t, "api.anthropic.com\n", "outside 8443\n", "YGG_SERVICE_WAIT=2")
+		if err == nil || !strings.Contains(printed(t, state), fmt.Sprintf(refused, "outside")) {
+			t.Errorf("the start: %v; want a refusal that names the address", err)
+		}
+		if got := ruleCalls(calls); len(got) != 0 {
+			t.Errorf("rules were made: %q", got)
+		}
+	})
+	t.Run("at a refresh", func(t *testing.T) {
+		calls, state, err := runEgressWithServices(t, "api.anthropic.com\n", "strays 8443\n", "YGG_SERVICE_WAIT=2", "YGG_ONCE=0", "YGG_MAX_REFRESH=1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, want := ruleCalls(calls), startRules("iptables -A YGG_HOSTS_A -p tcp -d 10.89.5.2 --dport 8443 -j ACCEPT"); !slices.Equal(got, want) {
+			t.Errorf("the calls are\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+		}
+		if hosts, _ := os.ReadFile(filepath.Join(state, "hosts")); string(hosts) != "160.79.104.10 api.anthropic.com\n10.89.5.2 strays\n" {
+			t.Errorf("the answers are %q", hosts)
+		}
+		if out := printed(t, state); !strings.Contains(out, fmt.Sprintf(refused, "strays")) || !strings.Contains(out, "keeping the earlier addresses") {
+			t.Errorf("the script printed %q", out)
+		}
+	})
+	t.Run("beside a good one", func(t *testing.T) {
+		calls, state, err := runEgressWithServices(t, "api.anthropic.com\n", "mixed 8443\n")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, want := ruleCalls(calls), startRules("iptables -A YGG_HOSTS_A -p tcp -d 10.89.5.4 --dport 8443 -j ACCEPT"); !slices.Equal(got, want) {
+			t.Errorf("the calls are\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+		}
+		if hosts, _ := os.ReadFile(filepath.Join(state, "hosts")); string(hosts) != "160.79.104.10 api.anthropic.com\n10.89.5.4 mixed\n" {
+			t.Errorf("the answers are %q", hosts)
+		}
+		// 10.89.0.77 is in the network of the default route.
+		if out := printed(t, state); !strings.Contains(out, fmt.Sprintf(refused, "mixed")) || !strings.Contains(out, "egress: 10.89.0.77 is no address") {
+			t.Errorf("the script printed %q", out)
+		}
+	})
+	t.Run("a name that is looked up elsewhere", func(t *testing.T) {
+		if calls, _, err := runEgressWithServices(t, "api.anthropic.com\n", "searched 8443\n", "YGG_SERVICE_WAIT=2"); err == nil {
+			t.Errorf("the name was looked up outside the engine's own domain:\n%s", calls)
+		}
+	})
+}
+
+func TestEgressTakesTheAddressesOfInternalNetworks(t *testing.T) {
+	two := []string{"eth0 default 10.88.0.1", "eth0 10.88.0.0/16", "eth1 10.89.7.0/24", "eth2 10.89.8.128/25"}
+	for _, c := range []struct{ name, route, found, want string }{
+		{"each network", routeTable(t, two...), "10.89.7.2 10.89.8.200", "10.89.7.2\n10.89.8.200\n"},
+		{"beside a network", routeTable(t, two...), "10.89.6.255 10.89.8.127 10.90.7.2 11.89.7.2", ""},
+		{"the default route's network", routeTable(t, two...), "10.88.3.4", ""},
+		{"no address", routeTable(t, two...), "", ""},
+		{"no IPv4 address", routeTable(t, two...), "fd00::1 10.89.7 10.89.7.2.3 10.89.7.x", ""},
+		{"a network behind a router", routeTable(t, append(two, "eth1 10.91.0.0/16 via 10.89.7.1")...), "10.91.0.2", ""},
+		{"a network that the default route's interface has too", routeTable(t, append(two, "eth0 10.89.7.0/25")...), "10.89.7.2 10.89.7.200", "10.89.7.200\n"},
+		{"a second default route", routeTable(t, append(two, "eth1 default 10.89.7.1 metric 100")...), "10.89.7.2 10.89.8.200", "10.89.8.200\n"},
+		{"no default route", routeTable(t, "eth1 10.89.7.0/24"), "10.89.7.2", "10.89.7.2\n"},
+	} {
+		for awk, dir := range awks(t) {
+			t.Run(c.name+" ("+awk+")", func(t *testing.T) {
+				route := filepath.Join(t.TempDir(), "route")
+				if err := os.WriteFile(route, []byte(c.route), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				cmd := exec.Command("sh", "-c", egressFunction(t, "internal")+`internal "$1" name "$2"`, "sh", route, c.found)
+				if dir != "" {
+					cmd.Env = append(os.Environ(), "PATH="+dir+":"+os.Getenv("PATH"))
+				}
+				var stderr strings.Builder
+				cmd.Stderr = &stderr
+				out, err := cmd.Output()
+				if err != nil || string(out) != c.want {
+					t.Errorf("internal = %q, %v (%s); want %q", out, err, stderr.String(), c.want)
+				}
+				if n := strings.Count(stderr.String(), "egress: "); n != len(strings.Fields(c.found))-len(strings.Fields(c.want)) {
+					t.Errorf("%d lines for what was refused:\n%s", n, stderr.String())
+				}
+			})
+		}
 	}
 }
 
@@ -390,7 +598,8 @@ func routeTable(t *testing.T, routes ...string) string {
 	return b.String()
 }
 
-// egressFunction returns the definition of the shell function name in egress.sh, so a test can run it alone.
+// egressFunction returns the definition of the shell function name in egress.sh, with that of NET, which it may use, so a
+// test can run it alone.
 func egressFunction(t *testing.T, name string) string {
 	t.Helper()
 	start := strings.Index(EgressScript, "\n"+name+"() {\n")
@@ -398,7 +607,12 @@ func egressFunction(t *testing.T, name string) string {
 		t.Fatalf("egress.sh has no function %s", name)
 	}
 	end := strings.Index(EgressScript[start:], "\n}\n")
-	return EgressScript[start+1 : start+end+3]
+	from := strings.Index(EgressScript, "\nNET='")
+	if from < 0 {
+		t.Fatal("egress.sh has no NET")
+	}
+	to := strings.Index(EgressScript[from+len("\nNET='"):], "'\n")
+	return EgressScript[from+1:from+len("\nNET='")+to+2] + EgressScript[start+1:start+end+3]
 }
 
 // awks returns a folder for each awk the firewall image might hold that this machine has: the one on PATH, and
@@ -479,7 +693,7 @@ func TestEgressAsksTheDefaultNetworksResolverAloneForEveryName(t *testing.T) {
 	dir := t.TempDir()
 	resolv, route := filepath.Join(dir, "resolv.conf"), filepath.Join(dir, "route")
 	os.WriteFile(resolv, []byte("search dns.podman dns.podman\nnameserver 10.89.5.1\nnameserver 10.89.0.1\noptions edns0\n"), 0o644)
-	os.WriteFile(route, []byte(routeTable(t, "eth0 default 10.89.0.1", "eth0 10.89.0.0/24", "eth1 10.89.5.0/24")), 0o644)
+	os.WriteFile(route, []byte(routeTable(t, "eth0 default 10.89.0.1", "eth0 10.89.0.0/24", "eth1 10.89.5.0/24", "eth2 10.89.7.0/24")), 0o644)
 	calls, state, err := runEgressWithServices(t, "api.anthropic.com\n", "postgres 5432\nlmit-server 8090\n", "YGG_FW_RESOLV="+resolv, "YGG_FW_ROUTE="+route)
 	if err != nil {
 		t.Fatal(err)
